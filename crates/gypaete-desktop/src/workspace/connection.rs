@@ -3,12 +3,12 @@
 //! replaced.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{Context, Window, prelude::*};
 use gypaete_client::{
     Client, ClientError, ClientEvent, RepositoryInfo, RuntimeDir, SessionId, SessionInfo,
-    WorktreeInfo, replace_daemon,
+    WorktreeInfo, replace_daemon, software,
 };
 
 use super::together::Groups;
@@ -17,7 +17,7 @@ use crate::computers::{Computer, computer_of};
 use crate::{describe, places, theme};
 
 /// How this program names itself to a daemon.
-pub(super) const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
+pub(super) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-desktop"));
 
 /// How to reach the daemon.
 #[derive(Clone, Debug)]
@@ -105,9 +105,9 @@ impl Connector {
         };
         let client = match &self.daemon_program {
             Some(program) if self.starts_daemon => {
-                Client::connect_or_start(&self.runtime_dir, program, SOFTWARE, on_event)
+                Client::connect_or_start(&self.runtime_dir, program, &SOFTWARE, on_event)
             }
-            _ => Client::connect(&self.runtime_dir.daemon_socket(), SOFTWARE, on_event),
+            _ => Client::connect(&self.runtime_dir.daemon_socket(), &SOFTWARE, on_event),
         }?;
         let told = |told: fn(&Client, &Path) -> Option<bool>| {
             self.daemon_program
@@ -232,6 +232,8 @@ impl Workspace {
         self.reconnect_review(cx);
         self.list_questions(window, cx);
         self.refresh_project(window, cx);
+        // Those of the other computers are asked for as they answer.
+        self.read_decisions_on(None, window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
         self.list_usage(window, cx);

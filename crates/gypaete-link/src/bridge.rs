@@ -105,7 +105,7 @@ pub(crate) async fn carry_in(
         Ok(local) => local,
         Err(why) => {
             log::warn!("a client of {computer} was refused: {why}");
-            let _ = send.write_all(&refusal(SOFTWARE, &why)).await;
+            let _ = send.write_all(&refusal(&SOFTWARE, &why)).await;
             let _ = send.finish();
             // The words are sent before the stream is let go of.
             let _ = send.stopped().await;
@@ -190,7 +190,7 @@ pub(crate) async fn carry_out(
 /// Refuses a client of this computer that said its `Hello`, in the place of
 /// a daemon, and says why.
 pub(crate) async fn refuse(mut write: OwnedWriteHalf, why: &str) {
-    let _ = write.write_all(&refusal(SOFTWARE, why)).await;
+    let _ = write.write_all(&refusal(&SOFTWARE, why)).await;
     let _ = write.shutdown().await;
 }
 

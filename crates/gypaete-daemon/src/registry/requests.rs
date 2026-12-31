@@ -404,6 +404,20 @@ impl Registry {
                     Ok(ServerReply::Overview(Box::new(overview)))
                 });
             }
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.decisions(&repository, &other_mains)
+                        .map(ServerReply::Decisions)
+                });
+            }
+            ClientRequest::ReadDecisionDocument(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.decision_document(&read).map(ServerReply::Document)
+                });
+            }
             ClientRequest::MarkReady {
                 directory,
                 summary,
@@ -515,7 +529,7 @@ impl Registry {
             ClientRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
-                format!("{} does not know this request", crate::SOFTWARE),
+                format!("{} does not know this request", *crate::SOFTWARE),
             ),
         }
     }

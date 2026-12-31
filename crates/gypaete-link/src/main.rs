@@ -21,21 +21,27 @@ mod pairing;
 mod relay;
 mod watch;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, IsTerminal as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::{LazyLock, mpsc};
+use std::time::{Duration, Instant};
 
-use gypaete_client::{daemon_program, start_link};
+use gypaete_client::{Client, daemon_program, start_link};
 use gypaete_proto::local::{READY_LINE, RuntimeDir, data_dir_from_env, is_computer_name};
+use gypaete_proto::software::{self, Release};
 use serde_json::{Value, json};
 
 use crate::book::Files;
 use crate::lines::text;
 
 /// How this program names itself to the clients it refuses.
-pub(crate) const SOFTWARE: &str = concat!("gypaete-link ", env!("CARGO_PKG_VERSION"));
+pub(crate) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-link"));
+
+/// How long the computers that are connected are given to say their version.
+const VERSION_PATIENCE: Duration = Duration::from_secs(3);
 
 /// How long what the link runs is given to end once it was asked to stop.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
@@ -79,6 +85,7 @@ terminals. `gypaete --computer <name> <command>` runs a command of gypaete
 on a paired computer.";
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -103,7 +110,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         ["-V" | "--version"] => {
-            println!("{SOFTWARE}");
+            println!("{}", *SOFTWARE);
             Ok(ExitCode::SUCCESS)
         }
         _ => {
@@ -533,7 +540,14 @@ fn list() -> Result<ExitCode, String> {
         }
     }
     println!();
-    let mut rows = vec![["NAME", "NOW", "LAST CONNECTED", "PAIRED"].map(str::to_owned)];
+    let is_connected = |name: &str| connected(name).is_some_and(|ways| ways != (0, 0));
+    let releases = releases(
+        book.computers
+            .iter()
+            .filter(|computer| !computer.disconnected && is_connected(&computer.name))
+            .map(|computer| computer.name.clone()),
+    );
+    let mut rows = vec![["NAME", "NOW", "GYPAETE", "LAST CONNECTED", "PAIRED"].map(str::to_owned)];
     for computer in &book.computers {
         let now = match connected(&computer.name) {
             _ if computer.disconnected => "disconnected here".to_owned(),
@@ -558,11 +572,14 @@ fn list() -> Result<ExitCode, String> {
         rows.push([
             computer.name.clone(),
             now,
+            releases
+                .get(&computer.name)
+                .map_or_else(|| "-".to_owned(), ToString::to_string),
             when(computer.connected),
             when(computer.paired),
         ]);
     }
-    let widths: Vec<usize> = (0..4)
+    let widths: Vec<usize> = (0..5)
         .map(|column| rows.iter().map(|row| row[column].len()).max().unwrap_or(0))
         .collect();
     for row in rows {
@@ -573,7 +590,36 @@ fn list() -> Result<ExitCode, String> {
             .collect();
         println!("{}", cells.join("  ").trim_end());
     }
+    let here = Release::here();
+    println!("\nThis computer has Gypaete {here}.");
+    for (name, release) in &releases {
+        if let Some(beside) = release.beside(&here) {
+            println!("{name} has Gypaete {release}, {beside}.");
+        }
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Which Gypaete each of these computers has, as its daemon says to whoever
+/// connects to it. They are connected, and asked at the same time; one that
+/// does not answer soon is left out.
+fn releases(names: impl Iterator<Item = String>) -> BTreeMap<String, Release> {
+    let runtime = RuntimeDir::from_env();
+    let (told, releases) = mpsc::channel();
+    for name in names {
+        let (told, socket) = (told.clone(), runtime.computer_socket(&name));
+        std::thread::spawn(move || {
+            let client = Client::connect_through(&socket?, &name, &SOFTWARE, |_| {}).ok()?;
+            told.send((name, Release::of(client.daemon())?)).ok()
+        });
+    }
+    drop(told);
+    let until = Instant::now() + VERSION_PATIENCE;
+    std::iter::from_fn(|| {
+        let left = until.saturating_duration_since(Instant::now());
+        releases.recv_timeout(left).ok()
+    })
+    .collect()
 }
 
 /// A date in UTC, to the minute.

@@ -15,7 +15,7 @@ use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::theme::Words as _;
 use crate::voices::Voices;
-use crate::{describe, settings, status};
+use crate::{describe, settings, status, too_old};
 
 /// How long what a remote said is good for.
 const FETCHED_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -129,9 +129,11 @@ impl Workspace {
                 this.list_worktrees(window, cx);
                 if let Err(error) = done {
                     let why = if error.is_unsupported() {
-                        "The daemon is of an earlier build, which does not talk to remotes. \
-                         Restart it: the sessions keep running."
-                            .to_owned()
+                        too_old(
+                            &error,
+                            "The daemon is of an earlier build, which does not talk to remotes. \
+                             Restart it: the sessions keep running.",
+                        )
                     } else {
                         describe(&error)
                     };

@@ -16,6 +16,7 @@ use crate::changes::{
     ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
     commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
 };
+use crate::decisions::{self, DecisionList, ReadDecisionDocument};
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
@@ -892,6 +893,18 @@ pub enum ClientRequest {
     /// absolute path anywhere inside it. Answered with
     /// [`ServerReply::Overview`].
     ReadOverview { repository: String },
+    /// Asks what the files of a repository say its owner has to decide, by
+    /// its name or an absolute path anywhere inside it. Answered with
+    /// [`ServerReply::Decisions`].
+    ReadDecisions {
+        repository: String,
+        /// The commits that the main working trees of the same repository
+        /// have on other computers, for [`DecisionList::settled`].
+        other_mains: Vec<String>,
+    },
+    /// Asks for the document of one of those decisions. Answered with
+    /// [`ServerReply::Document`].
+    ReadDecisionDocument(ReadDecisionDocument),
     /// Asks what the agents are doing, once it is not what was `seen`: the
     /// number of the last answer, or 0. Answered with
     /// [`ServerReply::Activity`], which can take as long as it takes.
@@ -1093,6 +1106,7 @@ pub enum ServerReply {
     /// A PNG.
     Picture(Vec<u8>),
     Overview(Box<Overview>),
+    Decisions(DecisionList),
     Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
@@ -1408,6 +1422,20 @@ impl WireMessage for ClientMessage {
                     repository: repository.clone(),
                 }),
             ),
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => (
+                None,
+                Body::ReadDecisions(wire::ReadDecisions {
+                    repository: repository.clone(),
+                    other_mains: other_mains.clone(),
+                }),
+            ),
+            ClientRequest::ReadDecisionDocument(read) => (
+                None,
+                Body::ReadDecisionDocument(decisions::read_to_wire(read)),
+            ),
             ClientRequest::NextActivity { seen } => {
                 (None, Body::NextActivity(wire::NextActivity { seen: *seen }))
             }
@@ -1708,6 +1736,13 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadOverview(read)) => ClientRequest::ReadOverview {
                 repository: read.repository,
             },
+            Some(Body::ReadDecisions(read)) => ClientRequest::ReadDecisions {
+                repository: read.repository,
+                other_mains: read.other_mains,
+            },
+            Some(Body::ReadDecisionDocument(read)) => {
+                ClientRequest::ReadDecisionDocument(decisions::read_from_wire(read))
+            }
             Some(Body::NextActivity(next)) => ClientRequest::NextActivity { seen: next.seen },
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
@@ -1856,6 +1891,7 @@ impl WireMessage for ServerMessage {
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
+                    ServerReply::Decisions(list) => Body::Decisions(decisions::list_to_wire(list)),
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
@@ -2040,6 +2076,9 @@ impl WireMessage for ServerMessage {
             Some(Body::Overview(overview)) => reply(ServerReply::Overview(Box::new(
                 overview_from_wire(overview),
             ))),
+            Some(Body::Decisions(list)) => {
+                reply(ServerReply::Decisions(decisions::list_from_wire(list)))
+            }
             Some(Body::Activity(activity)) => {
                 reply(ServerReply::Activity(activity_from_wire(activity)?))
             }
@@ -3049,6 +3088,15 @@ mod tests {
             ClientRequest::ReadOverview {
                 repository: "gypaete".to_owned(),
             },
+            ClientRequest::ReadDecisions {
+                repository: "gypaete".to_owned(),
+                other_mains: vec!["0f1e2d".to_owned()],
+            },
+            ClientRequest::ReadDecisionDocument(ReadDecisionDocument {
+                repository: "gypaete".to_owned(),
+                worktree: "tarn".to_owned(),
+                document: "docs/study.md".to_owned(),
+            }),
             ClientRequest::NextActivity { seen: 7 },
             ClientRequest::AgentEvent {
                 session: SessionId::new("3"),
@@ -3344,6 +3392,11 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::Overview(Box::default()),
+            ServerReply::Decisions(DecisionList {
+                decisions: vec![crate::Decision::default(), decisions::tests::decision()],
+                left_out: 3,
+                settled: vec!["phone: Where?".to_owned()],
+            }),
             ServerReply::Activity(Activity::default()),
             ServerReply::Activity(Activity {
                 number: 7,

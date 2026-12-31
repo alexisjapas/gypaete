@@ -15,8 +15,10 @@
 //!   [`HostRequest`] and [`HostMessage`] the host protocol.
 //! - [`Frame`] describes a terminal screen, or what changed on it (ADR 0015).
 //! - [`local`] says where the processes of one machine find each other.
+//! - [`software`] is how a program names itself, with its version.
 
 mod changes;
+mod decisions;
 mod frame;
 mod framing;
 pub mod handshake;
@@ -27,6 +29,7 @@ mod overview;
 mod pictures;
 mod questions;
 mod review;
+pub mod software;
 mod together;
 mod usage;
 
@@ -44,6 +47,10 @@ mod wire {
 pub use changes::{
     ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,
     ReadChange, WorktreeChanges,
+};
+pub use decisions::{
+    AnswerDecision, AnswerStep, Decision, DecisionAnswer, DecisionChoice, DecisionList,
+    ReadDecisionDocument,
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};

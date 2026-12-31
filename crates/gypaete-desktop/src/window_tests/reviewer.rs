@@ -344,6 +344,16 @@ fn the_review_in_words_says_who_says_what_and_asks_its_author_for_a_fix() {
     };
     client.reviewed(&reviewer, verdict).expect("it is taken");
     harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnEnded));
+    // A turn of its author counts once the points were handed to it.
+    harness.wait_for_window("its points went to its author", |window| {
+        window.worktrees.iter().any(|known| {
+            let review = known
+                .readiness
+                .as_ref()
+                .and_then(|ready| ready.review.as_ref());
+            review.is_some_and(|review| review.verdict.is_some())
+        })
+    });
     harness.report(&author.id, AgentEvent::new(AgentEventKind::TurnStarted));
     harness.report(&author.id, AgentEvent::new(AgentEventKind::TurnEnded));
     harness.wait_for_window("it is over", |window| {

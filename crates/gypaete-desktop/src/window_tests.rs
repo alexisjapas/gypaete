@@ -9,6 +9,7 @@
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod computers;
+mod decisions;
 mod folds;
 mod home;
 mod project;
@@ -33,8 +34,8 @@ use gpui::{
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
     AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, HandoverStep, InWorktree,
-    Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
-    WindowWord, window_sockets,
+    Proposal, QuestionChange, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest,
+    WindowSocket, WindowWord, window_sockets,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};

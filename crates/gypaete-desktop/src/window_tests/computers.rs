@@ -5,10 +5,14 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
-use gypaete_client::{Anywhere, Ask, Client, Query, RuntimeDir};
+use gypaete_client::{
+    AnswerDecision, Anywhere, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query,
+    RuntimeDir, SessionId,
+};
 use gypaete_daemon::{Daemon, DaemonConfig};
 
 use super::{Harness, git, repository};
@@ -889,4 +893,386 @@ fn the_page_asks_once_to_reach_the_computers_from_anywhere_and_says_how_they_are
             .is_some_and(|link| !link.wants_to_accept)
     });
     harness.picture("computers-anywhere-closed");
+}
+
+/// Has both computers have the repository `app`: a client of this one, the
+/// other one, and the folder on each.
+fn both_have_app(harness: &mut Harness) -> (Client, Desktop, PathBuf, PathBuf) {
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let place = harness.connector.runtime_dir.path().to_path_buf();
+    let mine = place.join("app");
+    make_repository(&mine, None);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let here = Client::connect(&socket, "test", |_| {}).expect("connect");
+    here.add_repository(&mine.to_string_lossy(), "")
+        .expect("added");
+    let desktop = Desktop::start(harness);
+    let theirs = place.join("desktop-app");
+    make_repository(&theirs, Some(&mine));
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    harness.wait_for_window("both are one project", |window| {
+        window.answers("desktop/app") && window.others.same.contains_key("desktop/app")
+    });
+    (here, desktop, mine, theirs)
+}
+
+fn topic(top: &Path, name: &str, lines: &str) {
+    std::fs::create_dir_all(top.join(".gypaete/topics")).expect("a folder");
+    let text = format!("# Fix\n\n- Stage: idea\n{lines}\nWords.\n");
+    std::fs::write(top.join(format!(".gypaete/topics/{name}.md")), text).expect("written");
+}
+
+/// The user comes back to the window, long after.
+fn look_again(harness: &mut Harness) {
+    harness.cx.advance_clock(Duration::from_secs(61));
+    harness.act(|window, w, cx| window.read_old_decisions(w, cx));
+}
+
+/// Both computers have the repository, and each decision is there once,
+/// whichever of them has it.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_waits_on_both_computers_is_there_once() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    // The same on both, one on each, and one in a worktree of the other.
+    let both = "- Decide: Both?\n";
+    topic(&mine, "all", &format!("{both}- Decide: Here?\n"));
+    topic(&theirs, "all", &format!("{both}- Decide: There?\n"));
+    let create = gypaete_client::CreateSession {
+        worktree: Some(gypaete_client::InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    desktop
+        .client
+        .create_session(create)
+        .expect("it starts there");
+    let worktrees = desktop.client.list_worktrees("app").expect("listed");
+    let fix = worktrees.iter().find(|known| known.name == "fix");
+    let fix = std::path::PathBuf::from(&fix.expect("it is there").path);
+    topic(&fix, "fix", "- Decide: On a branch there?\n");
+    let told = |harness: &mut Harness, expected: &'static [&'static str]| {
+        harness.wait_for_window("what waits is as expected", move |window| {
+            window.decisions_are_read() && window.decisions_told(Some("app")) == expected
+        });
+    };
+    harness.wait_for_window("its worktree is listed", |window| {
+        let mut known = window.worktrees.iter();
+        known.any(|known| known.repository == "desktop/app" && known.name == "fix")
+    });
+    look_again(&mut harness);
+    told(
+        &mut harness,
+        &["Both?", "Here?", "There?", "On a branch there?"],
+    );
+
+    // Decided on this one, on the branch that works on it, it is not asked
+    // for the other, which has not heard of it.
+    let branches = "- Branch: all\n";
+    topic(&mine, "all", &format!("{branches}{both}- Decide: Here?\n"));
+    git(&mine, &["add", "--all"]);
+    git(&mine, &["commit", "--quiet", "--message", "Ask"]);
+    let tree = mine.with_file_name("app-all");
+    let add = ["worktree", "add", "--quiet", "-b", "all"];
+    let path = tree.to_string_lossy().into_owned();
+    assert!(git_succeeds(&mine, &[&add[..], &[&path]].concat()));
+    topic(&tree, "all", &format!("{branches}- Decide: Here?\n"));
+    look_again(&mut harness);
+    told(&mut harness, &["Here?", "There?", "On a branch there?"]);
+}
+
+/// Starts an agent for `app` on a computer, and has it take the answer to
+/// what is written there.
+fn answered_by_an_agent(on: &Client) -> SessionId {
+    let create = CreateSession {
+        worktree: Some(InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    let session = on.create_session(create).expect("it starts").id;
+    let mut written = on.read_decisions("app", &[]).expect("read").decisions;
+    let answer = AnswerDecision {
+        decision: written.remove(0),
+        elsewhere: false,
+        choice: DecisionChoice::Words,
+        words: "Yes".to_owned(),
+        to: session.clone(),
+        told: "Yes".to_owned(),
+        given: true,
+    };
+    on.decide(answer).expect("it is taken");
+    session
+}
+
+/// Draws for a while, for what does not end to be seen.
+fn go_on(harness: &mut Harness) {
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(20));
+        harness.draw();
+    }
+}
+
+/// An answer comes back on one of two computers while the other one takes
+/// long to say what is written there.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_answers_late_holds_nothing_up() {
+    const LATE: Duration = Duration::from_secs(1000);
+    let mut harness = Harness::start("printf one; cat");
+    let (here, desktop, mine, _) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&here);
+    let is_out = |window: &Workspace| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    };
+    harness.wait_for_window("an agent has it", is_out);
+    go_on(&mut harness);
+
+    // The agent was at work here: what is written here is enough.
+    let readings = |harness: &mut Harness| {
+        harness.act_for(|window| (window.readings_of("app"), window.readings_of("desktop/app")))
+    };
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", LATE));
+    let before = readings(&mut harness);
+    here.close_session(&session).expect("closed");
+    harness.wait_for_window("it waits again", waits);
+    go_on(&mut harness);
+    let after = readings(&mut harness);
+    assert!(!harness.act_for(|window| window.decisions_are_read()));
+    // Once for the answer, and once for the session that is gone.
+    assert!(after.0 - before.0 <= 2, "{before:?}, then {after:?}");
+    assert_eq!(after.1 - before.1, 1, "{before:?}, then {after:?}");
+    assert!(harness.act_for(|window| waits(window)));
+
+    // Nor is it asked again and again once it has answered.
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(LATE);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    go_on(&mut harness);
+    let last = readings(&mut harness);
+    assert!(last.0 - after.0 <= 2, "{after:?}, then {last:?}");
+    assert!(last.1 - after.1 <= 2, "{after:?}, then {last:?}");
+    drop(desktop);
+}
+
+/// The agent was at work on the computer that is late: only that one knows
+/// whether the answer was written down, and it is waited for a moment.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_had_the_answer_is_not_waited_for_without_end() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    topic(&theirs, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&desktop.client);
+    harness.wait_for_window("an agent has it", |window| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    });
+    go_on(&mut harness);
+
+    let late = Duration::from_secs(1000);
+    harness.act(move |window, _, _| window.delay_decisions("desktop/app", late));
+    desktop.client.close_session(&session).expect("closed");
+    harness.wait_for_window("its answer came back", |window| {
+        let given = window.answers_given();
+        matches!(given[..], [gypaete_client::AnswerStep::Back(_)])
+    });
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(9));
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(2));
+    harness.wait_for_window("it waits again", waits);
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(late);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+}
+
+/// A stand-in for the daemon of the paired computer `name`, which says that
+/// it is `software`, has one repository, and knows of nothing that came
+/// after the worktrees.
+fn serve_daemon(harness: &Harness, name: &str, software: &str) {
+    use gypaete_proto::handshake::{self, Protocol, Told};
+    use gypaete_proto::{ClientMessage, ClientRequest, ServerMessage, ServerReply};
+    use gypaete_proto::{ErrorCode, ErrorReply, Receiver, Sender};
+
+    let there = harness.connector.runtime_dir.path().join("computers");
+    let directory = there.join(name);
+    std::fs::create_dir_all(&directory).expect("create its directory");
+    let listener = UnixListener::bind(directory.join("daemon.sock")).expect("listen");
+    let (repository, software) = (format!("{name}-tools"), software.to_owned());
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if handshake::accept(&mut stream, Protocol::Client, Told::software(&software)).is_err()
+            {
+                continue;
+            }
+            let writing = stream.try_clone().expect("the same stream");
+            let mut requests = Receiver::<_, ClientMessage>::new(BufReader::new(stream));
+            let mut replies = Sender::<_, ServerMessage>::new(writing);
+            while let Ok(message) = requests.receive() {
+                let reply = match message.request {
+                    ClientRequest::Subscribe => ServerReply::Ok,
+                    ClientRequest::ListSessions => ServerReply::Sessions(Vec::new()),
+                    ClientRequest::ListWorktrees { .. } => {
+                        ServerReply::Worktrees(vec![gypaete_client::WorktreeInfo {
+                            repository: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            branch: "main".to_owned(),
+                            ..Default::default()
+                        }])
+                    }
+                    ClientRequest::ListRepositories => {
+                        ServerReply::Repositories(vec![gypaete_client::RepositoryInfo {
+                            name: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            review: false,
+                            first_commits: Vec::new(),
+                        }])
+                    }
+                    _ => ServerReply::Error(ErrorReply::new(
+                        ErrorCode::Unsupported,
+                        "it does not know this request",
+                    )),
+                };
+                let reply = ServerMessage::Reply {
+                    to: message.id,
+                    reply,
+                };
+                if replies.send(&reply).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Each paired computer says its version on the page of the computers, and
+/// one that is behind or ahead says so. What it is too old for is said
+/// where the user meets it, with its version.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
+    use crate::workspace::version_in_words;
+    use gypaete_client::software::{Release, Version};
+
+    // As the program of the window does, for the picture: another test can
+    // have asked for the commit before.
+    gypaete_client::software::built_from(Some("09946d5"));
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = Version::HERE;
+    let release = Release::of(&format!("gypaete {here} (09946d5)")).expect("a release");
+    let ahead = format!("{}.{}.{}", here.major, here.minor, here.patch + 1);
+    serve_daemon(&harness, "tower", &format!("gypaete {here} (09946d5)"));
+    serve_daemon(&harness, "attic", "gypaete 0.0.0");
+    serve_daemon(&harness, "cabin", &format!("gypaete {ahead} (1a2b3c4)"));
+    // Built from another commit of the version of this window, whose tests
+    // are given a commit for that. One that says none has nothing to compare.
+    serve_daemon(&harness, "cellar", &format!("gypaete {here} (5e6f7a8)"));
+    let link = serve_link(&harness.connector.runtime_dir.path().join("link.sock"));
+    let paired = |name: &str| serde_json::json!({"name": name, "in": 0, "out": 1, "nearby": true});
+    let status = serde_json::json!({
+        "accepting": true,
+        "name": "laptop",
+        "build": gypaete_client::build_of(&gypaete_client::link_program()),
+        "computers": [paired("tower"), paired("attic"), paired("cabin"), paired("cellar")],
+    });
+    link.send(status.to_string()).expect("the link is there");
+    harness.wait_for_window("the four are reached", |window| {
+        window.others.computers.len() == 4 && window.others.computers.iter().all(|it| it.answers())
+    });
+
+    let said = harness.act_for(|window| {
+        let computers = window.others.computers.iter();
+        computers
+            .map(|other| version_in_words(other, &release))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        said,
+        [
+            Some((format!("Gypaete {release}"), false)),
+            Some((
+                format!(
+                    "Gypaete 0.0.0, behind this computer, which has {here}: update it, the two \
+                     may not understand each other"
+                ),
+                true
+            )),
+            Some((
+                format!(
+                    "Gypaete {ahead} (1a2b3c4), ahead of this computer, which has {here}: it \
+                     works, less what is new there"
+                ),
+                true
+            )),
+            Some((
+                format!(
+                    "Gypaete {here} (5e6f7a8), the same version as this computer, from another \
+                     commit"
+                ),
+                false
+            )),
+        ]
+    );
+    harness.click_on("indicator");
+    harness.wait_for_window("the page is shown", Workspace::computers_are_shown);
+    harness.picture("computers-versions");
+
+    // Its page of a project says which computer is too old for it.
+    harness.click_on("name:attic/attic-tools");
+    harness.wait_for_window("its daemon does not know of projects", |window| {
+        window.project_has_trouble()
+    });
+    harness.picture("project-of-an-older-computer");
+    let why = harness.act_for(|window| window.older_gypaete(Some("attic")));
+    assert_eq!(
+        why,
+        format!(
+            "attic has Gypaete 0.0.0, older than this window, which is {}: update it there.",
+            Release::here()
+        )
+    );
+    // One that is newer is not the one to update.
+    let why = harness.act_for(|window| window.older_gypaete(Some("cabin")));
+    assert!(why.contains(", newer than this window"), "{why}");
+    assert!(why.ends_with(": update this computer."), "{why}");
+    // So does what any other request answers.
+    let error = harness.act_for(|window| {
+        let daemons = window.daemons();
+        let refused = daemons.compare_worktree("attic/attic-tools", "fix");
+        crate::describe(&refused.expect_err("it is too old"))
+    });
+    assert!(
+        error.starts_with("attic has Gypaete 0.0.0, which does not know"),
+        "{error}"
+    );
 }

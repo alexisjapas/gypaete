@@ -21,7 +21,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
 
-use gypaete_client::{OwnProgram, RuntimeDir, daemon_program, replace_daemon};
+use gypaete_client::{OwnProgram, RuntimeDir, daemon_program, replace_daemon, software};
 
 use crate::tray::{Config, RESTART_OPTION};
 
@@ -80,6 +80,7 @@ pub(crate) fn describe(error: &dyn std::error::Error) -> String {
 }
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     let restart = match parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Run { restart }) => restart,
         Ok(Invocation::Help) => {
@@ -87,7 +88,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Invocation::Version) => {
-            println!("gypaete-tray {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", *tray::SOFTWARE);
             return ExitCode::SUCCESS;
         }
         Err(message) => {

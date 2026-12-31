@@ -7,9 +7,12 @@ use gpui::{
     MouseDownEvent, Pixels, SharedString, Stateful, Window, anchored, canvas, deferred, div, list,
     point, prelude::*, px, relative,
 };
-use gypaete_client::{FollowUp, Question, QuestionChange, QuestionStep, SessionInfo, Sheet};
+use gypaete_client::{
+    Decision, FollowUp, Question, QuestionChange, QuestionStep, SessionInfo, Sheet,
+};
 
 use super::super::Workspace;
+use super::super::decisions::{ToDecide, from_in_words};
 use super::super::look::{
     Look, Tip, button, main_button, mark_color, small, small_said, tick_box, touched,
 };
@@ -19,6 +22,7 @@ use crate::drawn::Named as _;
 use crate::marks;
 use crate::menu::Action;
 use crate::prose;
+use crate::replies::{self, About};
 use crate::status::{self, Mark};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
@@ -104,25 +108,35 @@ impl Workspace {
     /// Whether there is a pill at the top of the list: something waits for
     /// the user, or there are points they follow.
     pub(in crate::workspace) fn has_pill(&self) -> bool {
-        self.client.is_some() && (self.how_many_wait() > 0 || self.to_follow().next().is_some())
+        self.pill_in_words().is_some()
     }
 
-    /// How many wait for the user, in gold, or else how many points they
-    /// follow, without it. A click unfolds all of it.
+    /// What the pill says, and whether something waits for the user: then it
+    /// is gold.
+    pub(crate) fn pill_in_words(&self) -> Option<(String, bool)> {
+        self.client.as_ref()?;
+        let decisions = self.to_decide(None).len();
+        if decisions > 0 {
+            return Some((format!("{decisions} to decide"), true));
+        }
+        let stopped = self.blocked().count();
+        if stopped > 0 {
+            return Some((format!("{stopped} stopped"), true));
+        }
+        let followed = self.to_follow().count();
+        (followed > 0).then(|| (format!("{followed} to follow"), false))
+    }
+
+    /// How many decisions wait for the user, in gold, or else how many agents
+    /// cannot go on; without either, how many points they follow, without
+    /// gold. A click unfolds all of it.
     pub(in crate::workspace) fn pill(
         &self,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if !self.has_pill() {
-            return None;
-        }
+        let (words, waits) = self.pill_in_words()?;
         let colors = look.colors;
-        let waiting = self.how_many_wait();
-        let words = match waiting {
-            0 => format!("{} to follow", self.to_follow().count()),
-            waiting => format!("{waiting} waiting"),
-        };
         let pill = small(words)
             .ours()
             .id("waiting")
@@ -141,7 +155,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.toggle_overview(window, cx);
             }));
-        let pill = if waiting > 0 {
+        let pill = if waits {
             pill.bg(colors.gold)
                 .text_color(colors.on_gold)
                 .hover(move |style| style.bg(colors.gold.opacity(0.85)))
@@ -232,16 +246,24 @@ impl Workspace {
             .blocked()
             .map(|session| self.blocked_row(session, look, cx))
             .collect();
-        let pending: Vec<AnyElement> = self
+        let decisions: Vec<AnyElement> = self
+            .to_decide(None)
+            .into_iter()
+            .map(|waits| match waits {
+                ToDecide::Asked(question) => self.question_row(question, look, cx),
+                ToDecide::Written(project, decision) => {
+                    self.written_row(project, decision, look, cx)
+                }
+            })
+            .collect();
+        // Those that are answered, and that their agent does not have yet.
+        let sent: Vec<AnyElement> = self
             .pending()
+            .filter(|question| !question.is_open())
             .map(|question| self.question_row(question, look, cx))
             .collect();
-        let to_answer = blocked.len() + pending.len();
-        if to_answer == 0 {
-            let words = match &self.questions.refused {
-                Some(reason) => format!("The questions cannot be listed: {reason}."),
-                None => "Nothing waits for you.".to_owned(),
-            };
+        if let Some(reason) = &self.questions.refused {
+            let words = format!("The questions cannot be listed: {reason}.");
             rows.push(
                 small(words)
                     .px(px(10.))
@@ -249,10 +271,25 @@ impl Workspace {
                     .text_color(colors.dim)
                     .into_any_element(),
             );
-        } else {
-            rows.push(group(format!("To answer · {to_answer}").into()).into_any_element());
-            rows.extend(blocked);
-            rows.extend(pending);
+        } else if decisions.is_empty() && blocked.is_empty() && sent.is_empty() {
+            rows.push(
+                small("Nothing waits for you.")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_color(colors.dim)
+                    .into_any_element(),
+            );
+        }
+        for (title, theirs) in [
+            ("To decide", decisions),
+            ("Stopped", blocked),
+            ("Answered, not taken yet", sent),
+        ] {
+            if !theirs.is_empty() {
+                let count = theirs.len();
+                rows.push(group(format!("{title} · {count}").into()).into_any_element());
+                rows.extend(theirs);
+            }
         }
         // About no project, there is nothing to follow.
         let can_add = !self.place.is_loose() && self.questions.adding.is_none();
@@ -517,6 +554,31 @@ impl Workspace {
             look,
         ))
         .into_any_element()
+    }
+
+    /// A decision that is written in the files of a project: the line opens
+    /// it.
+    fn written_row(
+        &self,
+        project: &str,
+        decision: &Decision,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let about = About::new(project, decision);
+        let name = format!("written:{}", about.key);
+        self.item_row(ElementId::Name(name.clone().into()), name, false, look)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_decision(about.clone(), window, cx);
+            }))
+            .child(div().flex_shrink_0().child(marks::page(look.colors.gold)))
+            .child(Self::item_words(
+                Voices::theirs(replies::asked(decision)),
+                aside_in_voices(project.to_owned(), [from_in_words(decision).to_owned()]),
+                true,
+                look,
+            ))
+            .into_any_element()
     }
 
     fn point_row(
@@ -1437,9 +1499,18 @@ impl Workspace {
 
     fn document_block(&self, at: usize, look: Look) -> AnyElement {
         let reading = self.questions.reading.as_ref();
-        let Some(Ok((blocks, _))) = reading.and_then(|reading| reading.text.as_ref()) else {
-            return div().into_any_element();
-        };
+        match reading.and_then(|reading| reading.text.as_ref()) {
+            Some(Ok((blocks, _))) => self.block_of_document(blocks, at, look),
+            _ => div().into_any_element(),
+        }
+    }
+
+    pub(in crate::workspace) fn block_of_document(
+        &self,
+        blocks: &[prose::Block],
+        at: usize,
+        look: Look,
+    ) -> AnyElement {
         let Some(block) = blocks.get(at) else {
             return div().into_any_element();
         };

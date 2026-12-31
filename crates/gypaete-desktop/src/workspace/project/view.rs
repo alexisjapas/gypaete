@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
     div, list, prelude::*, px, relative,
 };
-use gypaete_client::{Apart, BranchOverview, Overview, Question, SessionInfo, Status};
+use gypaete_client::{Apart, BranchOverview, Overview, SessionInfo, Status};
 
 use super::topics::agent_in_words;
 use super::{Part, SECTIONS, Section, Told, Trouble, part_at};
@@ -26,9 +26,9 @@ use crate::workspace::usage::{now, span};
 /// How wide what the page says is at most, as the settings are, and how wide
 /// all of it is where there are topics: a graph takes the room there is.
 const WIDTH: gpui::Pixels = px(760.);
-pub(super) const WIDE: gpui::Pixels = px(1560.);
+pub(in crate::workspace) const WIDE: gpui::Pixels = px(1560.);
 /// What is on both sides of the page.
-pub(super) const AROUND: gpui::Pixels = px(32.);
+pub(in crate::workspace) const AROUND: gpui::Pixels = px(32.);
 /// How high the highest day of the last weeks is.
 const DAYS_HEIGHT: f32 = 40.;
 /// How many of the branches that are merged are named.
@@ -197,7 +197,7 @@ impl Workspace {
     ) -> Option<Div> {
         match section {
             Section::Head => Some(self.project_head(project, told, look, cx)),
-            Section::Waiting => self.project_waiting(project, look, cx),
+            Section::Waiting => self.project_waiting(project, told, look, cx),
             Section::Topics if told.topics.are_none() => Some(how_topics_begin(look)),
             Section::Topics => {
                 let picture = self.picture_of(project, told, self.room_of_topics())?;
@@ -242,11 +242,11 @@ impl Workspace {
             }));
         let quiet = |words: Voices| small_said(words).text_color(colors.dim);
         let trouble = match (&told.trouble, &told.overview) {
-            (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(
-                "Its daemon is older than this window: it does not tell of the branches, of what \
-                 was committed lately nor of the README. \u{201c}gypaete daemon restart\u{201d} \
-                 replaces it, and the sessions keep running.",
-            ))),
+            (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(format!(
+                "{} Until then it does not tell of the branches, of what was committed lately \
+                 nor of the README.",
+                self.older_gypaete(computer_of(project)),
+            )))),
             (Some(Trouble::Failed(why)), _) => Some(
                 small(format!("What git knows of it cannot be read: {why}"))
                     .text_color(colors.failed),
@@ -378,55 +378,25 @@ impl Workspace {
 
     // ------------------------------------------------------------- Waiting
 
-    /// What waits for the user there, in gold: the agents that cannot go on,
-    /// and the questions. Nothing when nothing does.
-    fn project_waiting(&self, project: &str, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let colors = look.colors;
-        let is_there = |repository: &str| self.others.shown_as(repository) == project;
-        let blocked: Vec<&SessionInfo> = self
-            .blocked()
-            .filter(|session| is_there(&session.repository))
-            .collect();
-        let questions: Vec<&Question> = self
-            .pending()
-            .filter(|question| question.is_open() && is_there(&question.repository))
-            .collect();
-        let count = blocked.len() + questions.len();
-        if count == 0 {
-            return None;
-        }
-        let blocked: Vec<AnyElement> = blocked
-            .into_iter()
-            .map(|session| self.blocked_row(session, look, cx))
-            .collect();
-        let questions = questions
-            .into_iter()
-            .map(|question| self.question_row(question, look, cx));
-        let title = match count {
-            1 => "Waits for you".to_owned(),
-            count => format!("Waits for you · {count}"),
-        };
+    /// What waits for the user there: what they have to decide in gold, what
+    /// can be merged and the agents that cannot go on. Nothing when nothing
+    /// does.
+    fn project_waiting(
+        &self,
+        project: &str,
+        told: &Told,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let around = if look.compact { px(14.) } else { AROUND };
+        let width = if told.topics.are_there() { WIDE } else { WIDTH };
+        let room = (self.beside.room - around * 2.).min(width);
+        let blocks = self.blocks_of_what_waits(Some(project), room, look, cx)?;
         Some(
             div()
                 .named(&self.drawn, || "project-waiting".to_owned())
                 .relative()
-                .px(px(6.))
-                .py(px(6.))
-                .flex()
-                .flex_col()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.wash_line)
-                .bg(colors.wash)
-                .child(
-                    small(title)
-                        .px(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(colors.gold_text)
-                        .ours(),
-                )
-                .children(blocked)
-                .children(questions),
+                .child(blocks),
         )
     }
 

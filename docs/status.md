@@ -34,6 +34,7 @@ the [user guide](guide.md).
 | Repositories where nothing is active folded to their name in the list, and unfolded by a click on the arrow before it | 3 | Implemented, tried in tests only |
 | The page of a project, opened by a click on its name: what was committed lately, what waits, who works where, the branches and the README; and `gypaete project` for the same in a terminal (ADR-0065) | 3 | Implemented, tried in tests only: with real repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
 | The page of all projects: what waits for the user in any of them, and a line for each with its agents, its topics and its last days (ADR-0065) | - | Implemented, tried in tests only: up to fifteen made-up repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
+| What the user has to decide, in one place: the questions of agents, the `Decide` lines of topics and the records still proposed, each once, on the page of all projects and on that of each; and an answer given to the agent on the topic, or to one started for it | - | Implemented, tried in tests only: made-up repositories and stand-ins for the agents. No real agent was seen to write such a line, nor to write an answer down. Two computers were tried as two daemons on one. Not yet by hand |
 | What is used of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
@@ -45,6 +46,7 @@ the [user guide](guide.md).
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
 | Computers reached from other networks through the public relays or one of the user's own, off until the user says yes, and whether each is reached directly or through a relay (ADR-0068, ADR-0069) | 4 | Implemented; tried in tests with relays on one computer, and by hand through the public European relay between two simulated networks of one computer. Not between two real homes, on a mobile network or across a sleep |
+| The version and the commit of each program, of each paired computer on the page "Computers" and in `gypaete computer list`, one that is behind or ahead said in words, and what an older one cannot do; `scripts/compatibility`, which tries the programs of an earlier version against those of the checkout | 4 | Implemented, tried in tests and between programs of two commits on one computer. No version is tagged yet |
 | The icon for the other computer, main branches that follow each other, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
@@ -132,6 +134,20 @@ The X11 backend is compiled in but has not been tried.
   Replacing a link of another build was tried through `gypaete daemon
   restart`. The autostart entry was tried in a test whose
   directories are laid out as the user's, not in a real session.
+- **Two versions together** were tried on 2026-12-31 with
+  `scripts/compatibility`, all on one computer: these programs with those of
+  09946d5, of the same morning, whose protocols are nearly the same, in both
+  directions: a client and a daemon, a session kept by the other daemon, the
+  data directory, two links that pair on the loopback interface; and with those of 53fd893,
+  of 2026-12-25, which know nothing of the page of a project and are said to
+  be older. No incompatibility was found. A request that was given another
+  number on purpose, its own one reserved, was found by the comparison of the
+  schemas and by the programs. The choice of versions by their tags was tried
+  in a clone with tags of its own. The page "Computers" with a computer
+  behind, one ahead and one built from another commit was tried in a window
+  test, with stand-ins.
+  Not tried: the window and the icon of one version with the programs of the
+  other, the files the window keeps, and two real computers.
 - **Merging** was tried on 2026-12-25 on a throwaway repository with a
   `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
   driven through the client protocol as the window drives it, not by clicks
