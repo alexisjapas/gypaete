@@ -190,8 +190,8 @@ the other computers, and no project of the owner asks for it yet.
 The format, in a crate of its own that needs neither the daemon nor a window,
 and `gypaete topic`, which works on the files of the folder it is typed in:
 `list`, `show`, `new`, `stage`, `step`, `branch`, `check`. Reading the topics
-of every branch, the page of a project and telling agents of the topics when
-they start come after this decision is accepted.
+of every branch, showing them on the page of a project and telling agents of
+them when they start come after this decision is accepted.
 
 ## Consequences
 
