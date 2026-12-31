@@ -542,7 +542,15 @@ client.
   while a pairing runs. Each connection holds the socket of the endpoint:
   once an endpoint is closed, the link drops the connections it kept and
   waits, for 2 seconds at most, until those it follows are gone, so that the
-  port is free when it binds again.
+  port is free when it binds again. A link that stops lets go of its port
+  before its lock, for the one that takes its place.
+- **A port that is held**, by a link that is not quite gone or by another
+  program, is tried again after 50 ms, then after waits that double, ten
+  times over some fifty seconds, and at any event meanwhile; then only when
+  the list changes, or when `gypaete computer accept on` asks. The link says
+  so in its status until it accepts. After 750 ms it binds a port the system
+  chooses, to reach the others meanwhile, and keeps it, with the
+  connections it dialed, until its own port is free.
 - **Offline** (`offline` in `computers.json`,
   [ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
   The link closes every connection with a code that says so, binds no
@@ -569,7 +577,9 @@ client.
   `computers/<name>/daemon.sock`. The first client that connects there makes
   it dial, with the addresses of the list and those heard on the local
   network, for 10 seconds at most; later clients share the connection, one
-  stream each. A client whose connection is lost is hung up on. When the
+  stream each. A client whose connection is lost is hung up on. One that
+  comes as the other end closes the shared connection, before this one knew
+  it, is dialed for once more. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
   it does not answer. The address that worked is kept first in the list.

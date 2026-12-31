@@ -77,6 +77,7 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
         }
         Some("reload") => {
             link.reload();
+            link.port_asked.notify_one();
             let _ = lines::write(&mut write, &json!({"ok": true})).await;
         }
         Some("pair" | "join") if link.book.borrow().offline => {
