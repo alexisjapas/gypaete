@@ -11,6 +11,7 @@ pub(in crate::setup) fn bare() -> Facts {
         commits: Some(1),
         remotes: Some(Vec::new()),
         sent_to: Vec::new(),
+        push_hook: Some(None),
         licence: Found::NotThere,
         readme: Found::NotThere,
         ignore_file: false,

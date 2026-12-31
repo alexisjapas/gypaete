@@ -321,6 +321,36 @@ fn a_copy_online_is_made_by_gh_once_it_was_agreed_to() {
 }
 
 #[test]
+fn gh_sends_the_branch_and_no_tag_after_the_hook_was_told() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = Project::new("gh");
+    project.commit("first");
+    project.git(&["tag", "-a", "private", "-m", "only here"]);
+    project.git(&["config", "push.followTags", "true"]);
+    let hub = project.at("hub.git").display().to_string();
+    project.git(&["init", "--quiet", "--bare", &hub]);
+    let push = format!("[ \"$1\" = auth ] || git push --quiet '{hub}' HEAD:refs/heads/main");
+    project.stand_in("gh", &push);
+    assert!(!project.direct("online").leaves.contains("hook"));
+    project
+        .folder
+        .write("hooks/pre-push", "#!/bin/sh\nexit 0\n");
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(project.at("hooks/pre-push"), runs).expect("it can run");
+    let hooks = project.at("hooks").display().to_string();
+    project.git(&["config", "core.hooksPath", &hooks]);
+    let leaves = project.direct("online").leaves;
+    assert!(leaves.contains("the pre-push hook"), "{leaves}");
+    project.settle("online").expect("sent");
+    let there = project.git(&["ls-remote", &hub]);
+    assert!(
+        there.contains("refs/heads/main") && !there.contains("refs/tags"),
+        "{there}"
+    );
+}
+
+#[test]
 fn known_faults_are_looked_for_on_a_click_and_forgotten_when_the_list_changes() {
     let project = Project::new("faults");
     project.write("package.json", "{}");

@@ -1405,6 +1405,39 @@ fn where_a_push_goes_is_what_git_makes_of_the_configuration() {
 }
 
 #[test]
+fn an_address_that_is_empty_leads_nowhere() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    let addresses = || git.remotes(&repo).expect("told").remove(0).addresses;
+    fixture.run(&["config", "remote.origin.url", ""]);
+    assert_eq!(addresses(), [""; 0]);
+    // A folder can have the name of the remote.
+    fixture.run(&["config", "remote.origin.url", "origin"]);
+    assert_eq!(addresses(), ["origin"]);
+}
+
+#[test]
+fn what_is_not_on_this_computer_is_not_fetched_by_reading() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    fixture.run(&["config", "uploadpack.allowFilter", "true"]);
+    std::fs::write(repo.join("a.txt"), "text").expect("written");
+    fixture.run(&["add", "a.txt"]);
+    fixture.commit("feat: a text");
+    let part = fixture.root.join("part");
+    let from = format!("file://{}", repo.display());
+    let to = part.to_str().expect("a readable path");
+    let some = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    fixture.run(&[&some[..], &[&from, to]].concat());
+    let object = fixture.run(&["rev-parse", "HEAD:a.txt"]);
+    let offline = fixture.git.without_network().expect("there is one");
+    assert!(offline.blobs(&part, &[&object]).is_err());
+    let read = fixture.git.blobs(&part, &[&object]).expect("fetched");
+    assert_eq!(read, [b"text".to_vec()]);
+    assert!(offline.blobs(&part, &[&object]).is_ok());
+}
+
+#[test]
 fn what_runs_before_a_push_is_found() {
     use std::os::unix::fs::PermissionsExt as _;
 

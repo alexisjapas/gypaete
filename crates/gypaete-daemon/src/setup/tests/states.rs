@@ -43,6 +43,8 @@ fn an_address_nothing_was_sent_to_is_not_a_copy() {
     project.git(&["remote", "add", "origin", "git@host.example:me/app.git"]);
     let line = project.line("online");
     assert_eq!(line.state, State::Unknown);
+    // A version can have gone there, which git does not write down.
+    assert!(line.found.contains("that a branch of it was ever sent"));
     assert!(line.needs.contains("git push -u origin HEAD"));
     // As git writes it down once something was.
     project.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -135,8 +137,41 @@ fn what_is_kept_for_a_project_is_not_given_to_another() {
     project.write("other.txt", "nothing in common");
     project.commit("another first");
     assert!(!is_used(&project, SETUP));
-    assert_ne!(project.state("prepare"), State::InPlace);
+    let line = project.line("prepare");
+    assert_ne!(line.state, State::InPlace);
+    assert!(
+        line.found.contains("began with other commits"),
+        "{}",
+        line.found
+    );
+    // Nothing is kept for the others.
+    assert!(!project.line("check").found.contains("began with"));
     assert_eq!(enter(&project, "two").setup, None);
+}
+
+#[test]
+fn a_check_that_a_new_history_leaves_behind_is_told() {
+    let project = Project::new("cleaned");
+    project.commit("first");
+    let first = project.git(&["rev-parse", "HEAD"]);
+    let check = [whole(".gypaete/check", "#!/bin/sh\n")];
+    keep(&project.at("data"), "app", "check", &check, &[first]).expect("kept");
+    assert!(is_used(&project, ".gypaete/check"));
+    // As after a password was taken out of all of it, and the rest cleaned.
+    project.git(&[
+        "commit",
+        "--quiet",
+        "--amend",
+        "--allow-empty",
+        "-m",
+        "clean",
+    ]);
+    project.git(&["reflog", "expire", "--expire=now", "--all"]);
+    project.git(&["gc", "--quiet", "--prune=now"]);
+    assert!(!is_used(&project, ".gypaete/check"));
+    let line = project.line("check");
+    assert_eq!(line.state, State::Missing);
+    assert!(line.found.contains("is not used"), "{}", line.found);
 }
 
 #[test]

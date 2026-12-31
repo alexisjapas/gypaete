@@ -79,6 +79,34 @@ fn a_version_does_not_go_to_another_place_than_was_shown() {
 }
 
 #[test]
+fn a_version_that_one_of_two_places_refuses_may_be_at_the_other() {
+    let project = Project::new("half");
+    project.commit("first");
+    let one = hub(&project, "one.git");
+    project.git(&["remote", "add", "origin", &one]);
+    let nowhere = project.at("nowhere.git").display().to_string();
+    project.git(&["remote", "set-url", "--add", "origin", &nowhere]);
+    let refused = mark(&project, &plan(&project, "")).expect_err("nobody is there");
+    assert!(refused.contains("may have reached some"), "{refused}");
+    assert!(project.git(&["ls-remote", &one]).contains("v0.1.0"));
+}
+
+#[test]
+fn an_address_that_is_empty_is_no_place_to_send_to() {
+    let project = Project::new("empty");
+    project.commit("first");
+    project.git(&["config", "remote.origin.url", ""]);
+    assert_eq!(plan(&project, "").leaves, "");
+    let line = project.line("online");
+    assert_eq!(line.state, State::Missing);
+    assert_eq!(line.found, "origin has no address");
+    assert!(line.needs.contains("git remote set-url origin"));
+    // One that has an address is then the only one.
+    project.git(&["remote", "add", "other", ONLINE]);
+    assert!(plan(&project, "").leaves.contains("(other)"));
+}
+
+#[test]
 fn a_hook_that_runs_before_it_goes_is_told() {
     use std::os::unix::fs::PermissionsExt as _;
 

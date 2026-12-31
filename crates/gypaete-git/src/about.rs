@@ -89,12 +89,36 @@ impl GitCli {
             let output = self.git(Some(directory), args)?;
             refusal(&output)?;
             let answer = String::from_utf8_lossy(&output.stdout);
+            let mut addresses: Vec<String> = answer.lines().map(str::to_owned).collect();
+            // Where the one that is written is empty, git takes the name of
+            // the remote for a folder.
+            if addresses == [name] && !self.is_an_address_of(directory, name)? {
+                addresses.clear();
+            }
             Ok(Remote {
                 name: name.to_owned(),
-                addresses: answer.lines().map(str::to_owned).collect(),
+                addresses,
             })
         };
         remotes(&answer).into_iter().map(addresses).collect()
+    }
+
+    /// Whether an address of the remote `name` is written as that name.
+    fn is_an_address_of(&self, directory: &Path, name: &str) -> Result<bool, GitError> {
+        for key in ["url", "pushurl"] {
+            let key = format!("remote.{name}.{key}");
+            let output = self.git(Some(directory), ["config", "--null", "--get-all", &key])?;
+            // That is how it says that there is none.
+            if output.status.code() == Some(1) {
+                continue;
+            }
+            refusal(&output)?;
+            let written = String::from_utf8_lossy(&output.stdout);
+            if written.split('\0').any(|address| address == name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether something of this computer runs before a push is sent, and

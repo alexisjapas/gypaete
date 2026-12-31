@@ -386,8 +386,9 @@ fn put_online(facts: &Facts, name: &str, programs: &Programs) -> Option<Plan> {
             ],
             leaves: format!(
                 "{commits} of {} go to GitHub, with every file that was ever in them. There, \
-                 only you see it, and whom you let in.{unseen}",
-                shown(&facts.branch)
+                 only you see it, and whom you let in.{unseen}{}",
+                shown(&facts.branch),
+                facts.before_a_push()
             ),
             label: "Send it to GitHub".to_owned(),
             ..SetupDirect::default()

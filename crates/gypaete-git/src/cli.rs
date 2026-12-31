@@ -30,7 +30,7 @@ const REPOSITORY_VARIABLES: [&str; 8] = [
 const SAID_CHARACTERS: usize = 600;
 
 /// The user's `git` program.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GitCli {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -466,6 +466,11 @@ impl Git for GitCli {
         self.check_version()?;
         let output = self.run(command)?;
         refusal(&output)
+    }
+
+    fn without_network(&self) -> Option<Box<dyn Git>> {
+        // One before 2.45 does not know it, and reads as before.
+        Some(Box::new(self.clone().env("GIT_NO_LAZY_FETCH", "1")))
     }
 
     fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {

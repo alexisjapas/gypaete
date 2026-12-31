@@ -78,6 +78,11 @@ impl Programs {
         let program = self
             .find(name)
             .ok_or_else(|| format!("{name} is not on this computer"))?;
+        // What git is told on top of the configuration, after what the
+        // daemon was given: a push of `gh` sends the branch, and no tag or
+        // other repository with it.
+        let told = std::env::var("GIT_CONFIG_COUNT").ok();
+        let told: usize = told.and_then(|count| count.parse().ok()).unwrap_or(0);
         let output = Command::new("timeout")
             .args(["--kill-after=10s", LONGEST])
             .arg(program)
@@ -90,6 +95,14 @@ impl Programs {
             .env("GIT_ASKPASS", "true")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .env("NO_COLOR", "1")
+            .env("GIT_CONFIG_COUNT", (told + 2).to_string())
+            .env(format!("GIT_CONFIG_KEY_{told}"), "push.followTags")
+            .env(format!("GIT_CONFIG_VALUE_{told}"), "false")
+            .env(
+                format!("GIT_CONFIG_KEY_{}", told + 1),
+                "push.recurseSubmodules",
+            )
+            .env(format!("GIT_CONFIG_VALUE_{}", told + 1), "no")
             .stdin(Stdio::null())
             .output()
             .map_err(|error: io::Error| format!("{name} cannot be run: {error}"))?;

@@ -235,6 +235,8 @@ impl Known {
 #[derive(Debug)]
 pub(crate) struct Repositories {
     pub(crate) git: Arc<dyn Git>,
+    /// The same, where nothing is to be fetched by reading.
+    offline: Option<Box<dyn Git>>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
@@ -263,6 +265,7 @@ impl Repositories {
         // as, it is one place.
         let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
         Self {
+            offline: git.without_network(),
             git,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
@@ -274,6 +277,11 @@ impl Repositories {
             data_dir,
             changing: Mutex::new(()),
         }
+    }
+
+    /// Git, to look at a repository without the network.
+    pub(crate) fn offline(&self) -> &dyn Git {
+        self.offline.as_deref().unwrap_or(self.git.as_ref())
     }
 
     /// The same, with where the programs of the projects are looked for.

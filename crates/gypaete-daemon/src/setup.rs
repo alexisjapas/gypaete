@@ -74,6 +74,17 @@ impl Repositories {
                 line.direct = direct.map(|plan| plan.told);
                 continue;
             }
+            // It was used until the history was written again, for one.
+            if facts
+                .own
+                .get(line.key.as_str())
+                .is_some_and(|own| own.of_another)
+            {
+                line.found.push_str(
+                    ". What is kept on this computer for it is not used: it is for a project that \
+                     began with other commits than those that are here",
+                );
+            }
             let made_on = direct.as_ref().and_then(direct::Plan::branch);
             let mut branch = made_on.map(str::to_owned);
             line.direct = direct.map(|plan| plan.told);
@@ -129,7 +140,7 @@ impl Repositories {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
-        let mut facts = Facts::of(self.git.as_ref(), main, &self.audits)
+        let mut facts = Facts::of(self.offline(), main, &self.audits)
             .map_err(|error| failed(format!("{} cannot be read: {error}", main.path.display())))?;
         let attached = listed.iter().enumerate().skip(1);
         facts.worktrees = attached
