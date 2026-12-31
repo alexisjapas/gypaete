@@ -215,6 +215,8 @@ A repository can have executable scripts:
   for it elsewhere, as a directory of builds.
 - `.gypaete/check` runs the tests before several worktrees are
   [merged at once](#review-and-merge).
+- `.gypaete/scan` looks for [what should not leave your
+  computer](#what-should-not-leave-your-computer), in the place of Betterleaks.
 
 The folder `.gypaete/topics` of a repository can say what the project works on,
 one small text file for each topic: what it is for, its stage, its steps.
@@ -423,6 +425,42 @@ terminal can be started too.
 - **Push, pull and fetch** are in the window, with how far a branch is from its
   remote. The remotes are fetched every five minutes while a window is open;
   "Settings" stops that.
+
+### What should not leave your computer
+
+Before a merge or a push that you ask for in the window, Gypaete looks at what
+it would add for passwords, keys, public IP addresses, e-mail addresses, home
+directories and words of your own. It informs, and prevents nothing: the question lists what was found, with
+its kind, its file and its line, never what it is, and the button says "Merge
+anyway" or "Push anyway". A merge that would go by itself, as several at once or
+once reviewed, waits for you instead.
+
+- **Who looks.** [Betterleaks](https://github.com/betterleaks/betterleaks), which
+  the Nix package brings along, or else the one on your `PATH`. Without it
+  nothing is blocked nor delayed: it is said once, in the question of a merge.
+  It runs on your computer and asks nobody whether a key works. It is given up
+  after 30 seconds: a merge then goes on, and a push asks you.
+- **Words of yours**, as your name or your street, go in
+  `~/.config/gypaete/private-words`, one on each line; an empty line, or one
+  that starts with `#`, says nothing. They are looked for whatever their case, in
+  the lines that are added, the names of files and the messages of commits, with
+  or without Betterleaks. They are never shown, logged or put in a repository.
+- **What is not worth telling.** A comment `betterleaks:allow` on a line has it
+  passed over. A repository with a `.betterleaks.toml` or a `.gitleaks.toml` has
+  its own rules followed; what they allow everywhere is allowed to those of
+  Gypaete too. Private addresses and those of documentation are never told.
+- **Another tool.** An executable `.gypaete/scan` runs instead of Betterleaks, in
+  the main working tree, with commits as arguments, as `git log` takes them:
+  `git log -p "$@"` shows what is added. It ends with 0 when it finds nothing,
+  with 1 when it finds something, and with anything else when it could not look.
+  Each line it prints is one thing it found, `path:line: kind`, without what it
+  is. As the other scripts, only the one of the main working tree runs.
+- **Turning it off.** "Stop looking for leaks" in the menu of a repository, or
+  "Settings" for all of them. Both are kept on your computer, not in the
+  repository.
+
+A scan is a help, not a proof: nothing found does not mean that nothing is
+there. Commits you make, merge or push without Gypaete are not looked at.
 
 ## What agents ask you
 
@@ -674,7 +712,8 @@ Once they are paired, the window of each shows the other too:
 
 - "Settings" under the list chooses the agents, and the title and the buttons of
   the window: those of the desktop, those of Gypaete at the end of the tabs, or
-  none. It also stops what moves, and the fetch of the remotes.
+  none. It also stops what moves, the fetch of the remotes, and the look for [what
+  should not leave your computer](#what-should-not-leave-your-computer).
 - An agent has the environment of its project, in the main working tree as in
   every worktree, when an `.envrc` makes it and `direnv` is installed. An
   `.envrc` you allowed in the main working tree is allowed in its worktrees

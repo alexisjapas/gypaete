@@ -359,13 +359,14 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, and whether leaks are looked for. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether the user was told that nothing looks for leaks (`knows-no-scanner on`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
+| `leaks.json` | Whether leaks are looked for at all, before a merge or a push. Not there until a choice is made; they are then. Written beside itself and renamed. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
@@ -378,6 +379,10 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
+
+One file is read elsewhere, and never written: `gypaete/private-words` in
+`$XDG_CONFIG_HOME`, or else `~/.config`, the words the user does not want in what
+is pushed.
 
 ### Threads
 
@@ -487,7 +492,9 @@ merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
 removes it. `Together` is what is asked about several of them: which can be
 merged at once, to do it, to give it up, to have an agent repair, to agree to
 what was repaired, and to have the script that runs the tests written; a
-`MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
+`MergedTogether` event tells that they are. `LookForLeaks` asks what a merge or a
+push of a worktree would add that should perhaps not leave the computer,
+`SetLeaks` has that looked for or not, and `ReadLeakSettings` tells how it is. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
@@ -1317,6 +1324,37 @@ command line, and from the window for what is said at the end:
   and looks at the sessions after each event: nothing is polled. There is one
   such merge at a time in a repository. Meanwhile no other worktree of it is
   merged, and no agent is asked to take anything in.
+- **What should not leave the computer** is looked for by `leaks.rs` in what a
+  merge or a push would add. It is told, and refuses nothing: the daemon still
+  does any merge or push it is asked for, and it is the window that looks before
+  it asks, and shows the kind and the place of what is found, never what it is.
+  A merge asked for while it is still looked at goes once nothing is found, or at
+  once if the user agrees again.
+  - What is looked at is named by commits: that of the worktree less the main one
+    for a merge, and for a push that of the branch less all that git last heard
+    of the remote. What a merge commit adds is what its sides do not make by
+    themselves (`--diff-merges=remerge`).
+  - Betterleaks runs on them in the main working tree, with its rules and those of
+    `leaks/rules.toml`, given in its environment. A repository with rules of its
+    own has them followed as they are, and a second run looks with ours alone,
+    less what those pass over everywhere. `--validation=false` keeps it from
+    asking online whether a key works, and `--redact=100` takes what it found out
+    of its report, of which only the rule, the file, the line and the commit are
+    read.
+  - `.gypaete/scan` of the main working tree, never that of the worktree, takes its
+    place. It is given the commits as arguments: no shell reads anything of the
+    repository.
+  - The words of the user are looked for by the daemon itself, in what
+    `Git::added` reads of `git log`, line after line. Betterleaks reads neither the
+    messages of commits nor the names of their authors, so that only these words
+    are looked for in messages, and nothing in the names of authors.
+  - All of it has 30 seconds, then its processes are ended. What is read of a
+    program is bounded, and what it writes is not logged.
+  - Several merged at once are looked at again once tested, just before the main
+    working tree moves, less the commits whose leaks the user had in front of
+    them (`MergeTogether.seen`). Something found there makes the merge wait, as
+    for a repair to review. That it could not be looked at does not: nothing
+    leaves the computer yet, and the push looks again.
 - **When their tests fail**, the main branch has not moved. An agent can be
   started in the folder apart, with the end of what the tests printed and what
   each branch was for. It says that it is done with `gypaete ready`, and the
@@ -2040,6 +2078,10 @@ has some, and says nothing elsewhere.
   in files that only their owner can read: the command of each session, and
   what its terminal showed when it was stopped. A secret that was printed
   in a terminal is in that file until the session is closed.
+- **What is about to leave the computer** (**exists today**) is looked at before a
+  merge or a push made from the window, as said [above](#worktrees). It is a help
+  against a mistake, not a barrier: the user goes past it with a click, git alone
+  does not know of it, and an agent that runs `git push` is not looked at.
 - **The other computers of the user** (**exists today**, without the window).
   A computer is let in by its key alone, and only once the user compared the
   same six digits on both and said yes on both
