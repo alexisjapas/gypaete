@@ -1,6 +1,6 @@
 # ADR-0066: Each topic of a project is a small file of its repository, and what is live is never written there
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-31
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0018](0018-git-is-the-record-of-worktrees.md) and

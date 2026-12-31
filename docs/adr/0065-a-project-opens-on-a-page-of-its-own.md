@@ -1,6 +1,6 @@
 # ADR-0065: A project opens on a page of its own
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-31
 - Refines: [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md)
 
