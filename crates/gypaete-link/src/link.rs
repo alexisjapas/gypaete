@@ -19,7 +19,8 @@ use iroh::endpoint::{
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 
 use crate::book::{Book, Files, now};
 use crate::bridge::{self, Daemon};
@@ -36,6 +37,17 @@ const DIAL_PATIENCE: Duration = Duration::from_secs(10);
 
 /// How many addresses are kept of each computer, the last that worked first.
 const KEPT_ADDRESSES: usize = 4;
+
+/// How long is waited before each new try at a port that is held, in
+/// milliseconds: a link that was just replaced lets go of it within
+/// moments. After the last one, about fifty seconds in all, it is tried
+/// again only when something changes or the user asks.
+const PORT_WAITS: [u64; 10] = [50, 100, 200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600];
+
+/// How many of these waits pass before this computer reaches the others
+/// from another port. Those who dial wait for the port meanwhile, and are
+/// not hung up on when it comes.
+const PORT_WAITS_BEFORE_DIALING: usize = 4;
 
 /// The codes a link closes a connection with, which the other end tells in
 /// words.
@@ -75,6 +87,14 @@ struct Tracked {
     connection: Connection,
 }
 
+/// A connection to a computer, for a client of this one.
+struct Reached {
+    connection: Connection,
+    /// It was there already, and may have been closed at the other end a
+    /// moment ago.
+    kept: bool,
+}
+
 /// What the endpoint is bound as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bound {
@@ -84,6 +104,70 @@ struct Bound {
     /// there when it accepts.
     local_network: bool,
     addresses: Vec<SocketAddr>,
+}
+
+impl Bound {
+    fn port(&self) -> u16 {
+        self.addresses.first().map_or(0, SocketAddr::port)
+    }
+
+    /// Whether its port can be bound now: tried, and let go of.
+    fn is_free(&self) -> bool {
+        self.addresses
+            .iter()
+            .all(|address| match std::net::UdpSocket::bind(address) {
+                Ok(_) => true,
+                // Any other fault is for the endpoint to say.
+                Err(error) => error.kind() != std::io::ErrorKind::AddrInUse,
+            })
+    }
+}
+
+/// A port that could not be bound, while it is tried again.
+struct Held {
+    wanted: Bound,
+    /// Why it could not.
+    why: String,
+    /// How many of [`PORT_WAITS`] passed.
+    waits: usize,
+    /// When it is tried again; `None` once there was enough of it.
+    next: Option<Instant>,
+}
+
+impl Held {
+    fn new(wanted: Bound, why: String) -> Self {
+        let mut held = Self {
+            wanted,
+            why,
+            waits: 0,
+            next: None,
+        };
+        held.wait();
+        held
+    }
+
+    /// Waits once more, if any wait is left.
+    fn wait(&mut self) {
+        self.next = PORT_WAITS
+            .get(self.waits)
+            .map(|wait| Instant::now() + Duration::from_millis(*wait));
+        self.waits += 1;
+    }
+
+    /// Why nobody comes in meanwhile, and what is done about it.
+    fn in_words(&self) -> String {
+        let why = &self.why;
+        if self.next.is_some() {
+            format!("{why}; it is tried again for a minute")
+        } else {
+            format!("{why}; `gypaete computer accept on` tries again")
+        }
+    }
+
+    /// Whether this computer now reaches the others from another port.
+    fn dials_meanwhile(&self) -> bool {
+        self.waits > PORT_WAITS_BEFORE_DIALING
+    }
 }
 
 pub(crate) struct Link {
@@ -107,6 +191,8 @@ pub(crate) struct Link {
     endpoint: watch::Sender<Option<(Bound, Endpoint)>>,
     /// Why the port could not be bound, when it could not.
     bind_error: Mutex<Option<String>>,
+    /// Told when the user asks for a port that is held to be tried again.
+    pub(crate) port_asked: Notify,
     /// The connection to each computer that was dialed, shared by the
     /// clients of this computer that reach it.
     outgoing: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
@@ -160,6 +246,7 @@ impl Link {
             pairing_busy: watch::Sender::new(false),
             endpoint: watch::Sender::new(None),
             bind_error: Mutex::new(None),
+            port_asked: Notify::new(),
             outgoing: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
             refusals: Mutex::new(HashMap::new()),
@@ -271,15 +358,30 @@ impl Link {
         let mut open = self.pairing_open.subscribe();
         let mut busy = self.pairing_busy.subscribe();
         let mut stopping = self.stopping.subscribe();
+        // The port, while another program has it.
+        let mut held: Option<Held> = None;
         loop {
             let wanted = self.wanted();
+            if held.as_ref().map(|held| &held.wanted) != wanted.as_ref() {
+                held = None;
+            }
             let current = self
                 .endpoint
                 .borrow()
                 .as_ref()
                 .map(|(bound, _)| bound.clone());
             let is_busy = *busy.borrow_and_update();
-            if current != wanted && !(is_busy && current.is_some()) {
+            let keeps = match &held {
+                _ if current == wanted => {
+                    self.port_is(None);
+                    true
+                }
+                // The one that dials meanwhile stays, with its connections,
+                // until the port is free.
+                Some(held) => current.is_some() && !held.wanted.is_free(),
+                None => false,
+            };
+            if !keeps && !(is_busy && current.is_some()) {
                 if let Some((_, old)) = self.endpoint.send_replace(None) {
                     // A computer that was forgotten is told so before the
                     // endpoint closes under it.
@@ -293,62 +395,106 @@ impl Link {
                 let endpoint = match wanted {
                     None => {
                         log::info!("this computer is offline");
-                        *lock(&self.bind_error) = None;
+                        self.port_is(None);
                         None
                     }
                     Some(wanted) => match self.bind(&wanted).await {
                         Ok(endpoint) => {
-                            *lock(&self.bind_error) = None;
-                            Some((wanted.clone(), endpoint))
+                            held = None;
+                            self.port_is(None);
+                            Some((wanted, endpoint))
                         }
                         Err(why) => {
-                            log::error!("{why}");
-                            *lock(&self.bind_error) = Some(why);
-                            // This computer still reaches the others.
-                            let dialing = Bound {
-                                accepting: false,
-                                local_network: wanted.local_network,
-                                addresses: self.book.borrow().bind_addresses(0),
-                            };
-                            match self.bind(&dialing).await {
-                                Ok(endpoint) => Some((dialing, endpoint)),
-                                Err(why) => {
-                                    log::error!("{why}");
-                                    None
-                                }
+                            let held = held.get_or_insert_with(|| {
+                                log::warn!("{why}; it is tried again");
+                                Held::new(wanted.clone(), why)
+                            });
+                            if held.dials_meanwhile() {
+                                self.bind_to_dial(&wanted).await
+                            } else {
+                                None
                             }
                         }
                     },
                 };
-                if let Some((bound, endpoint)) = &endpoint
-                    && bound.accepting
-                {
-                    log::info!("accepting on {:?}", endpoint.bound_sockets());
-                    tokio::spawn(Arc::clone(&self).accept(endpoint.clone()));
-                }
-                if let Some((bound, endpoint)) = &endpoint
-                    && bound.local_network
-                {
-                    match crate::nearby::listen(&self, endpoint, bound.accepting) {
-                        Ok(task) => *lock(&self.listening) = Some(task),
-                        Err(why) => log::warn!("{why}"),
-                    }
-                }
-                if let Some((_, endpoint)) = &endpoint
-                    && let Some(what) = lock(&self.announcing).as_deref()
-                {
-                    announce_on(endpoint, Some(what));
-                }
-                self.endpoint.send_replace(endpoint);
-                self.bump();
+                self.start(endpoint);
             }
+            if let Some(held) = &held {
+                self.port_is(Some(held.in_words()));
+            }
+            let next = held.as_ref().and_then(|held| held.next);
+            let again = async {
+                match next {
+                    Some(next) => tokio::time::sleep_until(next).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = book.changed() => {}
                 _ = open.changed() => {}
                 _ = busy.changed() => {}
+                () = self.port_asked.notified() => if let Some(held) = &mut held {
+                    held.waits = 0;
+                    held.wait();
+                },
+                () = again => if let Some(held) = &mut held {
+                    held.wait();
+                    if held.next.is_none() {
+                        log::error!("{}: it is tried for the last time", held.why);
+                    }
+                },
                 _ = stopping.wait_for(|stop| *stop) => return,
             }
         }
+    }
+
+    /// Says why the port could not be bound, or that it was.
+    fn port_is(&self, why: Option<String>) {
+        let mut said = lock(&self.bind_error);
+        if *said != why {
+            *said = why;
+            drop(said);
+            self.bump();
+        }
+    }
+
+    /// An endpoint on a port the system chooses, from which this computer
+    /// still reaches the others while the one it accepts on is held.
+    async fn bind_to_dial(&self, wanted: &Bound) -> Option<(Bound, Endpoint)> {
+        let dialing = Bound {
+            accepting: false,
+            local_network: wanted.local_network,
+            addresses: self.book.borrow().bind_addresses(0),
+        };
+        match self.bind(&dialing).await {
+            Ok(endpoint) => Some((dialing, endpoint)),
+            Err(why) => {
+                log::error!("{why}");
+                None
+            }
+        }
+    }
+
+    /// Uses `endpoint`, just bound: accepts on it, listens on the local
+    /// network, and gives it to those who dial.
+    fn start(self: &Arc<Self>, endpoint: Option<(Bound, Endpoint)>) {
+        if let Some((bound, endpoint)) = &endpoint {
+            if bound.accepting {
+                log::info!("accepting on {:?}", endpoint.bound_sockets());
+                tokio::spawn(Arc::clone(self).accept(endpoint.clone()));
+            }
+            if bound.local_network {
+                match crate::nearby::listen(self, endpoint, bound.accepting) {
+                    Ok(task) => *lock(&self.listening) = Some(task),
+                    Err(why) => log::warn!("{why}"),
+                }
+            }
+            if let Some(what) = lock(&self.announcing).as_deref() {
+                announce_on(endpoint, Some(what));
+            }
+        }
+        self.endpoint.send_replace(endpoint);
+        self.bump();
     }
 
     /// Once the endpoint is closed: drops the connections kept to be used
@@ -411,10 +557,10 @@ impl Link {
         if bound.accepting {
             builder = builder.alpns(vec![LINK_ALPN.to_vec(), PAIR_ALPN.to_vec()]);
         }
-        builder.bind().await.map_err(|error| {
-            let port = bound.addresses.first().map_or(0, SocketAddr::port);
-            format!("cannot bind the port {port}: {error}")
-        })
+        builder
+            .bind()
+            .await
+            .map_err(|error| format!("cannot bind the port {}: {error}", bound.port()))
     }
 
     /// The endpoint, once there is one.
@@ -566,17 +712,7 @@ impl Link {
             })
             .await;
             let reason = connection.closed().await;
-            if way == Way::Out
-                && let ConnectionError::ApplicationClosed(closed) = &reason
-                && [
-                    close::NOT_PAIRED,
-                    close::FORGOTTEN,
-                    close::DISCONNECTED,
-                    close::OFFLINE,
-                ]
-                .map(u64::from)
-                .contains(&closed.error_code.into_inner())
-            {
+            if way == Way::Out && is_refusal(&reason) {
                 let name = link
                     .book
                     .borrow()
@@ -715,20 +851,43 @@ impl Link {
             .computer(&key)
             .map(|computer| computer.name.clone())
             .unwrap_or_default();
-        match self.connection_to(&key).await {
-            Ok(connection) => {
-                bridge::carry_out(local, connection, |reason| refused(&name, reason)).await;
+        let (mut read, write) = local.into_split();
+        let Ok(hello) = bridge::hello(&mut read).await else {
+            return;
+        };
+        let mut dialed_again = false;
+        let why = loop {
+            let connection = match self.connection_to(&key).await {
+                Ok(connection) => connection,
+                Err(why) => break why,
+            };
+            match bridge::open(&hello, &connection.connection).await {
+                Ok(opened) => {
+                    return bridge::carry_out((read, write), opened, &connection.connection).await;
+                }
+                // The other end closed it, and it was not known here yet:
+                // it is dialed as if there had been none.
+                Err(bridge::NotOpened::Closed(reason))
+                    if connection.kept && !dialed_again && !is_refusal(&reason) =>
+                {
+                    dialed_again = true;
+                }
+                Err(bridge::NotOpened::Closed(reason)) => break refused(&name, &reason),
+                Err(bridge::NotOpened::HungUp(why)) => break why,
             }
-            Err(why) => bridge::refuse(local, &why).await,
-        }
+        };
+        bridge::refuse(write, &why).await;
     }
 
     /// The connection to the computer of `key`, dialed if there is none.
-    async fn connection_to(self: &Arc<Self>, key: &PublicKey) -> Result<Connection, String> {
+    async fn connection_to(self: &Arc<Self>, key: &PublicKey) -> Result<Reached, String> {
         let slot = Arc::clone(lock(&self.outgoing).entry(*key).or_default());
         let mut held = slot.lock().await;
         if let Some(connection) = held.as_ref().filter(|c| c.close_reason().is_none()) {
-            return Ok(connection.clone());
+            return Ok(Reached {
+                connection: connection.clone(),
+                kept: true,
+            });
         }
         let computer = self
             .book
@@ -781,7 +940,10 @@ impl Link {
         lock(&self.refusals).remove(key);
         self.track(key, Way::Out, &connection);
         *held = Some(connection.clone());
-        Ok(connection)
+        Ok(Reached {
+            connection,
+            kept: false,
+        })
     }
 
     /// What the link says of itself.
@@ -866,6 +1028,20 @@ fn announce_on(endpoint: &Endpoint, what: Option<&str>) {
         Ok(data) => endpoint.set_user_data_for_address_lookup(Some(data)),
         Err(error) => log::warn!("nothing announced on the local network: {error}"),
     }
+}
+
+/// Whether the other end closed a connection because it lets this computer
+/// in no more: dialing it again changes nothing.
+fn is_refusal(reason: &ConnectionError) -> bool {
+    matches!(reason, ConnectionError::ApplicationClosed(closed)
+        if [
+            close::NOT_PAIRED,
+            close::FORGOTTEN,
+            close::DISCONNECTED,
+            close::OFFLINE,
+        ]
+        .map(u64::from)
+        .contains(&closed.error_code.into_inner()))
 }
 
 /// Why a connection to `name` was closed, in words for the user.

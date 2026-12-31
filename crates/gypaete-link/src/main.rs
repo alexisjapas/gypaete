@@ -24,6 +24,7 @@ use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, IsTerminal as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use gypaete_client::{daemon_program, start_link};
 use gypaete_proto::local::{READY_LINE, RuntimeDir, data_dir_from_env, is_computer_name};
@@ -150,9 +151,15 @@ fn run() -> Result<ExitCode, String> {
         let control = tokio::net::UnixListener::bind(runtime.link_socket())
             .map_err(|error| format!("{}: {error}", runtime.link_socket().display()))?;
         let link = link::Link::new(runtime, files.clone(), secret, host_name, daemon);
-        let watched = std::sync::Arc::clone(&link);
-        if let Err(error) = watch::changes(files.directory(), book::BOOK, move || watched.reload())
-        {
+        // Not kept alive by the thread that watches, which outlives it: the
+        // link holds connections, and they hold the port.
+        let watched = std::sync::Arc::downgrade(&link);
+        let changed = move || {
+            if let Some(link) = watched.upgrade() {
+                link.reload();
+            }
+        };
+        if let Err(error) = watch::changes(files.directory(), book::BOOK, changed) {
             log::warn!("not told when the list of computers changes: {error}");
         }
         let signalled = std::sync::Arc::clone(&link);
@@ -179,6 +186,9 @@ fn run() -> Result<ExitCode, String> {
         .await;
         Ok::<_, String>(())
     })?;
+    // The endpoint and its connections go with it, and the port they hold:
+    // whoever waits for the lock starts a link that wants that port.
+    threads.shutdown_timeout(Duration::from_secs(2));
     drop(held);
     Ok(ExitCode::SUCCESS)
 }
