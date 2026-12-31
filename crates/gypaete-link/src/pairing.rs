@@ -242,6 +242,7 @@ async fn keep(
     .await
     .map_err(|error| error.to_string())??;
     link.reload();
+    link.wait_until_reachable(&name).await;
     log::info!("paired with {name}");
     let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
     peer.say(&json!({"kept": true})).await?;
