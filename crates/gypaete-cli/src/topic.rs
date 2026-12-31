@@ -2,11 +2,13 @@
 //! the files of the working tree the command is typed in. No daemon is asked
 //! nor started.
 
+use std::collections::HashMap;
 use std::process::ExitCode;
 
 use gypaete_daemon::{Git as _, GitCli};
 use gypaete_topics::{
-    DIRECTORY, Draft, Entry, Kind, Stage, Topic, Topics, TopicsError, name_of, on,
+    DIRECTORY, Draft, Entry, Kind, Known, Roadmap, Stage, State, Topic, Topics, TopicsError,
+    name_of, on, roadmap,
 };
 
 use crate::args::{Argument, Arguments, flag};
@@ -23,8 +25,9 @@ and change the files of the folder they are typed in.
 
 Commands:
   list [--all]              List the topics; --all with the finished ones
-  show [<topic>]            Show one, its steps numbered; without a name, the
-                            one the branch works on
+  show [<topic>]            Show one, its steps numbered, what is missing
+                            before it and what it opens the way to; without a
+                            name, the one the branch works on
   new [options] <title>     Write the file of a new topic, and print where it
                             is
       -n, --name <name>         What it is called, instead of a name made from
@@ -33,6 +36,10 @@ Commands:
       -k, --kind <kind>         feature, look, fix, study or maintenance
       -s, --stage <stage>       Where it stands, instead of idea
       --lasting | --throw-away  Meant to last, or a try to throw away
+      -t, --theme <theme>       The part of the project it is about, in a word
+                                or two; topics of one theme are shown together
+      --needs <topic>           A topic that has to be done before it; once for
+                                each
       -b, --branch <branch>     The branch that works on it, when its name is
                                 not that of the topic
       --step <text>             A step; once for each
@@ -40,11 +47,15 @@ Commands:
   step <topic> <number>...  Say that steps are done
       --undo                    That they are not
       --add <text>              Add a step instead
+  theme <topic> <theme>     Say which part of the project it is about
+  needs <topic> <other>...  Say which topics have to be done before it
+      --undo                    That they do not
   branch <topic> [<branch>] Say that a branch works on it, this one by default.
                             A branch that has the name of the topic is tied to
                             it already
   check [<topic>...]        Say what is to be corrected in the files, and fail
-                            if anything is
+                            if anything is: a need that names no topic, or
+                            topics that wait for each other, too
 
 Stages, in their order; some can be skipped:
   idea         Wanted; nothing is decided
@@ -55,6 +66,10 @@ Stages, in their order; some can be skipped:
   shipped      Finished
   paused       Put aside, to be taken up again; the text says why
   dropped      It will not be done; the text says why
+
+What a topic needs is there once it is in trial or shipped. A need that has no
+file is taken as done: the files of what is finished are deleted when a
+milestone is closed, and `check` then says which lines still name them.
 
 For an agent: change the topic of your work with the work, in the same commit,
 when a step is done, when the plan changes and before you say that you are
@@ -90,6 +105,16 @@ pub(crate) enum TopicCommand {
     AddStep {
         topic: String,
         text: String,
+    },
+    Theme {
+        topic: String,
+        theme: String,
+    },
+    Needs {
+        topic: String,
+        others: Vec<String>,
+        /// `false` when it does not need them.
+        needed: bool,
     },
     Branch {
         topic: String,
@@ -135,6 +160,20 @@ pub(crate) fn parse(args: Vec<String>) -> Result<TopicCommand, String> {
             _ => Err("topic stage expects a topic, then a stage".to_owned()),
         },
         Some("step") => parse_step(rest),
+        Some("theme") => {
+            let mut words = words("topic theme", rest)?.into_iter();
+            let topic = words.next();
+            // A theme that was not quoted is one all the same.
+            let theme = words.collect::<Vec<_>>().join(" ");
+            match topic {
+                Some(topic) => Ok(TopicCommand::Theme {
+                    topic,
+                    theme: a_theme(theme)?,
+                }),
+                None => Err("topic theme expects a topic, then its theme".to_owned()),
+            }
+        }
+        Some("needs") => parse_needs(rest),
         Some("branch") => match words("topic branch", rest)?.as_slice() {
             [topic] => Ok(TopicCommand::Branch {
                 topic: topic.clone(),
@@ -148,7 +187,8 @@ pub(crate) fn parse(args: Vec<String>) -> Result<TopicCommand, String> {
         },
         Some("check") => words("topic check", rest).map(TopicCommand::Check),
         Some(other) => Err(format!(
-            "topic has no command {other:?}: it has list, show, new, stage, step, branch and check"
+            "topic has no command {other:?}: it has list, show, new, stage, step, theme, needs, \
+             branch and check"
         )),
     }
 }
@@ -172,6 +212,8 @@ fn parse_new(args: Vec<String>) -> Result<TopicCommand, String> {
     let mut kind = None;
     let mut stage = Stage::Idea;
     let mut lasting = None;
+    let mut theme = None;
+    let mut needs = Vec::new();
     let mut branch = None;
     let mut goal = String::new();
     let mut steps = Vec::new();
@@ -200,6 +242,8 @@ fn parse_new(args: Vec<String>) -> Result<TopicCommand, String> {
                     }
                     lasting = Some(said);
                 }
+                "-t" | "--theme" => theme = Some(a_theme(args.value(&option, inline)?)?),
+                "--needs" => needs.push(a_need(&args.value(&option, inline)?)?),
                 "-b" | "--branch" => branch = Some(a_branch(args.value(&option, inline)?)?),
                 "--step" => steps.push(a_step(args.value(&option, inline)?)?),
                 _ => return Err(args.unknown(&option)),
@@ -220,6 +264,8 @@ fn parse_new(args: Vec<String>) -> Result<TopicCommand, String> {
             kind,
             stage,
             lasting,
+            theme,
+            needs,
             branch,
             goal,
             steps,
@@ -273,6 +319,54 @@ fn parse_step(args: Vec<String>) -> Result<TopicCommand, String> {
         })
         .collect::<Result<_, _>>()?;
     Ok(TopicCommand::Step { topic, steps, done })
+}
+
+fn parse_needs(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut needed = true;
+    let mut words = Vec::new();
+    let mut args = Arguments::new("topic needs", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "--undo" => {
+                    flag(&option, inline)?;
+                    needed = false;
+                }
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    let mut words = words.into_iter();
+    let topic = words.next();
+    let others = words
+        .map(|other| a_need(&other))
+        .collect::<Result<Vec<_>, _>>()?;
+    match topic {
+        Some(topic) if !others.is_empty() => Ok(TopicCommand::Needs {
+            topic,
+            others,
+            needed,
+        }),
+        _ => Err("topic needs expects a topic, then those it needs".to_owned()),
+    }
+}
+
+fn a_theme(theme: String) -> Result<String, String> {
+    if theme.trim().is_empty() {
+        return Err("a theme expects a word or two".to_owned());
+    }
+    Ok(theme)
+}
+
+/// A topic that another one needs, as it can be written in a file.
+fn a_need(name: &str) -> Result<String, String> {
+    let name = plain_name(name.trim_end_matches(','));
+    if name.is_empty() || name.contains([',', '`', '/']) || name.contains(char::is_whitespace) {
+        return Err(format!("{name:?} cannot be the name of a topic"));
+    }
+    Ok(name.to_owned())
 }
 
 /// A branch as it can be written in a file. Whether it exists is not asked:
@@ -341,7 +435,7 @@ impl Here {
             self.topics.write(name, &topic).map_err(explain)?;
         }
         print(&standing(name, &topic));
-        remarks(name, &topic);
+        remarks(self, name, &topic);
         Ok(())
     }
 }
@@ -381,11 +475,30 @@ fn progress(topic: &Topic) -> Option<String> {
     (steps > 0).then(|| format!("{} of {steps}", topic.done()))
 }
 
-/// Says what is to be corrected in a file that was just written.
-fn remarks(name: &str, topic: &Topic) {
+/// Says what is to be corrected in a file that was just written, and in what
+/// it needs of the others.
+fn remarks(here: &Here, name: &str, topic: &Topic) {
     for problem in topic.problems() {
         say(&format!("note: {}: {problem}", file(name)));
     }
+    let entries = here.topics.list().unwrap_or_default();
+    for (of, problem) in roadmap::problems(&entries) {
+        if of == name {
+            say(&format!("note: {}: {problem}", file(name)));
+        }
+    }
+}
+
+/// Where the topics of a folder stand together, as its files say it.
+fn together(entries: &[Entry]) -> Roadmap {
+    let known: Vec<Known> = entries
+        .iter()
+        .filter_map(|entry| {
+            let topic = entry.topic.as_ref().ok()?;
+            Some(Known::in_main(entry.name.as_str(), topic.clone()))
+        })
+        .collect();
+    Roadmap::new(&known, &HashMap::new())
 }
 
 pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
@@ -409,7 +522,7 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
             let topic = Topic::new(&draft);
             here.topics.create(&name, &topic).map_err(explain)?;
             print(&file(&name));
-            remarks(&name, &topic);
+            remarks(&here, &name, &topic);
         }
         TopicCommand::Stage { topic, stage } => here.change(&topic, |topic| {
             topic.set_stage(stage);
@@ -425,6 +538,34 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
             topic.add_step(&text);
             Ok(())
         })?,
+        TopicCommand::Theme { topic, theme } => here.change(&topic, |topic| {
+            topic.set_theme(&theme);
+            Ok(())
+        })?,
+        TopicCommand::Needs {
+            topic,
+            others,
+            needed,
+        } => {
+            let name = plain_name(&topic).to_owned();
+            if needed && others.contains(&name) {
+                return Err(format!("the topic {name} cannot need itself"));
+            }
+            here.change(&topic, |topic| {
+                for other in &others {
+                    if needed {
+                        // A new line that names nothing is a slip.
+                        if let Err(TopicsError::Missing(_)) = here.topics.read(other) {
+                            here.read(other)?;
+                        }
+                        topic.add_need(other);
+                    } else if !topic.remove_need(other) {
+                        return Err(format!("{name} does not need {other}"));
+                    }
+                }
+                Ok(())
+            })?;
+        }
         TopicCommand::Branch { topic, branch } => {
             let branch = branch
                 .or_else(|| here.branch.clone())
@@ -445,6 +586,7 @@ fn list(here: &Here, all: bool) -> Result<(), String> {
         say("No topic. `gypaete topic --help` says what they are and how one is written.");
         return Ok(());
     }
+    let together = together(&entries);
     let finished = |entry: &Entry| {
         let stage = entry.topic.as_ref().ok().and_then(Topic::stage);
         stage.is_some_and(Stage::is_finished)
@@ -459,7 +601,12 @@ fn list(here: &Here, all: bool) -> Result<(), String> {
         .as_deref()
         .map(|branch| on(&entries, branch))
         .unwrap_or_default();
-    let mut rows = vec![["TOPIC", "STAGE", "STEPS", "KIND", "LASTS", "TITLE"].map(str::to_owned)];
+    let mut rows = vec![
+        [
+            "TOPIC", "STAGE", "STEPS", "MISSING", "THEME", "KIND", "LASTS", "TITLE",
+        ]
+        .map(str::to_owned),
+    ];
     for entry in &entries {
         let dash = || "-".to_owned();
         rows.push(match &entry.topic {
@@ -475,6 +622,11 @@ fn list(here: &Here, all: bool) -> Result<(), String> {
                     stage => stage.to_owned(),
                 },
                 progress(topic).unwrap_or_else(dash),
+                match together.find(&entry.name).map(|at| &together.topics[at]) {
+                    Some(topic) if !topic.missing.is_empty() => topic.missing.len().to_string(),
+                    _ => dash(),
+                },
+                topic.theme().map_or_else(dash, str::to_owned),
                 topic.kind().map_or_else(dash, |kind| kind.to_string()),
                 topic
                     .lasting()
@@ -484,6 +636,8 @@ fn list(here: &Here, all: bool) -> Result<(), String> {
             Err(_) => [
                 entry.name.clone(),
                 "?".to_owned(),
+                dash(),
+                dash(),
                 dash(),
                 dash(),
                 dash(),
@@ -565,6 +719,8 @@ fn show(here: &Here, name: Option<String>) -> Result<(), String> {
     if let Some(steps) = progress(&topic) {
         shown.push_str(&format!("{steps} steps\n"));
     }
+    let entries = here.topics.list().map_err(explain)?;
+    shown.push_str(&among_the_others(&together(&entries), &name));
     shown.push('\n');
     for (step, line) in topic.lines() {
         match step {
@@ -581,13 +737,48 @@ fn show(here: &Here, name: Option<String>) -> Result<(), String> {
         }
     }
     print(shown.trim_end());
-    remarks(&name, &topic);
+    remarks(here, &name, &topic);
     Ok(())
 }
 
+/// What is missing before a topic, in the order to do it in, and what it
+/// opens the way to, a line for each.
+fn among_the_others(roadmap: &Roadmap, name: &str) -> String {
+    let Some(topic) = roadmap.find(name).map(|at| &roadmap.topics[at]) else {
+        return String::new();
+    };
+    let named = |topics: &[usize]| {
+        let names = topics.iter().map(|at| {
+            let topic = &roadmap.topics[*at];
+            match topic.state {
+                // It will not come by itself.
+                State::Paused => format!("{} (paused)", topic.name),
+                State::Dropped => format!("{} (dropped)", topic.name),
+                _ => topic.name.clone(),
+            }
+        });
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let mut said = String::new();
+    if !topic.missing.is_empty() {
+        let missing = named(&topic.missing);
+        said.push_str(&format!("to finish first, in this order: {missing}\n"));
+    }
+    if !topic.without_a_file.is_empty() {
+        let gone = topic.without_a_file.join(", ");
+        said.push_str(&format!("taken as done, without a file: {gone}\n"));
+    }
+    if !topic.opens.is_empty() {
+        said.push_str(&format!("opens the way to: {}\n", named(&topic.opens)));
+    }
+    said
+}
+
 fn check(here: &Here, names: &[String]) -> Result<ExitCode, String> {
+    let all = here.topics.list().map_err(explain)?;
+    let together = roadmap::problems(&all);
     let entries = if names.is_empty() {
-        here.topics.list().map_err(explain)?
+        all
     } else {
         let mut entries = Vec::new();
         for name in names {
@@ -602,6 +793,10 @@ fn check(here: &Here, names: &[String]) -> Result<ExitCode, String> {
         match &entry.topic {
             Ok(topic) => {
                 for problem in topic.problems() {
+                    print(&format!("{}: {problem}", file(&entry.name)));
+                    wrong = true;
+                }
+                for (_, problem) in together.iter().filter(|(name, _)| *name == entry.name) {
                     print(&format!("{}: {problem}", file(&entry.name)));
                     wrong = true;
                 }
@@ -678,8 +873,27 @@ mod tests {
             parse_words(&["check", "page"]),
             Ok(TopicCommand::Check(vec!["page".to_owned()]))
         );
+        assert_eq!(
+            parse_words(&["theme", "page", "The", "window"]),
+            Ok(TopicCommand::Theme {
+                topic: "page".to_owned(),
+                theme: "The window".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_words(&["needs", "page", "topics,", "link.md", "--undo"]),
+            Ok(TopicCommand::Needs {
+                topic: "page".to_owned(),
+                others: vec!["topics".to_owned(), "link".to_owned()],
+                needed: false,
+            })
+        );
         for words in [
             &["drop"][..],
+            &["theme", "page"],
+            &["theme"],
+            &["needs", "page"],
+            &["needs", "page", "a b"],
             &["list", "page"],
             &["show", "a", "b"],
             &["show", "--all"],
@@ -709,6 +923,11 @@ mod tests {
                 "look",
                 "--stage=design",
                 "--throw-away",
+                "-t",
+                "The window",
+                "--needs",
+                "topics",
+                "--needs=link",
                 "--step",
                 "Draw",
                 "--step",
@@ -727,6 +946,8 @@ mod tests {
                     kind: Some(Kind::Look),
                     stage: Stage::Design,
                     lasting: Some(false),
+                    theme: Some("The window".to_owned()),
+                    needs: vec!["topics".to_owned(), "link".to_owned()],
                     branch: Some("home".to_owned()),
                     goal: "See it.".to_owned(),
                     steps: vec!["Draw".to_owned(), "Choose".to_owned()],

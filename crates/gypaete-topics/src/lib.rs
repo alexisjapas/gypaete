@@ -3,13 +3,20 @@
 //! to date by agents and read by people.
 //!
 //! [`Topic`] is what one file says, and changes it without touching what it
-//! was not asked to. [`Topics`] is the folder. Neither knows of the daemon,
-//! of a window or of git: what is live is not in these files.
+//! was not asked to. [`Topics`] is the folder. [`Roadmap`] puts topics
+//! together: what is missing before each, and what it opens the way to.
+//! [`Layout`] says where a picture of them has each one, and how it links
+//! them. None of it knows of the daemon, of a window or of git: what is live
+//! is not in these files, and is told to it.
 
 mod folder;
+pub mod layout;
+pub mod roadmap;
 mod text;
 mod words;
 
 pub use crate::folder::{DIRECTORY, Entry, MOST_BYTES, Topics, TopicsError, is_name, name_of, on};
+pub use crate::layout::Layout;
+pub use crate::roadmap::{Known, Live, Roadmap, Standing, State};
 pub use crate::text::{Draft, NoSuchStep, Problem, Step, Topic};
 pub use crate::words::{Kind, Stage, Unknown};

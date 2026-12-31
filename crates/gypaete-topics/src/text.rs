@@ -57,6 +57,10 @@ pub struct Draft {
     pub stage: Stage,
     /// Whether it is meant to last; `None` when nobody said.
     pub lasting: Option<bool>,
+    /// Which part of the project it is about, if anyone said.
+    pub theme: Option<String>,
+    /// The topics it needs, by name.
+    pub needs: Vec<String>,
     pub branch: Option<String>,
     /// What it is for. Empty when it is still to be written.
     pub goal: String,
@@ -79,6 +83,8 @@ struct Read {
     kind: Option<Kind>,
     stage: Option<Stage>,
     lasting: Option<bool>,
+    theme: Option<String>,
+    needs: Vec<String>,
     branches: Vec<String>,
     goal: String,
     steps: Vec<Step>,
@@ -102,6 +108,8 @@ enum Name {
     Kind,
     Stage,
     Lasting,
+    Theme,
+    Needs,
     Branch,
     /// One that is not ours: it is kept, and nothing is made of it.
     Other,
@@ -109,10 +117,12 @@ enum Name {
 
 impl Name {
     /// The names as they are written.
-    const KNOWN: [(&str, Self); 4] = [
+    const KNOWN: [(&str, Self); 6] = [
         ("Kind", Self::Kind),
         ("Stage", Self::Stage),
         ("Meant to last", Self::Lasting),
+        ("Theme", Self::Theme),
+        ("Needs", Self::Needs),
         ("Branch", Self::Branch),
     ];
 
@@ -124,6 +134,11 @@ impl Name {
     fn word(self) -> &'static str {
         let known = Self::KNOWN.iter().find(|(_, name)| *name == self);
         known.map_or("", |(word, _)| word)
+    }
+
+    /// Whether its value is a list, which can be on several lines.
+    fn is_list(self) -> bool {
+        matches!(self, Self::Needs | Self::Branch)
     }
 }
 
@@ -150,6 +165,12 @@ impl Topic {
         field(Name::Stage, draft.stage.word());
         if let Some(lasting) = draft.lasting {
             field(Name::Lasting, yes_or_no(lasting));
+        }
+        if let Some(theme) = &draft.theme {
+            field(Name::Theme, &one_line(theme));
+        }
+        if !draft.needs.is_empty() {
+            field(Name::Needs, &draft.needs.join(", "));
         }
         if let Some(branch) = &draft.branch {
             field(Name::Branch, branch);
@@ -202,6 +223,25 @@ impl Topic {
         self.read.lasting
     }
 
+    /// Which part of the project it is about, in the words of the project.
+    #[must_use]
+    pub fn theme(&self) -> Option<&str> {
+        self.read.theme.as_deref()
+    }
+
+    /// The topics it needs before it can be done, by name, in the order they
+    /// are written.
+    #[must_use]
+    pub fn needs(&self) -> &[String] {
+        &self.read.needs
+    }
+
+    /// The line its needs are on, from 1.
+    #[must_use]
+    pub fn needs_line(&self) -> Option<usize> {
+        Some(self.field(Name::Needs)?.lines.start + 1)
+    }
+
     /// The branches the file says work on it.
     #[must_use]
     pub fn branches(&self) -> &[String] {
@@ -243,6 +283,47 @@ impl Topic {
 
     pub fn set_stage(&mut self, stage: Stage) {
         self.set_field(Name::Stage, stage.word());
+    }
+
+    pub fn set_theme(&mut self, theme: &str) {
+        self.set_field(Name::Theme, &one_line(theme));
+    }
+
+    /// Says that it needs this topic too. Nothing changes when the file says
+    /// so already.
+    pub fn add_need(&mut self, name: &str) {
+        let mut needs = self.read.needs.clone();
+        if !needs.iter().any(|known| known == name) {
+            needs.push(name.to_owned());
+            self.set_needs(&needs);
+        }
+    }
+
+    /// Says that it does not need this topic. Returns whether it did.
+    pub fn remove_need(&mut self, name: &str) -> bool {
+        let mut needs = self.read.needs.clone();
+        needs.retain(|known| known != name);
+        let did = needs.len() < self.read.needs.len();
+        if did {
+            self.set_needs(&needs);
+        }
+        did
+    }
+
+    /// Writes them all on one line, where the first ones were.
+    fn set_needs(&mut self, needs: &[String]) {
+        let mut lines = self.split();
+        let theirs = self.read.fields.iter().filter(|f| f.name == Name::Needs);
+        let theirs: Vec<Range<usize>> = theirs.map(|field| field.lines.clone()).collect();
+        // From the last one: those before keep their place.
+        for (nth, at) in theirs.iter().enumerate().rev() {
+            let kept = usize::from(nth == 0 && !needs.is_empty());
+            lines.drain(at.start + kept..at.end);
+        }
+        self.replace(lines);
+        if !needs.is_empty() {
+            self.set_field(Name::Needs, &needs.join(", "));
+        }
     }
 
     /// Says that a branch works on the topic. Nothing changes when the file
@@ -526,7 +607,7 @@ fn read_fields(read: &mut Read, lines: &[&str], mut at: usize) -> usize {
         {
             // A long value goes on under its name. Under one that is a single
             // word, it is a remark, which is kept.
-            if last.name == Name::Branch {
+            if last.name.is_list() {
                 last.value.push(' ');
                 last.value.push_str(line.trim());
             }
@@ -565,7 +646,7 @@ fn make_out_fields(read: &mut Read) {
     for field in &fields {
         let at = Some(field.lines.start);
         let name = field.name;
-        if !matches!(name, Name::Other | Name::Branch) {
+        if name != Name::Other && !name.is_list() {
             if seen.contains(&name) {
                 read.problem(
                     at,
@@ -596,16 +677,12 @@ fn make_out_fields(read: &mut Read) {
                     );
                 }
             }
-            Name::Branch => {
-                // The name of a branch has no space in it.
-                let branches = field.value.split_whitespace();
-                let branches = branches.map(|name| name.trim_matches([',', '`']));
-                for branch in branches.filter(|name| !name.is_empty()) {
-                    if !read.branches.iter().any(|known| known == branch) {
-                        read.branches.push(branch.to_owned());
-                    }
-                }
-            }
+            Name::Theme => match field.value.as_str() {
+                "" => read.problem(at, "Theme is there without a theme"),
+                theme => read.theme = Some(theme.to_owned()),
+            },
+            Name::Needs => add_names(&mut read.needs, &field.value),
+            Name::Branch => add_names(&mut read.branches, &field.value),
             Name::Other => {}
         }
     }
@@ -617,6 +694,18 @@ fn make_out_fields(read: &mut Read) {
         );
     }
     read.fields = fields;
+}
+
+/// Adds the names a value lists, each once. No name has a space in it, nor
+/// one of the marks that are put around or between them.
+fn add_names(names: &mut Vec<String>, value: &str) {
+    let written = value.split([',', ' ', '\t']);
+    let written = written.map(|name| name.trim_matches(['`', ';']));
+    for name in written.filter(|name| !name.is_empty()) {
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
 }
 
 /// Reads what is under the fields: what the topic is for, and its steps.

@@ -39,7 +39,7 @@ impl Kind {
 
 /// Where a topic stands. In the order it goes through them, then the two
 /// ways of leaving that order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     /// Wanted; nothing is decided.
     Idea,
@@ -83,6 +83,12 @@ impl Stage {
             Self::Paused => "paused",
             Self::Dropped => "dropped",
         }
+    }
+
+    /// It is in the project: what needs it does not wait for it any more.
+    #[must_use]
+    pub fn is_met(self) -> bool {
+        matches!(self, Self::Trial | Self::Shipped)
     }
 
     /// Nothing is left to do on the topic: lists show it folded.

@@ -79,6 +79,8 @@ fn a_new_topic_is_read_as_it_was_asked() {
         kind: Some(Kind::Look),
         stage: Stage::Prototype,
         lasting: Some(false),
+        theme: Some("Le  bureau".to_owned()),
+        needs: vec!["page".to_owned(), "topics".to_owned()],
         branch: Some("home".to_owned()),
         goal: "Voir tous les projets.\n".to_owned(),
         steps: vec!["Dessiner".to_owned(), "Choisir".to_owned()],
@@ -87,7 +89,7 @@ fn a_new_topic_is_read_as_it_was_asked() {
     assert_eq!(
         topic.text(),
         "# La page d'accueil\n\n- Kind: look\n- Stage: prototype\n- Meant to last: no\n\
-         - Branch: home\n\nVoir tous les projets.\n\n## Steps\n\n- [ ] Dessiner\n\
+         - Theme: Le bureau\n- Needs: page, topics\n- Branch: home\n\nVoir tous les projets.\n\n## Steps\n\n- [ ] Dessiner\n\
          - [ ] Choisir\n"
     );
     assert_eq!(topic.problems(), []);
@@ -96,6 +98,8 @@ fn a_new_topic_is_read_as_it_was_asked() {
     draft.kind = None;
     draft.lasting = None;
     draft.branch = None;
+    draft.theme = None;
+    draft.needs.clear();
     draft.goal.clear();
     draft.steps.clear();
     let topic = Topic::new(&draft);
@@ -237,6 +241,46 @@ fn what_is_missing_is_put_where_it_goes() {
     assert_eq!(
         topic.text(),
         "* [x] One\n  - its detail\n* [ ] Two\n\nAfter.\n"
+    );
+}
+
+#[test]
+fn the_theme_and_the_needs_are_lines_like_the_others() {
+    let mut topic = Topic::read(
+        "# T\n\n- Stage: idea\n- Theme:  Le projet \n- Needs: link, `other`,\n  page  \n\
+         - Needs: link home\n- Branch: b\n\nWhy.\n",
+    );
+    assert_eq!(topic.problems(), []);
+    assert_eq!(topic.theme(), Some("Le projet"));
+    assert_eq!(topic.needs(), ["link", "other", "page", "home"]);
+    assert_eq!(topic.needs_line(), Some(5));
+
+    // Those that are written on several lines are put on one.
+    topic.add_need("link");
+    assert!(topic.text().contains("page  \n"));
+    topic.add_need("phone");
+    topic.set_theme("The\nproject");
+    assert_eq!(
+        topic.text(),
+        "# T\n\n- Stage: idea\n- Theme: The project\n\
+         - Needs: link, other, page, home, phone\n- Branch: b\n\nWhy.\n"
+    );
+    assert!(topic.remove_need("other"));
+    assert!(!topic.remove_need("other"));
+    for name in ["link", "page", "home", "phone"] {
+        assert!(topic.remove_need(name));
+    }
+    let without = "# T\n\n- Stage: idea\n- Theme: The project\n- Branch: b\n\nWhy.\n";
+    assert_eq!(topic.text(), without);
+    topic.add_need("link");
+    assert_eq!(topic.text(), without.replace("b\n", "b\n- Needs: link\n"));
+
+    assert_eq!(
+        problems("# T\n\n- Stage: idea\n- Theme:\n- Theme: A\n- Needs:\n\nWhy.\n"),
+        [
+            "line 4: Theme is there without a theme",
+            "line 5: Theme is there twice, and the first one counts",
+        ]
     );
 }
 

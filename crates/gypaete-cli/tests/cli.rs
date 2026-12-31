@@ -2035,8 +2035,8 @@ fn the_topics_of_a_project_are_kept_in_its_files() {
     assert_eq!(
         topic(&deep, &["list"]),
         Run::ok(
-            "TOPIC   STAGE      STEPS   KIND  LASTS  TITLE\n\
-             home *  prototype  1 of 2  look  yes    La page d'accueil\n",
+            "TOPIC   STAGE      STEPS   MISSING  THEME  KIND  LASTS  TITLE\n\
+             home *  prototype  1 of 2  -        -      look  yes    La page d'accueil\n",
             "* the branch checked out here works on it\n"
         )
     );
@@ -2086,6 +2086,78 @@ fn the_topics_of_a_project_are_kept_in_its_files() {
     let outside = sandbox.programs().join("outside");
     std::fs::create_dir_all(&outside).expect("a directory");
     assert_eq!(topic(&outside, &["list"]).code, Some(1));
+}
+
+#[test]
+fn what_a_topic_needs_is_said_and_checked() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |words: &[&str]| sandbox.run_in(&app, &[&["topic"][..], words].concat());
+    for (title, stage) in [("Link", "shipped"), ("Page", "design"), ("Graph", "idea")] {
+        let made = topic(&["new", title, "--stage", stage, "--goal", "It is wanted."]);
+        assert_eq!(made.code, Some(0), "{made:?}");
+    }
+    let home = [
+        "new", "Home", "-g", "All.", "-t", "Projects", "--needs", "graph",
+    ];
+    assert_eq!(topic(&home), Run::ok(".gypaete/topics/home.md\n", ""));
+    let graph = Run::ok("graph: idea\n", "");
+    assert_eq!(topic(&["needs", "graph", "page", "link"]), graph);
+    assert_eq!(topic(&["theme", "graph", "Projects"]), graph);
+    assert_eq!(
+        topic(&["needs", "graph", "pages"]).stderr,
+        "gypaete: there is no topic \"pages\" here: `gypaete topic list --all` has those there \
+         are\n"
+    );
+    let shown = topic(&["show", "graph"]).stdout;
+    assert_eq!(
+        shown,
+        ".gypaete/topics/graph.md\nto finish first, in this order: page\n\
+         opens the way to: home\n\n# Graph\n\n- Stage: idea\n- Needs: page, link\n\
+         - Theme: Projects\n\nIt is wanted.\n"
+    );
+    assert!(
+        topic(&["show", "home"])
+            .stdout
+            .contains("\nto finish first, in this order: page, graph\n")
+    );
+    assert!(
+        topic(&["list"])
+            .stdout
+            .contains("home   idea    -      2        Projects")
+    );
+    assert_eq!(topic(&["check"]).code, Some(0));
+
+    // The file of what is finished goes with its milestone: nothing is said
+    // to be missing, and the line that still names it is.
+    std::fs::remove_file(app.join(".gypaete/topics/link.md")).expect("it was there");
+    let shown = topic(&["show", "graph"]);
+    assert!(
+        shown
+            .stdout
+            .contains("in this order: page\ntaken as done, without a file: link\n"),
+        "{shown:?}"
+    );
+    assert!(shown.stderr.contains("needs link, which has no file here"));
+    assert_eq!(topic(&["check"]).code, Some(1));
+    assert_eq!(topic(&["needs", "graph", "link", "--undo"]), graph);
+    assert_eq!(topic(&["check"]).code, Some(0));
+
+    // Those that wait for each other are read all the same.
+    let round = topic(&["needs", "page", "home"]);
+    assert_eq!(round.code, Some(0), "{round:?}");
+    assert_eq!(
+        topic(&["check"]),
+        Run {
+            code: Some(1),
+            stdout: ".gypaete/topics/graph.md: line 4: it needs page, which needs home, which \
+                     needs graph: they wait for each other, and none can be first\n"
+                .to_owned(),
+            stderr: String::new(),
+        }
+    );
+    assert_eq!(topic(&["list"]).code, Some(0));
+    assert_eq!(topic(&["needs", "page", "page"]).code, Some(1));
 }
 
 #[test]

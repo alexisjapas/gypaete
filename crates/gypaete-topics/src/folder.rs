@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::roadmap::is_tied;
 use crate::text::Topic;
 
 /// Where the topics are, from the top of a working tree.
@@ -185,11 +186,7 @@ impl Topics {
 /// branch, and those that name it.
 #[must_use]
 pub fn on<'a>(entries: &'a [Entry], branch: &str) -> Vec<&'a str> {
-    let name = branch.replace('/', "-");
-    let tied = |entry: &&Entry| {
-        let branches = entry.topic.as_ref().map_or(&[][..], Topic::branches);
-        entry.name == name || branches.iter().any(|named| named == branch)
-    };
+    let tied = |entry: &&Entry| is_tied(&entry.name, branch, entry.topic.as_ref().ok());
     let tied = entries.iter().filter(tied);
     tied.map(|entry| entry.name.as_str()).collect()
 }
