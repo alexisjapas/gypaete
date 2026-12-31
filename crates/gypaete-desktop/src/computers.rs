@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use gypaete_client::{
     AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
-    WorktreeChanges, WorktreeInfo,
+    Document, Leaks, LookForLeaks, Overview, QueryAnswer, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId,
+    SessionInfo, StartSession, WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -512,6 +512,19 @@ impl Daemons {
     pub(crate) fn set_review(&self, repository: &str, on: bool) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.set_review(repository, on)
+    }
+
+    /// The computer is this one without a name.
+    pub(crate) fn set_leaks(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.set_leaks(repository, on)
+    }
+
+    pub(crate) fn look_for_leaks(&self, mut look: LookForLeaks) -> Result<Leaks, ClientError> {
+        let name = look.repository.clone();
+        let (client, repository) = self.of_name(&name)?;
+        look.repository = repository.to_owned();
+        client.look_for_leaks(look)
     }
 
     pub(crate) fn fetch_remotes(&self, repository: &str) -> Result<(), ClientError> {

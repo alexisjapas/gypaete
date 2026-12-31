@@ -54,6 +54,9 @@ pub(crate) struct Settings {
     /// Whether the remotes of the repositories are asked now and then what
     /// they have.
     pub(crate) fetches: bool,
+    /// Whether the user was told that nothing on this computer looks for what
+    /// should not leave it: it is only said once.
+    pub(crate) knows_no_scanner: bool,
     /// How large what is read is.
     pub(crate) zoom: Zoom,
 }
@@ -64,6 +67,7 @@ impl Default for Settings {
             frame: Frame::default(),
             animations: true,
             fetches: true,
+            knows_no_scanner: false,
             zoom: Zoom::default(),
         }
     }
@@ -82,6 +86,7 @@ impl Settings {
                     settings.frame = named.unwrap_or_default();
                 }
                 Some(("fetches", value)) => settings.fetches = value != "off",
+                Some(("knows-no-scanner", value)) => settings.knows_no_scanner = value == "on",
                 Some(("zoom", percent)) => {
                     if let Ok(percent) = percent.parse() {
                         settings.zoom = Zoom::percent(percent);
@@ -96,10 +101,11 @@ impl Settings {
     fn in_words(self) -> String {
         let word = |is_on| if is_on { "on" } else { "off" };
         format!(
-            "frame {}\nanimations {}\nfetches {}\nzoom {}\n",
+            "frame {}\nanimations {}\nfetches {}\nknows-no-scanner {}\nzoom {}\n",
             self.frame.name(),
             word(self.animations),
             word(self.fetches),
+            word(self.knows_no_scanner),
             self.zoom.in_percent()
         )
     }
@@ -165,6 +171,7 @@ mod tests {
                     frame,
                     animations,
                     fetches,
+                    knows_no_scanner: fetches,
                     zoom: Zoom::percent(125),
                 };
                 assert_eq!(Settings::from_words(&settings.in_words()), settings);

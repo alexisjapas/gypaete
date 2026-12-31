@@ -20,6 +20,7 @@ mod frame;
 mod handovers;
 mod in_the_way;
 mod keys;
+mod leaks;
 mod list;
 mod look;
 mod menus;
@@ -94,11 +95,14 @@ pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
 use self::folds::Folds;
+use self::leaks::Looks;
 use self::order::Landing;
 use self::others::Others;
 use self::panes::Dropping;
 use self::project::Projects;
 use self::questions::Questions;
+#[cfg(test)]
+pub(crate) use self::remotes::Exchange;
 use self::remotes::Remotes;
 #[cfg(test)]
 pub(crate) use self::review::Face;
@@ -209,6 +213,8 @@ pub(crate) struct Workspace {
     /// Which worktrees can be merged at once.
     groups: Groups,
     folds: Folds,
+    /// What was found that should perhaps not leave this computer.
+    looks: Looks,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The other computers, and what their daemons tell.
@@ -394,6 +400,7 @@ impl Workspace {
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
             folds: Folds::default(),
+            looks: Looks::default(),
             remotes: Remotes::default(),
             others: Others::default(),
             place: Place::default(),

@@ -166,6 +166,12 @@ pub(crate) enum Action {
         repository: String,
         on: bool,
     },
+    /// Has what a merge or a push of a repository would add looked at for
+    /// what should not leave the computer, or not.
+    SetLeaks {
+        repository: String,
+        on: bool,
+    },
 }
 
 impl Action {
@@ -226,6 +232,8 @@ impl Action {
             Self::ForgetComputer(_) => "Forget computer".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
+            Self::SetLeaks { on: true, .. } => "Look for leaks before a merge or a push".to_owned(),
+            Self::SetLeaks { on: false, .. } => "Stop looking for leaks".to_owned(),
         }
     }
 
@@ -290,7 +298,8 @@ impl Action {
             | Self::BringBack(_)
             | Self::FindRepository { .. }
             | Self::DisconnectComputer { .. }
-            | Self::SetReview { .. } => false,
+            | Self::SetReview { .. }
+            | Self::SetLeaks { .. } => false,
             Self::CloseSession(_)
             | Self::ClosePage(_)
             | Self::RemoveWorktree { .. }
@@ -359,6 +368,7 @@ pub(crate) fn of_repository(
     repository: &str,
     missing: bool,
     reviewed: bool,
+    looks_for_leaks: bool,
     agents: &[AgentInfo],
 ) -> Vec<Action> {
     let repository = repository.to_owned();
@@ -388,6 +398,10 @@ pub(crate) fn of_repository(
     actions.push(Action::SetReview {
         repository: repository.clone(),
         on: !reviewed,
+    });
+    actions.push(Action::SetLeaks {
+        repository: repository.clone(),
+        on: !looks_for_leaks,
     });
     actions.push(Action::ForgetRepository { repository });
     actions
@@ -650,8 +664,8 @@ mod tests {
         );
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
-            lines(&of_repository("app", false, true, &agents())),
-            ["Stop reviewing the work that is ready"]
+            lines(&of_repository("app", false, true, true, &agents())),
+            ["Stop looking for leaks"]
         );
     }
 
@@ -697,22 +711,24 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", false, true, &agents)),
+            labels(&of_repository("app", false, true, true, &agents)),
             [
                 "New worktree with Claude Code",
                 "New worktree with Mistral Vibe",
                 "New worktree with a terminal",
                 "New task in a worktree",
                 "Stop reviewing the work that is ready",
+                "Stop looking for leaks",
                 "Forget repository"
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", false, false, &[])),
+            labels(&of_repository("app", false, false, true, &[])),
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
                 "Review the work that is ready",
+                "Stop looking for leaks",
                 "Forget repository"
             ]
         );
@@ -843,7 +859,7 @@ mod tests {
             ..main.clone()
         };
         assert_eq!(
-            labels(&of_repository("app", true, true, &agents())),
+            labels(&of_repository("app", true, true, true, &agents())),
             ["Find its new location", "Forget repository"]
         );
         assert_eq!(

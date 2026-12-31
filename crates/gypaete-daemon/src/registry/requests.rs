@@ -394,6 +394,21 @@ impl Registry {
                     all.read_picture(&read).map(ServerReply::Picture)
                 });
             }
+            ClientRequest::LookForLeaks(look) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.look_for_leaks(&look).map(ServerReply::Leaks)
+                });
+            }
+            ClientRequest::SetLeaks { repository, on } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.set_leaks(&repository, on).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ReadLeakSettings => {
+                self.work(request, Work::Reads, |all| {
+                    Ok(ServerReply::LeakSettings(all.leak_settings()))
+                });
+            }
             ClientRequest::NextActivity { seen } => {
                 let to_tell = self.activities.asked(request, seen);
                 self.tell_activity(to_tell);

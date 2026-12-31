@@ -63,7 +63,11 @@
           #
           # The tests of the icon of the notification area run it on a
           # session bus of their own, which `dbus-daemon` gives them.
+          #
+          # One test looks for leaks with the real Betterleaks, which the
+          # package brings along.
           testInputs = with pkgs; [
+            betterleaks
             dbus
             git
           ];
@@ -154,6 +158,12 @@
               cargoExtraArgs = packageArgs;
               # The tests run in `checks.test` below.
               doCheck = false;
+              # What looks for leaks before a merge or a push. It is not on the
+              # PATH of the sessions, which have what the user installed.
+              postInstall = ''
+                mkdir -p $out/libexec/gypaete
+                ln -s ${lib.getExe pkgs.betterleaks} $out/libexec/gypaete/betterleaks
+              '';
               # The window finds the libraries GPUI opens, and is told which
               # directories were added for that: it takes them out of the
               # environment of the sessions it starts, whose programs have

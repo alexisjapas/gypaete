@@ -23,5 +23,7 @@ gypaete-topics.workspace = true
 # GPUI already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
+# Ends what looks for leaks with all it started, when it takes too long.
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 thiserror.workspace = true

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
-use gypaete_client::{ClientError, RemoteBranch, WorktreeInfo};
+use gypaete_client::{ClientError, Leaks, RemoteBranch, WorktreeInfo};
 
 use super::look::{Look, Tip, button, small, small_said};
 use super::{Said, Workspace};
@@ -35,6 +35,13 @@ pub(crate) enum Exchange {
     Pull,
     /// For the whole repository of the place.
     Fetch,
+}
+
+/// What came of it.
+enum Exchanged {
+    Done,
+    /// Nothing was pushed: this is to be looked at first.
+    Found(Leaks),
 }
 
 impl Exchange {
@@ -103,10 +110,37 @@ fn in_voices(remote: &RemoteBranch) -> Voices {
 impl Workspace {
     /// Pushes, pulls or fetches, away from the UI thread. What goes wrong is
     /// said.
+    ///
+    /// What a push would add is looked at first, and the user is asked when
+    /// something in it should perhaps not leave this computer.
     pub(crate) fn exchange(
         &mut self,
         place: Place,
         exchange: Exchange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let looks = exchange == Exchange::Push && self.looks_for_leaks(&place.repository);
+        self.exchange_as_is(place, exchange, looks, window, cx);
+    }
+
+    /// Pushes what the user was asked about, if it is still that.
+    pub(super) fn push_anyway(
+        &mut self,
+        place: Place,
+        leaks: &Leaks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_it = leaks.head.is_empty() || self.head_of(&place) == leaks.head;
+        self.exchange_as_is(place, Exchange::Push, !is_it, window, cx);
+    }
+
+    fn exchange_as_is(
+        &mut self,
+        place: Place,
+        exchange: Exchange,
+        looks: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -118,7 +152,16 @@ impl Workspace {
         self.remotes.asked.push((place.clone(), exchange));
         cx.notify();
         let of = place.clone();
-        let running = cx.background_spawn(async move { exchange.run(&daemons, &of) });
+        let running = cx.background_spawn(async move {
+            // What cannot be asked at all is said by the push itself.
+            if looks
+                && let Ok(leaks) = daemons.leaks(&of, true)
+                && (!leaks.found.is_empty() || !leaks.trouble.is_empty())
+            {
+                return Ok(Exchanged::Found(leaks));
+            }
+            exchange.run(&daemons, &of).map(|()| Exchanged::Done)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let done = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -127,16 +170,22 @@ impl Workspace {
                 // The daemon says that its worktrees changed: asked without
                 // waiting to be told, all the same.
                 this.list_worktrees(window, cx);
-                if let Err(error) = done {
-                    let why = if error.is_unsupported() {
-                        "The daemon is of an earlier build, which does not talk to remotes. \
+                match done {
+                    Ok(Exchanged::Done) => {}
+                    Ok(Exchanged::Found(leaks)) => {
+                        this.say(Said::Pushing { place, leaks }, window, cx);
+                    }
+                    Err(error) => {
+                        let why = if error.is_unsupported() {
+                            "The daemon is of an earlier build, which does not talk to remotes. \
                          Restart it: the sessions keep running."
-                            .to_owned()
-                    } else {
-                        describe(&error)
-                    };
-                    let what = exchange.failed(&this.heading_of(&place));
-                    this.say(Said::Refusal { what, why }, window, cx);
+                                .to_owned()
+                        } else {
+                            describe(&error)
+                        };
+                        let what = exchange.failed(&this.heading_of(&place));
+                        this.say(Said::Refusal { what, why }, window, cx);
+                    }
                 }
             });
         })

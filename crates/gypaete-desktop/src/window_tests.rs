@@ -36,7 +36,7 @@ use gypaete_client::{
     Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
     WindowWord, window_sockets,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, LeakTools, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
@@ -895,6 +895,7 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
         data_dir: connector.runtime_dir.path().join("data"),
+        leaks: LeakTools::default(),
     }
 }
 
@@ -907,6 +908,8 @@ fn open_window(
     cx.update(|cx| {
         theme::install(None, cx);
         settings::install(None, cx);
+        // The daemon of a test has no scanner, and only one test is about that.
+        settings::change(|settings| settings.knows_no_scanner = true, cx);
     });
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
@@ -2779,7 +2782,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, true, &window.agents)
+            menu::of_repository("app", false, true, true, &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {
@@ -2794,6 +2797,10 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
             },
             task.clone(),
             Action::SetReview {
+                repository: "app".to_owned(),
+                on: false,
+            },
+            Action::SetLeaks {
                 repository: "app".to_owned(),
                 on: false,
             },

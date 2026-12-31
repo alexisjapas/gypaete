@@ -229,8 +229,9 @@ impl Workspace {
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
                 let reviewed = self.is_reviewed(&name);
+                let leaks = self.looks_for_leaks(&name);
                 let agents = self.agents_of(&name);
-                let actions = menu::of_repository(&name, missing, reviewed, agents);
+                let actions = menu::of_repository(&name, missing, reviewed, leaks, agents);
                 order::dragged_by(spine, Place::new(&name, ""), &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {

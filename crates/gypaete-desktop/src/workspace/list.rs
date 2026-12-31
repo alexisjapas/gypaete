@@ -749,7 +749,8 @@ impl Workspace {
         }
         let missing = self.is_missing(&Place::new(&name, ""));
         let agents = self.agents_of(&name);
-        let actions = menu::of_repository(&name, missing, self.is_reviewed(&name), agents);
+        let (reviewed, leaks) = (self.is_reviewed(&name), self.looks_for_leaks(&name));
+        let actions = menu::of_repository(&name, missing, reviewed, leaks, agents);
         let new = menu::new_worktree(&name, agents);
         // On the other computers that have it, from the arrow beside.
         let elsewhere: Vec<Action> = self
@@ -758,7 +759,7 @@ impl Workspace {
             .filter(|there| *there != name && !self.others.is_away(there))
             .flat_map(|there| {
                 let agents = self.agents_of(&there);
-                menu::of_repository(&there, false, true, agents)
+                menu::of_repository(&there, false, true, true, agents)
                     .into_iter()
                     .filter(|action| matches!(action, Action::NewWorktree { .. }))
                     .collect::<Vec<_>>()

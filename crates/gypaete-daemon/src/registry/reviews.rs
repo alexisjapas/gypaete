@@ -855,6 +855,7 @@ impl Registry {
             delete_branches: true,
             start,
             then: Vec::new(),
+            seen: Vec::new(),
         };
         self.begin(request, &agreed.repository, merge);
     }

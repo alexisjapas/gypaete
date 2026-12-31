@@ -119,7 +119,7 @@ impl Repositories {
     }
 
     /// The worktree that is called `name`, and where its branch goes.
-    fn goes_to(
+    pub(crate) fn goes_to(
         &self,
         repository: &str,
         name: &str,

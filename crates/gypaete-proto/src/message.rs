@@ -18,6 +18,7 @@ use crate::changes::{
 };
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
+use crate::leaks::{self, LeakSettings, Leaks, LookForLeaks};
 use crate::lines::{self, ReadLines};
 use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
@@ -489,6 +490,9 @@ pub struct WorktreeInfo {
     /// repository that were closed since, and waits for the user there (ADR
     /// 0061). Empty for the others, and from a daemon of before.
     pub proposals: Vec<Proposal>,
+    /// What a merge or a push of its repository would add is not looked at
+    /// for what should not leave the computer, as its user chose.
+    pub leaks_off: bool,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -888,6 +892,20 @@ pub enum ClientRequest {
     /// One picture drawn for a review in words. Reply:
     /// [`ServerReply::Picture`].
     ReadPicture(ReadPicture),
+    /// Asks what a merge or a push of a worktree would add that should
+    /// perhaps not leave the computer. Answered with
+    /// [`ServerReply::Leaks`].
+    LookForLeaks(LookForLeaks),
+    /// Has them looked for, or not. Answered with [`ServerReply::Ok`].
+    SetLeaks {
+        /// The repository: its name, or an absolute path anywhere inside it.
+        /// Empty for all of them, where what was chosen for one is kept.
+        repository: String,
+        on: bool,
+    },
+    /// Asks how they are looked for. Answered with
+    /// [`ServerReply::LeakSettings`].
+    ReadLeakSettings,
     /// Asks for a repository at a glance (ADR 0065), by its name or an
     /// absolute path anywhere inside it. Answered with
     /// [`ServerReply::Overview`].
@@ -1092,6 +1110,8 @@ pub enum ServerReply {
     ChangedLines(ChangedLines),
     /// A PNG.
     Picture(Vec<u8>),
+    Leaks(Leaks),
+    LeakSettings(LeakSettings),
     Overview(Box<Overview>),
     Activity(Activity),
     Combination(Combination),
@@ -1402,6 +1422,24 @@ impl WireMessage for ClientMessage {
             ClientRequest::ReadPicture(read) => {
                 (None, Body::ReadPicture(pictures::read_to_wire(read)))
             }
+            ClientRequest::LookForLeaks(look) => (
+                None,
+                Body::LookForLeaks(wire::LookForLeaks {
+                    repository: look.repository.clone(),
+                    name: look.name.clone(),
+                    push: look.push,
+                }),
+            ),
+            ClientRequest::SetLeaks { repository, on } => (
+                None,
+                Body::SetLeaks(wire::SetLeaks {
+                    repository: repository.clone(),
+                    on: *on,
+                }),
+            ),
+            ClientRequest::ReadLeakSettings => {
+                (None, Body::ReadLeakSettings(wire::ReadLeakSettings {}))
+            }
             ClientRequest::ReadOverview { repository } => (
                 None,
                 Body::ReadOverview(wire::ReadOverview {
@@ -1705,6 +1743,16 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadPicture(read)) => {
                 ClientRequest::ReadPicture(pictures::read_from_wire(read))
             }
+            Some(Body::LookForLeaks(look)) => ClientRequest::LookForLeaks(LookForLeaks {
+                repository: look.repository,
+                name: look.name,
+                push: look.push,
+            }),
+            Some(Body::SetLeaks(set)) => ClientRequest::SetLeaks {
+                repository: set.repository,
+                on: set.on,
+            },
+            Some(Body::ReadLeakSettings(_)) => ClientRequest::ReadLeakSettings,
             Some(Body::ReadOverview(read)) => ClientRequest::ReadOverview {
                 repository: read.repository,
             },
@@ -1858,6 +1906,10 @@ impl WireMessage for ServerMessage {
                     ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
+                    ServerReply::Leaks(leaks) => Body::Leaks(leaks::leaks_to_wire(leaks)),
+                    ServerReply::LeakSettings(settings) => {
+                        Body::LeakSettings(leaks::settings_to_wire(settings))
+                    }
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
                     ServerReply::Combination(combination) => {
                         Body::Combination(combination_to_wire(combination))
@@ -1915,6 +1967,7 @@ impl WireMessage for ServerMessage {
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
                                 review_off: !worktree.reviewed,
+                                leaks_off: worktree.leaks_off,
                                 proposals: worktree
                                     .proposals
                                     .iter()
@@ -2046,6 +2099,10 @@ impl WireMessage for ServerMessage {
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
+            Some(Body::Leaks(leaks)) => reply(ServerReply::Leaks(leaks::leaks_from_wire(leaks))),
+            Some(Body::LeakSettings(settings)) => reply(ServerReply::LeakSettings(
+                leaks::settings_from_wire(settings),
+            )),
             Some(Body::Picture(picture)) => reply(ServerReply::Picture(picture.png)),
             Some(Body::Combination(combination)) => {
                 reply(ServerReply::Combination(combination_from_wire(combination)))
@@ -2095,6 +2152,7 @@ impl WireMessage for ServerMessage {
                         }),
                         together: worktree.together.map(together_from_wire),
                         reviewed: !worktree.review_off,
+                        leaks_off: worktree.leaks_off,
                         proposals: worktree
                             .proposals
                             .into_iter()
@@ -3049,6 +3107,16 @@ mod tests {
             ClientRequest::ReadOverview {
                 repository: "gypaete".to_owned(),
             },
+            ClientRequest::LookForLeaks(LookForLeaks {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+                push: true,
+            }),
+            ClientRequest::SetLeaks {
+                repository: "gypaete".to_owned(),
+                on: true,
+            },
+            ClientRequest::ReadLeakSettings,
             ClientRequest::NextActivity { seen: 7 },
             ClientRequest::AgentEvent {
                 session: SessionId::new("3"),
@@ -3108,6 +3176,7 @@ mod tests {
                     name: "wren".to_owned(),
                     head: "aa01".to_owned(),
                 }],
+                seen: vec!["16e6af1".to_owned()],
             })),
             together(TogetherRequest::Cancel),
             together(TogetherRequest::Repair(start())),
@@ -3235,6 +3304,13 @@ mod tests {
                 tests: Some(SessionId::new("s9")),
                 agent: None,
                 repairs: 1,
+                leaks: vec![crate::Leak {
+                    path: "src/tabs.rs".to_owned(),
+                    line: 12,
+                    kind: "e-mail address".to_owned(),
+                    commit: "16e6af1".to_owned(),
+                }],
+                more_leaks: 4,
             }),
             ..WorktreeInfo::default()
         };
@@ -3383,6 +3459,24 @@ mod tests {
             })),
             ServerReply::ChangedLines(ChangedLines::default()),
             ServerReply::Picture(vec![137, 80, 78, 71]),
+            ServerReply::Leaks(Leaks {
+                looked: crate::Looked::WithBetterleaks,
+                found: vec![crate::Leak {
+                    path: "src/tabs.rs".to_owned(),
+                    line: 12,
+                    kind: "e-mail address".to_owned(),
+                    commit: "16e6af1".to_owned(),
+                }],
+                more: 2,
+                trouble: "it took too long".to_owned(),
+                head: "16e6af1".to_owned(),
+            }),
+            ServerReply::LeakSettings(LeakSettings {
+                on: true,
+                betterleaks: "/usr/bin/betterleaks".to_owned(),
+                words_file: "/etc/words".to_owned(),
+                words: 3,
+            }),
             ServerReply::ChangedLines(ChangedLines {
                 lines: [
                     LineChange::Hunk,
@@ -3432,6 +3526,7 @@ mod tests {
                         from_worktree: "scroll".to_owned(),
                         ..Proposal::default()
                     }],
+                    leaks_off: true,
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3468,6 +3563,7 @@ mod tests {
                         step: UpdateStep::After("ibex".to_owned()),
                         session: Some(SessionId::new("s7")),
                     }),
+                    leaks_off: true,
                     ..WorktreeInfo::default()
                 },
                 WorktreeInfo {
@@ -3487,6 +3583,7 @@ mod tests {
                     together: None,
                     reviewed: true,
                     proposals: Vec::new(),
+                    leaks_off: false,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),

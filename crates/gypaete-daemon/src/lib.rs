@@ -23,6 +23,7 @@ mod files;
 mod handovers;
 mod in_the_way;
 mod launcher;
+mod leaks;
 mod messages;
 mod names;
 mod overview;
@@ -67,6 +68,7 @@ use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
+pub use crate::leaks::LeakTools;
 pub use gypaete_git::{Git, GitCli};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
@@ -102,6 +104,9 @@ pub struct DaemonConfig {
     /// user: the list of repositories, and the worktrees it creates. Unlike
     /// the runtime directory, it survives a reboot.
     pub data_dir: PathBuf,
+    /// What looks for what should not leave this computer, before a merge or
+    /// a push.
+    pub leaks: LeakTools,
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -263,7 +268,7 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let repositories = Repositories::new(config.git, config.data_dir.clone());
+        let repositories = Repositories::new(config.git, config.data_dir.clone(), config.leaks);
         let news = events.clone();
         repositories.trying.tell_with(move || {
             let _ = news.send(Event::WorktreesChanged);

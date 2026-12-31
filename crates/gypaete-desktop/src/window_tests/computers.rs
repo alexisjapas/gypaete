@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::mpsc;
 
 use gypaete_client::{Ask, Client, Query, RuntimeDir};
-use gypaete_daemon::{Daemon, DaemonConfig};
+use gypaete_daemon::{Daemon, DaemonConfig, LeakTools};
 
 use super::{Harness, git, repository};
 use crate::menu::{Action, Runs};
@@ -102,6 +102,7 @@ fn start_daemon(runtime_dir: &RuntimeDir, data_dir: &Path) -> Daemon {
     };
     Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
+        leaks: LeakTools::default(),
         ..super::daemon_config(&connector)
     })
     .expect("the other daemon starts")

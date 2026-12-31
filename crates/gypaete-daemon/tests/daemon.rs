@@ -12,19 +12,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_daemon::{
-    Daemon, DaemonConfig, DaemonError, GitCli, HostLauncher, Launch, ThreadLauncher,
+    Daemon, DaemonConfig, DaemonError, GitCli, HostLauncher, Launch, LeakTools, ThreadLauncher,
 };
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
     ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MergeTogether, MergedTogether, Outcome, Overview, Point, Proposal, Query, QueryAnswer,
-    Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
-    RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, Leaks,
+    LineChange, LookForLeaks, Looked, MergeTogether, MergedTogether, Outcome, Overview, Point,
+    Proposal, Query, QueryAnswer, Question, QuestionRequest, QuestionStep, ReadChange, ReadLines,
+    Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
+    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -159,6 +159,7 @@ impl TestDir {
             program: self.program(),
             git: Arc::new(self.git()),
             data_dir: self.data_dir(),
+            leaks: LeakTools::default(),
         }
     }
 
@@ -6208,6 +6209,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             delete_branches: true,
             start: start(),
             then: vec![candidate("b"), candidate("c")],
+            seen: Vec::new(),
         }),
     });
     let merged_event = |client: &mut TestClient| {
@@ -6372,6 +6374,7 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
             delete_branches: true,
             start: start(),
             then: vec![candidate("b")],
+            seen: Vec::new(),
         }),
     });
     wait_until("b", "in one merge commit");
@@ -6567,6 +6570,7 @@ impl Conflicting {
                 delete_branches: true,
                 start: start(),
                 then: candidates(then),
+                seen: Vec::new(),
             }),
         };
         self.client.expect_ok(request);
@@ -7404,4 +7408,281 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
     assert_eq!(merged.names, vec!["fix".to_owned()]);
     assert!(app.join("fix").is_file());
     assert!(!app.join("late").exists());
+}
+
+/// What stands in for Betterleaks: it says where it runs, on what and with
+/// which rules, then finds what its directory has a report of.
+const FAKE_BETTERLEAKS: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+{ pwd; printf '%s\n' "$@"; } >>"$here/asked"
+printf '%s' "$BETTERLEAKS_CONFIG_TOML" >"$here/rules"
+[ -e "$here/report" ] || { echo '[]'; exit 0; }
+cat "$here/report"
+exit 9
+"#;
+
+impl Group {
+    /// The daemon is started again with a stand-in for Betterleaks, and with
+    /// these words of the user.
+    fn with_leak_tools(&mut self, words: &str) -> PathBuf {
+        let root = self.directory.0.path().join("leaks");
+        let program = write_program(&root.join("betterleaks"), FAKE_BETTERLEAKS);
+        std::fs::write(root.join("words"), words).expect("write a file");
+        let tools = LeakTools {
+            betterleaks: vec![root.join("missing"), program],
+            words: root.join("words"),
+        };
+        self.with_tools(tools);
+        root
+    }
+
+    fn with_tools(&mut self, leaks: LeakTools) {
+        drop(self.daemon.take());
+        let config = DaemonConfig {
+            leaks,
+            ..self.directory.config()
+        };
+        self.daemon = Some(Daemon::start(config).expect("the daemon starts"));
+        self.client = self.directory.client();
+        self.client.expect_ok(ClientRequest::Subscribe);
+    }
+
+    fn look(&mut self, name: &str, push: bool) -> Leaks {
+        let look = LookForLeaks {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+            push,
+        };
+        match self.client.request(ClientRequest::LookForLeaks(look)) {
+            ServerReply::Leaks(leaks) => leaks,
+            other => panic!("expected what was found, got {other:?}"),
+        }
+    }
+
+    fn set_leaks(&mut self, repository: &str, on: bool) {
+        self.client.expect_ok(ClientRequest::SetLeaks {
+            repository: repository.to_owned(),
+            on,
+        });
+    }
+}
+
+fn found(leaks: &Leaks) -> Vec<(&str, u32, &str)> {
+    let one = |leak: &gypaete_proto::Leak| leak.line;
+    let found = leaks.found.iter();
+    found
+        .map(|leak| (leak.path.as_str(), one(leak), leak.kind.as_str()))
+        .collect()
+}
+
+const REPORT: &str = r#"[{"RuleID": "gypaete-email", "File": "a", "StartLine": 1,
+    "Commit": "0123", "Match": "hidden", "Secret": "hidden"}]"#;
+
+#[test]
+fn what_should_not_leave_the_computer_is_looked_for_and_only_told() {
+    let mut group = Group::new(&[], "exit 0");
+    let tools = group.with_leak_tools("# a name\n\n  Zoé  \n");
+    group.make("a", "a", "nothing\nby zoÉ\n");
+    let (main, head) = (group.head(""), group.head("a"));
+
+    let leaks = group.look("a", false);
+    assert_eq!(leaks.looked, Looked::WithBetterleaks);
+    assert_eq!((leaks.head.as_str(), leaks.trouble.as_str()), (&*head, ""));
+    assert_eq!(found(&leaks), [("a", 2, "word of yours")]);
+    // Only what the merge adds, from the main working tree.
+    let asked = std::fs::read_to_string(tools.join("asked")).expect("it ran");
+    assert_eq!(asked.lines().next(), Some(&*text(&group.app)));
+    let commits = format!("--log-opts=--diff-merges=remerge {head} ^{main}\n");
+    assert!(asked.contains(&commits), "{asked}");
+    let rules = || std::fs::read_to_string(tools.join("rules")).expect("it ran");
+    assert!(rules().contains("useDefault = true"));
+
+    std::fs::write(tools.join("report"), REPORT).expect("write a file");
+    let leaks = group.look("a", false);
+    assert_eq!(
+        found(&leaks),
+        [("a", 1, "e-mail address"), ("a", 2, "word of yours")]
+    );
+    assert!(!format!("{leaks:?}").contains("hidden"));
+
+    // The rules of the repository are followed, and ours come on top.
+    std::fs::write(group.app.join(".gitleaks.toml"), "").expect("write a file");
+    std::fs::write(tools.join("asked"), "").expect("write a file");
+    group.look("a", false);
+    let asked = std::fs::read_to_string(tools.join("asked")).expect("it ran");
+    assert!(asked.contains("--config=.gitleaks.toml\n"), "{asked}");
+    assert!(rules().contains("path = \".gitleaks.toml\""));
+
+    // A script of the repository takes its place. That of the worktree that
+    // is looked at does not.
+    let script = "#!/bin/sh\necho 'b c:7: a badge'\necho what\necho $* >\"$0.asked\"\nexit 1\n";
+    write_program(&group.app.join(".gypaete/scan"), script);
+    let leaks = group.look("a", false);
+    assert_eq!(leaks.looked, Looked::WithScript);
+    assert_eq!(
+        found(&leaks),
+        [
+            ("", 0, "what"),
+            ("a", 2, "word of yours"),
+            ("b c", 7, "a badge")
+        ]
+    );
+    let asked = std::fs::read_to_string(group.app.join(".gypaete/scan.asked"));
+    assert_eq!(asked.expect("it ran"), format!("{head} ^{main}\n"));
+    // One that fails says so, without what it wrote.
+    write_program(
+        &group.app.join(".gypaete/scan"),
+        "#!/bin/sh\necho x >&2; exit 4",
+    );
+    let leaks = group.look("a", false);
+    assert_eq!(
+        leaks.trouble,
+        ".gypaete/scan could not look: it ended with exit code 4"
+    );
+    assert_eq!(leaks.found.len(), 1);
+
+    // Turned off, nothing runs; and it is kept.
+    group.set_leaks("app", false);
+    assert_eq!(group.look("a", false).looked, Looked::Off);
+    assert!(group.client.worktrees("app")[0].leaks_off);
+    group.with_leak_tools("");
+    assert_eq!(group.look("a", false).looked, Looked::Off);
+    group.set_leaks("app", true);
+    group.set_leaks("", false);
+    assert_eq!(group.look("a", false).looked, Looked::Off);
+    assert!(!group.client.worktrees("app")[0].leaks_off);
+    let settings = |client: &mut TestClient| match client.request(ClientRequest::ReadLeakSettings) {
+        ServerReply::LeakSettings(settings) => settings,
+        other => panic!("expected the settings, got {other:?}"),
+    };
+    let told = settings(&mut group.client);
+    assert!(!told.on && told.betterleaks.ends_with("leaks/betterleaks"));
+    group.set_leaks("", true);
+    assert!(settings(&mut group.client).on);
+}
+
+#[test]
+fn a_push_is_looked_at_from_what_its_remote_has() {
+    let mut group = Group::new(&[], "exit 0");
+    let tools = group.with_leak_tools("");
+    let hub = text(&group.directory.0.path().join("hub.git"));
+    git(&group.app, &["init", "--quiet", "--bare", &hub]);
+    git(&group.app, &["remote", "add", "origin", &hub]);
+    git(&group.app, &["push", "--quiet", "origin", "main"]);
+    // It has everything: there is nothing to look at.
+    assert_eq!(group.look("", true).found, []);
+    assert!(!tools.join("asked").exists());
+    let there = group.head("");
+    git(
+        &group.app,
+        &["commit", "--quiet", "--allow-empty", "-m", "b"],
+    );
+    assert_eq!(group.look("", true).trouble, "");
+    let asked = std::fs::read_to_string(tools.join("asked")).expect("it ran");
+    let commits = format!("remerge {} ^{there}\n", group.head(""));
+    assert!(asked.contains(&commits), "{asked}");
+}
+
+#[test]
+fn a_merge_that_goes_by_itself_waits_for_the_user_when_something_is_found() {
+    let mut group = Group::new(&[], "exit 0");
+    let tools = group.with_leak_tools("");
+    std::fs::write(tools.join("report"), REPORT).expect("write a file");
+    group.make("a", "a", "work\n");
+    group.make("b", "b", "work\n");
+    let main = group.head("");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let told = group.wait_for(&TogetherStep::Passed(String::new()));
+    let kinds: Vec<_> = told.leaks.iter().map(|leak| leak.kind.as_str()).collect();
+    assert_eq!(kinds, ["e-mail address"]);
+    assert_eq!(group.head(""), main);
+    // It is still known after another daemon.
+    group.with_leak_tools("");
+    let told = group.wait_for(&TogetherStep::Passed(String::new()));
+    assert_eq!(told.leaks.len(), 1);
+    // Nothing is refused to whoever agrees.
+    let agree = TogetherRequest::Agree {
+        head: group.head(FOLDER),
+    };
+    group.client.expect_ok(Group::asked(agree));
+    group.wait_for_the_merge();
+    assert_eq!(group.names(), [""]);
+
+    // What the user was told of before is not looked at again.
+    group.make("c", "c", "work\n");
+    let seen = [group.head("c")];
+    let merge = MergeTogether {
+        worktrees: group.candidates(&["c"]),
+        start: start(),
+        // What is no name of a commit is not given to git.
+        seen: vec!["--all".to_owned(), seen[0].clone()],
+        ..MergeTogether::default()
+    };
+    std::fs::write(tools.join("asked"), "").expect("write a file");
+    std::fs::remove_file(tools.join("report")).expect("there was one");
+    group
+        .client
+        .expect_ok(Group::asked(TogetherRequest::Merge(merge)));
+    group.wait_for_the_merge();
+    let asked = std::fs::read_to_string(tools.join("asked")).expect("it ran");
+    assert!(asked.contains(&format!(" ^{}\n", seen[0])), "{asked}");
+}
+
+#[test]
+fn without_a_scanner_nothing_is_in_the_way_of_a_merge() {
+    let mut group = Group::new(&["a"], "exit 0");
+    let leaks = group.look("a", false);
+    assert_eq!(leaks.looked, Looked::WithoutScanner);
+    assert_eq!((leaks.found.len(), leaks.trouble.as_str()), (0, ""));
+    let request = group.merge(&["a"]);
+    group.client.expect_ok(request);
+    group.wait_for_the_merge();
+}
+
+/// With the Betterleaks of the development shell and of `nix flake check`.
+#[test]
+fn betterleaks_finds_what_a_merge_adds() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let program = std::env::split_paths(&path)
+        .map(|directory| directory.join("betterleaks"))
+        .find(|program| program.is_file());
+    let Some(program) = program else {
+        eprintln!("skipped: there is no betterleaks on the PATH");
+        return;
+    };
+    let mut group = Group::new(&[], "exit 0");
+    group.with_tools(LeakTools {
+        betterleaks: vec![program],
+        words: PathBuf::new(),
+    });
+    // Made up here, so that this file has none of them.
+    let (mail, home, address) = ("zoe@posteo", "zoe/", "51.15.7");
+    let lines = [
+        format!("mail = {mail}.net"),
+        format!("cd /home/{home}app"),
+        format!("ssh {address}.21"),
+        "ssh 192.168.1.4 and 203.0.113.9".to_owned(),
+        format!("token = \"ghp_{}\"", "a8Fk2LmQ9xZt4RvB7nYc1WsD6eJh3GpU5oKi"),
+        "cd /home/user/app, me@example.org".to_owned(),
+    ];
+    group.make("a", "a", &lines.join("\n"));
+    let leaks = group.look("a", false);
+    assert_eq!(leaks.trouble, "");
+    assert_eq!(leaks.looked, Looked::WithBetterleaks);
+    assert_eq!(
+        found(&leaks),
+        [
+            ("a", 1, "e-mail address"),
+            ("a", 2, "home directory of someone"),
+            ("a", 3, "public IP address"),
+            ("a", 5, "github pat"),
+        ]
+    );
+
+    // The user has it pass over a kind everywhere, in the way of Betterleaks.
+    let rules = "[extend]\nuseDefault = true\n[allowlist]\npaths = ['''^a$''']\n";
+    std::fs::write(group.app.join(".betterleaks.toml"), rules).expect("write a file");
+    let leaks = group.look("a", false);
+    assert_eq!((found(&leaks), leaks.trouble.as_str()), (vec![], ""));
 }

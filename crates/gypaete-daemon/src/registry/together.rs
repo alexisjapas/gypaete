@@ -18,8 +18,8 @@ use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::{
     Candidate, Combination, Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest,
-    InWorktree, MergeTogether, MergedTogether, ReadLines, ServerEvent, ServerReply, SessionId,
-    StartSession, Status, TogetherRequest, WorktreeInfo,
+    InWorktree, Leaks, MergeTogether, MergedTogether, ReadLines, ServerEvent, ServerReply,
+    SessionId, StartSession, Status, TogetherRequest, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
@@ -117,6 +117,8 @@ pub(crate) enum Done {
     Forward {
         outcome: Outcome,
         agreed: bool,
+        /// What was found in it that the user was not told of.
+        leaks: Leaks,
     },
     BuiltAgain(Result<Box<Merge>, ErrorReply>),
     /// The worktrees went, but for those that are `left`.
@@ -341,6 +343,7 @@ impl Registry {
                     head: candidate.head,
                 })
                 .collect(),
+            seen: std::mem::take(&mut asked.seen),
             ..Carry::default()
         };
         if let Err(why) = self.put_together(request, repository, asked, carry) {
@@ -452,6 +455,9 @@ impl Registry {
         };
         one.merge.step = Step::Merging;
         one.merge.ask.clear();
+        // Put together again, it holds them again: they are not asked twice.
+        one.merge.carry.seen.push(head.to_owned());
+        one.merge.forget_leaks();
         self.reply(request, ServerReply::Ok);
         self.bring_forward(repository, true);
     }
@@ -576,7 +582,15 @@ impl Registry {
         one.busy = false;
         match done {
             Done::Begun { .. } => {}
-            Done::Forward { outcome, agreed } => self.take_outcome(repository, outcome, agreed),
+            Done::Forward {
+                outcome,
+                agreed,
+                leaks,
+            } => {
+                one.merge.leaks = leaks.found;
+                one.merge.more_leaks = leaks.more;
+                self.take_outcome(repository, outcome, agreed);
+            }
             Done::BuiltAgain(Ok(merge)) => {
                 one.merge = Merge {
                     was_built_again: true,
@@ -613,6 +627,7 @@ impl Registry {
                         round: carry.round,
                         resolved: Vec::new(),
                         asked_to_fix: carry.asked_to_fix.clone(),
+                        seen: carry.seen.clone(),
                     },
                     close: one.merge.close.clone(),
                     delete_branches: one.merge.delete_branches,
@@ -714,11 +729,18 @@ impl Registry {
 
     fn bring_forward(&mut self, repository: &str, agreed: bool) {
         self.go_on(repository, move |all, _, merge| {
-            // Nothing moves that the user did not have in front of them.
-            let only_look = !agreed && (merge.repairs > 0 || !merge.ask.is_empty());
+            // Nothing moves that the user did not have in front of them, nor
+            // what they would perhaps not have leave this computer.
+            let leaks = if agreed {
+                Leaks::default()
+            } else {
+                all.leaks_of_merge(merge)
+            };
+            let is_to_ask = merge.repairs > 0 || !merge.ask.is_empty() || !leaks.found.is_empty();
             Done::Forward {
-                outcome: all.bring_forward(merge, only_look),
+                outcome: all.bring_forward(merge, !agreed && is_to_ask),
                 agreed,
+                leaks,
             }
         });
     }
@@ -744,6 +766,7 @@ impl Registry {
         };
         one.merge.step = Step::Testing;
         one.merge.failure.clear();
+        one.merge.forget_leaks();
         let before = one.merge.tests.take();
         let (folder, root) = (one.merge.folder.clone(), one.merge.root.clone());
         let start = one.start.clone();
@@ -1353,12 +1376,14 @@ impl Registry {
             delete_branches: carried.delete_branches,
             start,
             then: Vec::new(),
+            seen: Vec::new(),
         };
         let carry = Carry {
             then,
             round: carried.carry.round + 1,
             resolved,
             asked_to_fix: carried.carry.asked_to_fix.clone(),
+            seen: carried.carry.seen.clone(),
         };
         let request = self.merges.own_request();
         if let Err(why) = self.put_together(request, repository, asked, carry) {

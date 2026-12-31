@@ -1,5 +1,6 @@
 //! Worktrees that are merged at once (ADR 0044).
 
+use crate::leaks::{Leak, leak_from_wire, leak_to_wire};
 use crate::message::{SessionId, StartSession, start_from_wire, start_to_wire};
 use crate::{ProtocolError, wire};
 
@@ -57,6 +58,10 @@ pub struct MergeTogether {
     /// Those that conflict, at the commits the user saw: they are merged
     /// after, once their agents resolved it, within the bounds of ADR 0056.
     pub then: Vec<Candidate>,
+    /// The commits whose leaks the user was told of
+    /// ([`crate::ClientRequest::LookForLeaks`]): what they hold is not a
+    /// reason to ask again.
+    pub seen: Vec<String>,
 }
 
 /// Which worktrees can be merged at once.
@@ -103,6 +108,11 @@ pub struct Together {
     pub agent: Option<SessionId>,
     /// How many commits that agent made.
     pub repairs: u64,
+    /// What was found in it that should perhaps not leave the computer, which
+    /// the user was not told of: they are asked before it goes on.
+    pub leaks: Vec<Leak>,
+    /// How many more there are.
+    pub more_leaks: u32,
 }
 
 /// How far that is.
@@ -182,6 +192,7 @@ pub(crate) fn request_to_wire(
             delete_branches: merge.delete_branches,
             start: Some(start_to_wire(&merge.start)),
             then: candidates_to_wire(&merge.then),
+            seen: merge.seen.clone(),
         })),
         TogetherRequest::Cancel => Some(Body::Cancel(wire::CancelTogether {})),
         TogetherRequest::Repair(start) => Some(Body::Repair(start_to_wire(start))),
@@ -222,6 +233,7 @@ pub(crate) fn request_from_wire(
             delete_branches: merge.delete_branches,
             start: start_from_wire(merge.start.unwrap_or_default())?,
             then: candidates_from_wire(merge.then),
+            seen: merge.seen,
         }),
         Some(Body::Cancel(_)) => TogetherRequest::Cancel,
         Some(Body::Repair(start)) => TogetherRequest::Repair(start_from_wire(start)?),
@@ -307,6 +319,8 @@ pub(crate) fn together_to_wire(together: &Together) -> wire::Together {
         tests: session(&together.tests),
         agent: session(&together.agent),
         repairs: together.repairs,
+        leaks: together.leaks.iter().map(leak_to_wire).collect(),
+        more_leaks: together.more_leaks,
     }
 }
 
@@ -336,6 +350,8 @@ pub(crate) fn together_from_wire(together: wire::Together) -> Together {
         tests: session(together.tests),
         agent: session(together.agent),
         repairs: together.repairs,
+        leaks: together.leaks.into_iter().map(leak_from_wire).collect(),
+        more_leaks: together.more_leaks,
     }
 }
 

@@ -892,3 +892,230 @@ fn a_worktree_that_is_ready_says_whose_way_its_merge_is_in() {
     });
     assert!(bench.app.join("tray").exists());
 }
+
+/// What looks for leaks in a repository of the tests, in the place of
+/// Betterleaks: it says what the file `found` has.
+const SCAN: &str = r#"[ -s "$OUT/found" ] || exit 0
+cat "$OUT/found"
+exit 1"#;
+
+const FOUND: &str = "tabs:1: e-mail address\nsrc/remote/hosts.rs:112: public IP address\n\
+                     docs/install.md:37: home directory of someone\n";
+
+impl Bench {
+    /// A repository whose leaks are looked for by a script.
+    fn with_a_scan() -> Self {
+        let bench = Self::empty(Some("true"));
+        let script = format!("#!/bin/sh\nOUT={}\n{SCAN}\n", bench.out().display());
+        write_program(&bench.app.join(".gypaete/scan"), &script);
+        git(&bench.app, &["add", "."]);
+        git(&bench.app, &["commit", "--quiet", "--message", "scan"]);
+        bench.found(FOUND);
+        bench
+    }
+
+    fn out(&self) -> PathBuf {
+        self.harness.connector.runtime_dir.path().join("out")
+    }
+
+    fn found(&self, found: &str) {
+        std::fs::write(self.out().join("found"), found).expect("write a file");
+    }
+
+    fn count_of_leaks(&mut self) -> usize {
+        self.harness.act_for(|window| window.count_of_leaks())
+    }
+
+    fn ask_to_end(&mut self, name: &str) {
+        let place = Place::new("app", name);
+        self.harness
+            .act(|window, w, cx| window.ask_to_end(&place, w, cx));
+        self.harness.wait_for_window("it is asked", |window| {
+            matches!(window.said, Some(Said::Ending { .. }))
+        });
+    }
+
+    /// The same, and agrees before the daemon could look at it.
+    fn ask_and_agree(&mut self, name: &str) {
+        let place = Place::new("app", name);
+        self.harness.act(|window, w, cx| {
+            window.ask_to_end(&place, w, cx);
+            window.answer(true, w, cx);
+            assert!(window.is_looking() && window.said.is_some());
+            assert_eq!(window.agree_in_words(""), "Merge without waiting");
+        });
+    }
+
+    fn wait_until_gone(&mut self, name: &str) {
+        self.harness.wait_for_window("it is merged", |window| {
+            window.worktrees.iter().all(|known| known.name != name)
+        });
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_should_not_leave_the_computer_is_in_the_question_and_prevents_nothing() {
+    let mut bench = Bench::with_a_scan();
+    bench.make(COLORS, "tabs", "the color of its agent on each tab");
+    // Agreed to while it is looked at: it waits, and what is found is shown
+    // rather than merged.
+    bench.ask_and_agree(COLORS);
+    bench
+        .harness
+        .wait_for_window("it is found", |window| window.count_of_leaks() == 3);
+    assert_eq!(
+        bench.harness.act_for(|window| window.agree_in_words("")),
+        "Merge anyway"
+    );
+    bench.in_both_themes("leaks_found");
+    assert!(bench.app.join(".gypaete/scan").exists() && !bench.app.join("tabs").exists());
+    bench.harness.press("enter");
+    bench.wait_until_gone(COLORS);
+    assert!(bench.app.join("tabs").exists());
+
+    // Nothing is found: it goes by itself once it was agreed to.
+    bench.found("");
+    bench.make(BLINKS, "tray", "the eye blinks");
+    bench.ask_and_agree(BLINKS);
+    bench.wait_until_gone(BLINKS);
+
+    // The same before a push.
+    let hub = bench.harness.connector.runtime_dir.path().join("hub.git");
+    let hub = hub.to_string_lossy().into_owned();
+    git(&bench.app, &["init", "--quiet", "--bare", &hub]);
+    git(&bench.app, &["remote", "add", "origin", &hub]);
+    bench.found(FOUND);
+    let main = Place::new("app", "");
+    bench.harness.act(|window, w, cx| {
+        window.list_worktrees(w, cx);
+    });
+    bench.harness.wait_for_window("it has a remote", |window| {
+        window.worktrees[0].remote.is_some()
+    });
+    bench.harness.act(|window, w, cx| {
+        window.exchange(main.clone(), crate::workspace::Exchange::Push, w, cx);
+    });
+    bench.harness.wait_for_window("it is asked", |window| {
+        matches!(&window.said, Some(Said::Pushing { leaks, .. }) if leaks.found.len() == 3)
+    });
+    bench.in_both_themes("leaks_found_in_a_push");
+    let there = || git_says(std::path::Path::new(&hub), &["branch", "--list"]);
+    assert_eq!(there(), "");
+    bench.harness.press("enter");
+    bench.harness.wait_for_window("it is pushed", |window| {
+        !window.is_exchanging() && window.said.is_none()
+    });
+    assert!(there().contains("main"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_merge_that_waits_for_what_was_found_says_it() {
+    let mut bench = Bench::with_a_scan();
+    bench.make(COLORS, "tabs", "the color of its agent on each tab");
+    bench.make(BLINKS, "tray", "the eye blinks");
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("they are looked at", |window| {
+            window.can_agree() && window.count_of_leaks() == 6
+        });
+    bench.in_both_themes("leaks_found_in_several");
+    // Taken back, and asked by something that showed nothing to the user.
+    bench.harness.press("escape");
+    let worktrees = bench.harness.act_for(|window| {
+        let ready = window
+            .worktrees
+            .iter()
+            .filter(|known| !known.name.is_empty());
+        ready
+            .map(|known| gypaete_client::Candidate {
+                name: known.name.clone(),
+                head: known.head.clone(),
+            })
+            .collect()
+    });
+    let merge = gypaete_client::MergeTogether {
+        worktrees,
+        start: gypaete_client::StartSession {
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            size: gypaete_term::GridSize::new(80, 24),
+            ..gypaete_client::StartSession::default()
+        },
+        ..gypaete_client::MergeTogether::default()
+    };
+    bench
+        .client
+        .together("app", gypaete_client::TogetherRequest::Merge(merge))
+        .expect("it starts");
+    bench.wait_for("it waits for the user", |step| {
+        matches!(step, TogetherStep::Passed(_))
+    });
+    let folder = Place::new("app", FOLDER);
+    bench
+        .harness
+        .act(|window, w, cx| window.select_place(folder, w, cx));
+    bench.in_both_themes("leaks_found_in_a_merge");
+    bench.harness.click_on("next-step");
+    bench.wait_until_gone(COLORS);
+    assert_eq!(bench.count_of_leaks(), 0);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_scan_is_turned_off_and_its_absence_is_said_once() {
+    let mut bench = Bench::empty(None);
+    bench.harness.cx.update(|cx| {
+        settings::change(|settings| settings.knows_no_scanner = false, cx);
+    });
+    let has_note = |bench: &mut Bench| {
+        bench.harness.draw();
+        bench
+            .harness
+            .act_for(|window| window.drawn.at("leaks").is_some())
+    };
+    bench.make(COLORS, "tabs", "the color of its agent on each tab");
+    bench.ask_to_end(COLORS);
+    bench
+        .harness
+        .wait_for_window("it is said that nothing looks", |window| {
+            window.says_no_scanner_is_there()
+        });
+    assert!(has_note(&mut bench));
+    bench.in_both_themes("leaks_without_a_scanner");
+    bench.harness.press("escape");
+    bench.ask_to_end(COLORS);
+    bench
+        .harness
+        .wait_for_window("it was looked at", |window| !window.is_looking());
+    assert!(!has_note(&mut bench));
+    bench.harness.press("escape");
+
+    // In a repository, then in all of them.
+    let looks = |bench: &mut Bench| {
+        bench
+            .harness
+            .act_for(|window| window.looks_for_leaks("app"))
+    };
+    assert!(looks(&mut bench));
+    let off = Action::SetLeaks {
+        repository: "app".to_owned(),
+        on: false,
+    };
+    bench.harness.act(|window, w, cx| window.choose(off, w, cx));
+    bench
+        .harness
+        .wait_for_window("it is off", |window| !window.looks_for_leaks("app"));
+    bench.harness.resize(1240., 960.);
+    bench
+        .harness
+        .act(|window, w, cx| window.open_settings(w, cx));
+    let is_on = |on: bool| move |window: &Workspace| window.leaks_are_looked_for() == Some(on);
+    bench
+        .harness
+        .wait_for_window("the settings are told", is_on(true));
+    bench.in_both_themes("leaks_settings");
+    bench.harness.click_on("leaks-on");
+    bench.harness.wait_for_window("it is off", is_on(false));
+}

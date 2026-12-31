@@ -1,0 +1,79 @@
+# What Gypaete looks for besides the rules of Betterleaks: what tells who the
+# user is, or where their machines are. What is captured is what is masked,
+# and what the lists of exceptions below are read against.
+
+title = "Gypaete"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "gypaete-ip-address"
+description = "A public IP address"
+# Not a version, as in Chrome/120.0.6099.71: a letter and a slash before.
+regex = '''(?:^|[^\w.\-+/]|[^\w]/)((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))(?:\.?[^\w.\-+]|\.?$)'''
+[[rules.allowlists]]
+description = "Private, shared, local, for documentation or for tests, and not of one machine"
+regexes = [
+  '''^(?:0|10|127)\.''',
+  '''^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.''',
+  '''^169\.254\.''',
+  '''^172\.(?:1[6-9]|2\d|3[01])\.''',
+  '''^192\.168\.''',
+  '''^192\.0\.[02]\.''',
+  '''^192\.88\.99\.''',
+  '''^198\.1[89]\.''',
+  '''^198\.51\.100\.''',
+  '''^203\.0\.113\.''',
+  '''^(?:22[4-9]|2[3-5]\d)\.''',
+  '''\.0$''',
+]
+[[rules.allowlists]]
+description = "Name servers that everyone uses, and numbers that are counted"
+regexes = [
+  '''^(?:1\.1\.1\.1|1\.0\.0\.1|8\.8\.8\.8|8\.8\.4\.4|9\.9\.9\.9|1\.2\.3\.4)$''',
+]
+
+[[rules]]
+id = "gypaete-ipv6-address"
+description = "A public IPv6 address"
+regex = '''(?i)(?:^|[^\w:.])([23][0-9a-f]{3}(?::[0-9a-f]{1,4}){7}|[23][0-9a-f]{3}(?::[0-9a-f]{1,4}){1,6}::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?)(?:[^\w:]|$)'''
+[[rules.allowlists]]
+description = "For documentation, and name servers that everyone uses"
+regexes = [
+  '''(?i)^2001:0?db8:''',
+  '''(?i)^3fff:''',
+  '''(?i)^2001:4860:4860:''',
+  '''(?i)^2606:4700:4700:''',
+]
+
+[[rules]]
+id = "gypaete-email"
+description = "An e-mail address"
+regex = '''(?i)(?:^|[^\w.%+\-/@])([a-z0-9][\w.%+\-]*@(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,18})(?:\.?[^\w.\-@]|\.?$)'''
+[[rules.allowlists]]
+description = "Names that belong to nobody"
+regexes = [
+  '''(?i)[@.](?:example|exemple|domain|domaine|yourdomain|mydomain|company|acme|email|test|foo|bar)\.[a-z]+$''',
+  '''(?i)\.(?:example|invalid|test|local|localhost|localdomain|internal|lan|home|arpa|onion)$''',
+  '''(?i)^(?:git|noreply|no-reply|donotreply)@''',
+  '''(?i)@users\.noreply\.github\.com$''',
+]
+[[rules.allowlists]]
+description = "What is written alike: a version, a picture for a dense screen, a unit of systemd"
+regexes = [
+  '''@v?\d+\.\d''',
+  '''(?i)\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|pdf|css|scss|js|mjs|cjs|jsx|ts|tsx|json|html?|vue|py|rs|go|rb|php|java|sh|c|h|cpp|md|txt|toml|ya?ml|xml|lock|log|zip|gz|tgz|service|socket|target|timer|mount|path|slice|scope)$''',
+]
+
+[[rules]]
+id = "gypaete-home"
+description = "The home directory of someone"
+# The name alone is captured: the rules of Betterleaks pass over what is
+# captured when it is a whole path.
+regex = '''(?:^|[^\w.\-}*])(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z][\w.\-]*\w)'''
+[[rules.allowlists]]
+description = "Names that belong to nobody"
+regexes = [
+  '''(?i)^(?:user|users|username|user_name|your-?name|your_name|your-?user(?:name)?|you|me|myself|name|someone|somebody|nobody|anyone|some|foo|bar|test|tests|tester|testuser|example|ada|alice|bob|carol|dave|eve|jane|john|joe|jdoe|johndoe|john\.doe|dev|developer|runner|runneradmin|ubuntu|debian|fedora|vscode|codespace|node|app|web|www|ci|build|builder|nixbld|git|admin|root|guest|public|shared|default|linuxbrew|vagrant|pi|ec2-user|docker|container)$''',
+]

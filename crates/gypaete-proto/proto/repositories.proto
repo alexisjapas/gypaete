@@ -58,6 +58,9 @@ message Worktree {
   // repository that were closed since, and waits for the user there (ADR
   // 0061). Empty for the others.
   repeated Proposal proposals = 12;
+  // What a merge or a push of its repository would add is not looked at for
+  // what should not leave the computer, as its user chose.
+  bool leaks_off = 13;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.

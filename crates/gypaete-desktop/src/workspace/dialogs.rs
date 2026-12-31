@@ -5,7 +5,7 @@ use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
     deferred, div, prelude::*, px,
 };
-use gypaete_client::{Comparison, ReviewStep, SessionId};
+use gypaete_client::{Comparison, Leaks, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
@@ -61,6 +61,10 @@ pub(crate) enum Said {
     /// Such a merge is about to be given up, with what an agent did for it:
     /// Enter does it, any other key does not.
     GivingUp { repository: String },
+    /// A branch is about to be pushed with something that should perhaps not
+    /// leave this computer, or that could not be looked at: Enter does it,
+    /// any other key does not.
+    Pushing { place: Place, leaks: Leaks },
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
@@ -90,6 +94,7 @@ impl Workspace {
         self.renaming = None;
         self.menu = None;
         self.said = Some(said);
+        self.looks.goes_on = false;
         // Whatever the key and however it is typed, it is not for the
         // terminal.
         window.focus(&self.focus_handle, cx);
@@ -100,7 +105,7 @@ impl Workspace {
     /// done if the user agreed, and nothing is otherwise. Agreeing to what a
     /// box is to be ticked for first is no answer: it is still asked.
     pub(crate) fn answer(&mut self, agreed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if agreed && !self.can_agree() {
+        if agreed && (!self.can_agree() || !self.goes_now(cx)) {
             return;
         }
         match self.said.take() {
@@ -128,6 +133,9 @@ impl Workspace {
                 }
             }
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
+            Some(Said::Pushing { place, leaks }) if agreed => {
+                self.push_anyway(place, &leaks, window, cx);
+            }
             Some(Said::GivingUp { repository }) if agreed => {
                 self.give_up(repository, window, cx);
             }
@@ -346,6 +354,7 @@ impl Workspace {
                 Question {
                     text: format!("{stops}{asks}{}", question.text),
                     first,
+                    agree: question.agree.map(|words| self.agree_in_words(words)),
                     ..question
                 }
             }
@@ -395,6 +404,25 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
+            Said::Pushing { place, leaks } => {
+                let remote = (self.worktree(place))
+                    .and_then(|known| known.remote.as_ref())
+                    .map_or("its remote", |remote| &remote.remote);
+                let not_whole = (!leaks.trouble.is_empty())
+                    .then(|| format!("Not all of it was looked at: {}.", leaks.trouble));
+                Question {
+                    title: format!("Push {}?", self.heading_of(place)),
+                    first: not_whole,
+                    text: format!(
+                        "Nothing was pushed yet. What is on {remote} can have been read by the \
+                         time it is taken back."
+                    ),
+                    agree: Some("Push anyway"),
+                    takes_away: false,
+                    refuse: "Not yet",
+                    tick: None,
+                }
+            }
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
                 let asks =
@@ -558,6 +586,10 @@ impl Workspace {
             }
             _ => None,
         };
+        let leaks = match said {
+            Said::Pushing { leaks, .. } => Self::leaks_of_a_push(leaks, look),
+            _ => self.leaks_in_the_question(look),
+        };
         Self::dialog_content(
             question.title,
             asked(look)
@@ -567,6 +599,7 @@ impl Workspace {
                         .map(|first| div().child(SharedString::from(first))),
                 )
                 .children(said_by_its_agent)
+                .children(leaks)
                 .child(
                     div()
                         .text_color(look.colors.dim)

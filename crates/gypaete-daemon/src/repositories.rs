@@ -27,6 +27,7 @@ use crate::combine::{self, Answers};
 use crate::files;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
+use crate::leaks::LeakTools;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
@@ -213,6 +214,9 @@ pub(crate) struct Known {
     pub(crate) order: Vec<String>,
     /// The work of its worktrees is reviewed when it is ready (ADR 0058).
     pub(crate) review: bool,
+    /// What a merge or a push would add is looked at for what should not leave
+    /// this computer.
+    pub(crate) leaks: bool,
     /// The commits without a parent its main branch goes back to, which
     /// tell it on another computer (ADR 0052). Asked of git once, when it
     /// is added or, for one added before they were kept, when it is next
@@ -244,6 +248,8 @@ pub(crate) struct Repositories {
     answers: Arc<Mutex<Answers>>,
     /// What git is being asked, to tell whose way a merge is in.
     pub(crate) trying: Arc<Trying>,
+    /// What looks for what should not leave this computer.
+    pub(crate) leak_tools: LeakTools,
     /// What is drawn of the window for the review in words (ADR 0059).
     pub(crate) drawing: Arc<crate::pictures::Drawing>,
     /// One change at a time: two requests for the same new worktree must
@@ -252,7 +258,7 @@ pub(crate) struct Repositories {
 }
 
 impl Repositories {
-    pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf) -> Self {
+    pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf, leak_tools: LeakTools) -> Self {
         // Git is given the paths of worktrees from their repository, and
         // programs are started in them: whatever the directory was given
         // as, it is one place.
@@ -263,6 +269,7 @@ impl Repositories {
             remotes: Remotes::default(),
             answers: Arc::default(),
             trying: Arc::default(),
+            leak_tools,
             drawing: Arc::default(),
             data_dir,
             changing: Mutex::new(()),
@@ -363,6 +370,7 @@ impl Repositories {
                 path: main.path.clone(),
                 order: Vec::new(),
                 review: true,
+                leaks: true,
                 first_commits,
             };
             let info = added.info();
@@ -442,6 +450,17 @@ impl Repositories {
         self.change(|known| {
             let found = known.iter_mut().find(|known| known.name == name);
             found.ok_or_else(|| no_repository(&name))?.review = on;
+            Ok(())
+        })
+    }
+
+    /// Has what a merge or a push of a repository would add looked at for what
+    /// should not leave this computer, or not.
+    pub(crate) fn set_leaks_of(&self, repository: &str, on: bool) -> Result<(), ErrorReply> {
+        let name = self.resolve(repository, None)?.name;
+        self.change(|known| {
+            let found = known.iter_mut().find(|known| known.name == name);
+            found.ok_or_else(|| no_repository(&name))?.leaks = on;
             Ok(())
         })
     }
@@ -690,6 +709,7 @@ impl Repositories {
                                 .then(Together::default),
                             reviewed: known.review,
                             proposals: Vec::new(),
+                            leaks_off: !known.leaks,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -709,6 +729,7 @@ impl Repositories {
                     path: known.path.to_string_lossy().into_owned(),
                     missing: true,
                     reviewed: known.review,
+                    leaks_off: !known.leaks,
                     ..WorktreeInfo::default()
                 }),
                 Err(error) => return Err(git_error(error)),
@@ -1651,6 +1672,7 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                     .collect(),
                 // On unless it was turned off.
                 review: entry.get("review").and_then(Value::as_bool) != Some(false),
+                leaks: entry.get("leaks").and_then(Value::as_bool) != Some(false),
                 // Not there in what was written before they were kept.
                 first_commits: entry
                     .get("first_commits")
@@ -1673,6 +1695,7 @@ fn render(known: &[Known]) -> String {
                 "path": known.path.to_string_lossy(),
                 "worktrees": known.order,
                 "review": known.review,
+                "leaks": known.leaks,
                 "first_commits": known.first_commits,
             })
         })
@@ -1878,6 +1901,7 @@ mod tests {
             path: PathBuf::from(path),
             order: Vec::new(),
             review: true,
+            leaks: true,
             first_commits: Vec::new(),
         }
     }
@@ -2167,7 +2191,11 @@ mod tests {
             branches: Some(vec![names[0].clone()]),
             ..FakeGit::default()
         });
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            directory.clone(),
+            LeakTools::default(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");
@@ -2191,7 +2219,11 @@ mod tests {
 
         // Every name is taken: it is said, and nothing is made.
         let all_taken = Arc::new(FakeGit::default());
-        let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
+        let full = Repositories::new(
+            Arc::clone(&all_taken) as Arc<dyn Git>,
+            directory.clone(),
+            LeakTools::default(),
+        );
         let refused = full
             .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect_err("no name is left");
@@ -2237,8 +2269,11 @@ mod tests {
     fn sessions_are_only_closed_for_a_worktree_that_can_be_removed() {
         let directory = std::env::temp_dir().join(format!("gyp-c-{}", std::process::id()));
         let removed = |git: &Arc<FakeGit>, close: &[SessionId], force: bool| {
-            let repositories =
-                Repositories::new(Arc::clone(git) as Arc<dyn Git>, directory.clone());
+            let repositories = Repositories::new(
+                Arc::clone(git) as Arc<dyn Git>,
+                directory.clone(),
+                LeakTools::default(),
+            );
             repositories
                 .add("/code/app", "")
                 .expect("the repository is known");
@@ -2327,7 +2362,11 @@ mod tests {
     fn a_worktree_is_not_removed_under_a_session_that_runs_or_may_be_starting() {
         let directory = std::env::temp_dir().join(format!("gyp-r-{}", std::process::id()));
         let git = Arc::new(FakeGit::default());
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            directory.clone(),
+            LeakTools::default(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");

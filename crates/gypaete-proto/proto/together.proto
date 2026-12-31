@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "leaks.proto";
 import "sessions.proto";
 
 // Worktrees of a repository that are merged at once (ADR 0044). They are put
@@ -76,6 +77,9 @@ message MergeTogether {
   // resolved it, they are merged too if they keep to what ADR 0056 allows
   // and the check passes. Empty when the user did not tick it.
   repeated Candidate then = 5;
+  // The commits whose leaks the user was told of (`LookForLeaks`): what they
+  // hold is not a reason to ask again.
+  repeated string seen = 6;
 }
 
 message CancelTogether {}
@@ -149,6 +153,11 @@ message Together {
   // How many commits that agent made, which the user did not have in front of
   // them.
   uint64 repairs = 7;
+  // What was found in it that should perhaps not leave the computer, which
+  // the user was not told of, and how much more there is. They are asked
+  // before it goes on.
+  repeated Leak leaks = 8;
+  uint32 more_leaks = 9;
 }
 
 // Sent to the clients that subscribed: worktrees were merged at once.

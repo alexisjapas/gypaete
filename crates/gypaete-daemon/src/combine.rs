@@ -415,6 +415,8 @@ impl Repositories {
             ask: String::new(),
             failure: String::new(),
             carry: Carry::default(),
+            leaks: Vec::new(),
+            more_leaks: 0,
         })
     }
 

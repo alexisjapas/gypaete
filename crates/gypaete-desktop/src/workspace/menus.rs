@@ -116,6 +116,7 @@ impl Workspace {
                 self.disconnect_other_computer(name, disconnected, window, cx);
             }
             Action::SetReview { repository, on } => self.set_review(repository, on, window, cx),
+            Action::SetLeaks { repository, on } => self.set_leaks(repository, on, window, cx),
         }
     }
 
