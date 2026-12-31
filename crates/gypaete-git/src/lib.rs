@@ -12,6 +12,7 @@
 //! thread.
 
 mod about;
+mod added;
 mod changes;
 mod cli;
 mod combine;
@@ -26,10 +27,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use crate::added::Added;
 pub use crate::changes::{
     Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
 };
-pub use crate::cli::GitCli;
+pub use crate::cli::{GitCli, REPOSITORY_VARIABLES};
 pub use crate::remote::Published;
 
 /// The oldest git this crate works with: the first one that merges two commits
@@ -406,7 +408,15 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// nothing else, whatever `push.default` says. A branch that followed
     /// none follows that one from then on. Git refuses when the remote has
     /// commits that the branch does not: nothing is overwritten.
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError>;
+    ///
+    /// With a `commit`, by its full name, that one is sent, and not what the
+    /// branch became since.
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError>;
 
     /// Asks the remotes of the repository `directory` is in what they have.
     /// Only what git remembers of them changes: no branch, no file, and not
@@ -598,5 +608,32 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
         let _ = (directory, remote, name);
         Err(GitError::Refused("this git cannot push".to_owned()))
+    }
+
+    /// What `remote` lacks of the commits that lead to `commit`, as far as
+    /// git heard of it: names of commits, as `git log` takes them, that
+    /// stand for exactly those. Nothing when it has them all.
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git knows no remote".to_owned()))
+    }
+
+    /// Tells `each` of what is added by the commits that `commits` stands
+    /// for, with the commit that adds it: `git log` is given them as they
+    /// are. It is given up after `within`.
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        let _ = (directory, commits, within, each);
+        Err(GitError::Refused("this git cannot read changes".to_owned()))
     }
 }

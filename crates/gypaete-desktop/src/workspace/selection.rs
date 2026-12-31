@@ -359,6 +359,7 @@ impl Workspace {
     /// Makes the window show what is selected: its view, created if this is
     /// the first look at the session, with the focus and the title.
     pub(super) fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_about_pushes(cx);
         self.follow();
         // What is on the screen: the tab that is selected, and those that
         // share it.
@@ -397,7 +398,7 @@ impl Workspace {
         let asking = self.prompt.is_some()
             || self.naming.is_some()
             || self.renaming.is_some()
-            || self.said.is_some()
+            || (self.said.is_some() && !self.leaves_the_keys())
             || self.menu.is_some()
             || self.in_page();
         let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());

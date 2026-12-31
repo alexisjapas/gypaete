@@ -1,0 +1,93 @@
+// What is found in what a merge or a push would add, that should perhaps not
+// leave the computer. It informs, and prevents nothing.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "sessions.proto";
+
+// Look at what a worktree would add. Reply: `Leaks`.
+message LookForLeaks {
+  // The name of the repository, or a path inside it.
+  string repository = 1;
+  // The name of the worktree; empty for the main working tree.
+  string name = 2;
+  // To its remote, which what is looked at depends on. To the branch of the
+  // main working tree otherwise.
+  bool push = 3;
+  // The complete environment of `.gypaete/scan`, as for the other scripts.
+  // Empty: the daemon's own.
+  repeated EnvVar env = 4;
+}
+
+message Leaks {
+  enum Looked {
+    // From a newer daemon.
+    LOOKED_UNSPECIFIED = 0;
+    // The user turned it off.
+    LOOKED_OFF = 1;
+    // Nothing on this computer looks for them: only the words of the user
+    // were looked for, if they wrote some.
+    LOOKED_WITHOUT_SCANNER = 2;
+    LOOKED_WITH_BETTERLEAKS = 3;
+    // `.gypaete/scan` of the main working tree did.
+    LOOKED_WITH_SCRIPT = 4;
+  }
+  Looked looked = 1;
+  repeated Leak found = 2;
+  // How many more were found than are told.
+  uint32 more = 3;
+  // Why not all of it could be looked at. Empty when it was.
+  string trouble = 4;
+  // The commit that was looked at.
+  string head = 5;
+  // The files of the repository that say what Betterleaks passes over, such
+  // as `.gitleaks.toml`. Empty when it has none.
+  repeated string rules = 6;
+  // Files that whoever looked did not read, for what they are, and how many
+  // more. Their names were looked at for the words of the user all the same.
+  // Those that nobody expects to be read, as a picture or a lock file, come
+  // last.
+  repeated string unread = 7;
+  uint32 more_unread = 8;
+  // How many of them, in all, somebody could expect to be read.
+  uint32 unusual = 9;
+  // How many things the rules of the repository have passed over, that would be
+  // told without them.
+  uint32 left_out = 10;
+}
+
+// Something that was found. What it is is never told: only its kind, and
+// where it is.
+message Leak {
+  string kind = 1;
+  // From the top of the working tree. Empty when it is not known.
+  string path = 2;
+  // 0 when it is not known.
+  uint32 line = 3;
+  // The commit that adds it. Empty when it is not known.
+  string commit = 4;
+}
+
+// Look for them before a merge or a push, or do not. Reply: `Ok`.
+message SetLeaks {
+  // The name of the repository, or a path inside it. Empty for all of them:
+  // what was chosen for one is kept.
+  string repository = 1;
+  bool on = 2;
+}
+
+// Reply: `LeakSettings`.
+message ReadLeakSettings {}
+
+message LeakSettings {
+  // They are looked for, in the repositories where it was not turned off.
+  bool on = 1;
+  // Where Betterleaks is on this computer. Empty when it is not.
+  string betterleaks = 2;
+  // The file of the words of the user, which can be missing.
+  string words_file = 3;
+  // How many words it has. They are never told.
+  uint32 words = 4;
+}

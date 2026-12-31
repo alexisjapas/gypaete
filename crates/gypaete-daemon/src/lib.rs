@@ -24,6 +24,7 @@ mod files;
 mod handovers;
 mod in_the_way;
 mod launcher;
+mod leaks;
 mod messages;
 mod names;
 mod overview;
@@ -72,6 +73,7 @@ use crate::setup::Programs;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
+pub use crate::leaks::LeakTools;
 pub use gypaete_git::{Git, GitCli};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
@@ -110,6 +112,9 @@ pub struct DaemonConfig {
     /// Where the programs a project can need are looked for, such as `gh`,
     /// written as `PATH` is; `None` for the `PATH` of the daemon.
     pub programs: Option<OsString>,
+    /// What looks for what should not leave this computer, before a merge or
+    /// a push.
+    pub leaks: LeakTools,
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -271,7 +276,7 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let repositories = Repositories::new(config.git, config.data_dir.clone())
+        let repositories = Repositories::new(config.git, config.data_dir.clone(), config.leaks)
             .with_programs(Programs::new(config.programs));
         let news = events.clone();
         repositories.trying.tell_with(move || {

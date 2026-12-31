@@ -360,9 +360,17 @@ impl Registry {
                         .map(|()| ServerReply::Ok)
                 });
             }
-            ClientRequest::PushBranch { repository, name } => {
+            ClientRequest::PushBranch {
+                repository,
+                name,
+                commit,
+            } => {
                 self.work(request, Work::Changes, move |all| {
-                    all.push(&repository, &name).map(|()| ServerReply::Ok)
+                    if commit.is_empty() {
+                        return all.push(&repository, &name).map(|()| ServerReply::Ok);
+                    }
+                    let left = all.push_up_to(&repository, &name, &commit)?;
+                    Ok(ServerReply::Pushed { left })
                 });
             }
             ClientRequest::PullBranch { repository, name } => {
@@ -393,6 +401,21 @@ impl Registry {
             ClientRequest::ReadPicture(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_picture(&read).map(ServerReply::Picture)
+                });
+            }
+            ClientRequest::LookForLeaks(look) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.look_for_leaks(&look).map(ServerReply::Leaks)
+                });
+            }
+            ClientRequest::SetLeaks { repository, on } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.set_leaks(&repository, on).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ReadLeakSettings => {
+                self.work(request, Work::Reads, |all| {
+                    Ok(ServerReply::LeakSettings(all.leak_settings()))
                 });
             }
             ClientRequest::NextActivity { seen } => {

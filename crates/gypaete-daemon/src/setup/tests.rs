@@ -9,6 +9,7 @@ use gypaete_proto::{SetupDirect, SetupDone, SetupLine, VersionMade, VersionPlan}
 use super::look::tests::Folder;
 use super::programs::tests::stand_in;
 use super::*;
+use crate::LeakTools;
 
 /// A repository called `app`, known to a data directory of its own.
 struct Project {
@@ -33,7 +34,11 @@ impl Project {
             .into_iter()
             .fold(GitCli::default(), |git, (name, value)| git.env(name, value));
         let programs = Programs::new(Some(folder.path().join("programs").into()));
-        let all = Repositories::new(Arc::new(git), folder.path().join("data"));
+        let all = Repositories::new(
+            Arc::new(git),
+            folder.path().join("data"),
+            LeakTools::default(),
+        );
         let all = all.with_programs(programs);
         let project = Self { folder, all };
         project.git(&["init", "--quiet", "--initial-branch", "main"]);

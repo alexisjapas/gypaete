@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use gypaete_client::{
     AgentInfo, AnswerDecision, ChangedLines, Client, ClientError, CommitChanges, Comparison,
-    CreateSession, DecisionList, Document, Overview, QueryAnswer, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
-    VersionPlan, WorktreeChanges, WorktreeInfo,
+    CreateSession, DecisionList, Document, Leaks, LookForLeaks, Overview, QueryAnswer,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
+    RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone,
+    StartSession, VersionMade, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -587,6 +587,17 @@ impl Daemons {
         client.push_branch(repository, name)
     }
 
+    /// The same up to a commit: returns how many come after it.
+    pub(crate) fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.push_commit(repository, name, commit)
+    }
+
     pub(crate) fn pull_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.pull_branch(repository, name)
@@ -595,6 +606,19 @@ impl Daemons {
     pub(crate) fn set_review(&self, repository: &str, on: bool) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.set_review(repository, on)
+    }
+
+    /// The computer is this one without a name.
+    pub(crate) fn set_leaks(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.set_leaks(repository, on)
+    }
+
+    pub(crate) fn look_for_leaks(&self, mut look: LookForLeaks) -> Result<Leaks, ClientError> {
+        let name = look.repository.clone();
+        let (client, repository) = self.of_name(&name)?;
+        look.repository = repository.to_owned();
+        client.look_for_leaks(look)
     }
 
     pub(crate) fn fetch_remotes(&self, repository: &str) -> Result<(), ClientError> {

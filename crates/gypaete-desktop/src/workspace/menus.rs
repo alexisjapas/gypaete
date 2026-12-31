@@ -117,6 +117,7 @@ impl Workspace {
             }
             Action::SetReview { repository, on } => self.set_review(repository, on, window, cx),
             Action::NewVersion { repository } => self.show_new_version(&repository, window, cx),
+            Action::SetLeaks { repository, on } => self.set_leaks(repository, on, window, cx),
         }
     }
 

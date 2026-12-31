@@ -13,7 +13,7 @@ use gypaete_client::{
     AnswerDecision, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query, RuntimeDir,
     SessionId,
 };
-use gypaete_daemon::{Daemon, DaemonConfig};
+use gypaete_daemon::{Daemon, DaemonConfig, LeakTools};
 
 use super::{Harness, git, repository};
 use crate::menu::{Action, Runs};
@@ -107,6 +107,7 @@ fn start_daemon(runtime_dir: &RuntimeDir, data_dir: &Path) -> Daemon {
     Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         programs: None,
+        leaks: LeakTools::default(),
         ..super::daemon_config(&connector)
     })
     .expect("the other daemon starts")

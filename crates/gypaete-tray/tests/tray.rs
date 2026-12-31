@@ -21,7 +21,7 @@ use gypaete_client::{
     AgentEvent, AgentEventKind, Ask, Client, CreateSession, Proposal, Query, QuestionChange,
     RuntimeDir, SessionId, Status, Subject, WindowRequest, WindowSocket,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, LeakTools, ThreadLauncher};
 use gypaete_term::GridSize;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -463,6 +463,7 @@ impl Desktop {
             ),
             data_dir: self.root.join("data"),
             programs: None,
+            leaks: LeakTools::default(),
         })
         .expect("the daemon starts")
     }

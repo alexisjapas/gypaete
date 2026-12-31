@@ -46,15 +46,15 @@ pub use gypaete_proto::{
     AnswerStep, Apart, Ask, Asked, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
     ChangedLines, ChangedScene, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
     CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Document, ErrorCode,
-    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange,
-    MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures, PicturesStep, Point,
-    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme, RemoteBranch,
-    RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo,
-    SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite,
-    Sheet, StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep,
-    TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict, VersionMade,
-    VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
+    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak, LeakSettings,
+    Leaks, LineChange, LookForLeaks, Looked, MergeTogether, MergedTogether, NamedTest, Outcome,
+    Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
+    Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
+    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
+    SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
+    TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
+    Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -790,7 +790,30 @@ impl Client {
         self.inner.request_ok(ClientRequest::PushBranch {
             repository: repository.to_owned(),
             name: name.to_owned(),
+            commit: String::new(),
         })
+    }
+
+    /// The same up to `commit` alone, which was looked at: returns how many
+    /// commits the branch has since, which stay here. Refused when it no
+    /// longer has that one.
+    pub fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let request = ClientRequest::PushBranch {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            commit: commit.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Pushed { left } => Ok(left),
+            // From a daemon that pushes all of it.
+            ServerReply::Ok => Ok(0),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// Brings a worktree forward to the branch of the same name on its
@@ -822,6 +845,34 @@ impl Client {
     pub fn read_change(&self, read: ReadChange) -> Result<ChangedLines, ClientError> {
         match self.inner.request(ClientRequest::ReadChange(read))? {
             ServerReply::ChangedLines(lines) => Ok(lines),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What a merge or a push of a worktree would add that should perhaps not
+    /// leave the computer: it can take seconds, and is given up after a
+    /// while. A daemon older than this client does not know of it
+    /// ([`ClientError::is_unsupported`]).
+    pub fn look_for_leaks(&self, look: LookForLeaks) -> Result<Leaks, ClientError> {
+        match self.inner.request(ClientRequest::LookForLeaks(look))? {
+            ServerReply::Leaks(leaks) => Ok(leaks),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has them looked for in a repository, given by its name or a path
+    /// inside it, or in all of them when it is empty; or not.
+    pub fn set_leaks(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::SetLeaks {
+            repository: repository.to_owned(),
+            on,
+        })
+    }
+
+    /// How they are looked for on the computer of the daemon.
+    pub fn leak_settings(&self) -> Result<LeakSettings, ClientError> {
+        match self.inner.request(ClientRequest::ReadLeakSettings)? {
+            ServerReply::LeakSettings(settings) => Ok(settings),
             other => Err(unexpected(other)),
         }
     }

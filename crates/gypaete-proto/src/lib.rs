@@ -22,6 +22,7 @@ mod decisions;
 mod frame;
 mod framing;
 pub mod handshake;
+mod leaks;
 mod lines;
 pub mod local;
 mod message;
@@ -55,6 +56,7 @@ pub use decisions::{
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
+pub use leaks::{Leak, LeakSettings, Leaks, LookForLeaks, Looked};
 pub use lines::ReadLines;
 pub use message::{
     Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, ClientMessage,

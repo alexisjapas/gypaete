@@ -5,9 +5,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::{
-    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
+    Added, Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
     MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version,
     Worktree, porcelain,
 };
@@ -15,7 +16,7 @@ use crate::{
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
 /// is given, not at theirs.
-const REPOSITORY_VARIABLES: [&str; 8] = [
+pub const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -366,12 +367,36 @@ impl Git for GitCli {
         self.list_published(directory)
     }
 
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
-        self.push_branch(directory, branch)
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError> {
+        self.push_branch(directory, branch, commit)
     }
 
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
         self.fetch_remotes(directory, attended)
+    }
+
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        self.list_not_on(directory, commit, remote)
+    }
+
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        self.read_added(directory, commits, within, each)
     }
 
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {

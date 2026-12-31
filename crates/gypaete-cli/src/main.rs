@@ -31,7 +31,9 @@ use gypaete_client::{
     PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
     TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
+use gypaete_daemon::{
+    Daemon, DaemonConfig, DaemonError, GitCli, LeakTools, ProcessLauncher, Report,
+};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
     MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
@@ -738,6 +740,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         launcher: Arc::new(ProcessLauncher {
             program: program.clone(),
         }),
+        leaks: LeakTools::from_env(&program),
         program,
         git: Arc::new(GitCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),

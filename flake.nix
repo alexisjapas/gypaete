@@ -63,7 +63,11 @@
           #
           # The tests of the icon of the notification area run it on a
           # session bus of their own, which `dbus-daemon` gives them.
+          #
+          # One test looks for leaks with the real Betterleaks, which the
+          # package brings along.
           testInputs = with pkgs; [
+            betterleaks
             dbus
             git
           ];
@@ -224,6 +228,10 @@
                 ${lib.optionalString (commit != null) ''
                   echo ${commit} > $out/share/gypaete/commit
                 ''}
+                # What looks for leaks before a merge or a push. It is not on
+                # the PATH of the sessions, which have what the user installed.
+                mkdir -p $out/libexec/gypaete
+                ln -s ${lib.getExe pkgs.betterleaks} $out/libexec/gypaete/betterleaks
                 wrapProgram $out/bin/gypaete-desktop \
                   --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath} \
                   --set GYPAETE_DESKTOP_LIBRARY_PATH ${runtimeLibraryPath}
