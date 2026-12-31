@@ -1215,6 +1215,24 @@ fn a_push_says_what_was_not_looked_at_and_what_stays() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_push_that_could_not_be_looked_at_is_asked_about() {
+    let (mut bench, hub) = Bench::with_a_remote("exit 4");
+    bench.push();
+    bench.harness.wait_for_window("it is asked", |window| {
+        matches!(&window.said, Some(Said::Pushing { leaks, .. })
+            if leaks.trouble.contains("exit code 4"))
+    });
+    let there = || git_says(&hub, &["branch", "--list"]);
+    assert_eq!(there(), "");
+    bench.harness.press("enter");
+    assert_eq!(there(), "");
+    bench.harness.click_on("agree");
+    bench.wait_for_the_push();
+    assert!(there().contains("main"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_is_committed_while_a_push_is_looked_at_stays_here() {
     let scan = "echo > $OUT/looks\nwhile [ ! -e $OUT/go ]; do sleep 0.01; done";
     let (mut bench, hub) = Bench::with_a_remote(scan);
