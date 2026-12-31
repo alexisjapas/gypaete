@@ -833,7 +833,7 @@ sequenceDiagram
   model it chose is told by the next tool call or end of turn. Codex gives it
   to every hook. The tab that is shown writes it after its name.
 - **What it is doing** ("Edits view.rs"), for Claude Code only
-  ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md), *proposed*).
+  ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md)).
   The hook that runs before a tool makes a few words of it in its own process:
   the kind of the tool, and at most the name of a file, or a program and a task
   of a closed list in our code: nothing is copied from a command. They go to the daemon, which keeps the last ones of each session in

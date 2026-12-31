@@ -39,8 +39,8 @@ all their projects, and what follows a project comes before the phone.
    ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md)).
    They **exist** since 2026-12-31, with their graph and their board on the
    page of the project and what each agent is doing
-   ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md),
-   proposed). Tried in tests, and with the topics of this repository; the owner
+   ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md)).
+   Tried in tests, and with the topics of this repository; the owner
    has yet to use them.
 3. **A home for all projects**: every project, its open topics and what waits
    there. It **exists** since 2026-12-31, tried in tests; the owner has yet to
