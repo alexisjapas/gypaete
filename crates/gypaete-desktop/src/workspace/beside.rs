@@ -112,7 +112,7 @@ impl Beside {
 impl Workspace {
     /// What is on the right side, if anything is.
     pub(crate) fn side(&self) -> Option<Side> {
-        if self.in_settings {
+        if self.in_page() {
             None
         } else if self.questions.panel.is_some() {
             Some(Side::Questions)
@@ -135,7 +135,7 @@ impl Workspace {
 
     /// Whether something else is in the place of the terminals.
     pub(crate) fn is_covered(&self) -> bool {
-        self.in_settings || self.is_side_whole()
+        self.in_page() || self.is_side_whole()
     }
 
     /// Leaves the window to the terminals. The next time, what is opened is

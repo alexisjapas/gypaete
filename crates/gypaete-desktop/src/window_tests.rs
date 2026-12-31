@@ -10,6 +10,7 @@
 
 mod computers;
 mod folds;
+mod project;
 mod questions;
 mod review;
 mod reviewer;

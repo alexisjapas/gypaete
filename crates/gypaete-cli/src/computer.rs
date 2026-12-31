@@ -89,6 +89,7 @@ pub(crate) fn check(command: &Command) -> Result<(), String> {
         | Command::RepoAdd { .. }
         | Command::RepoList
         | Command::RepoRemove(_)
+        | Command::Project { .. }
         | Command::WorktreeList { .. }
         | Command::WorktreeRemove { .. }
         | Command::DaemonStop

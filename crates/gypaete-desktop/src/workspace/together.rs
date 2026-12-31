@@ -1670,7 +1670,7 @@ impl Workspace {
     /// that shows its tests, with what the user can do.
     pub(super) fn together_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let elsewhere = crate::computers::computer_of(&self.place.repository).is_some();
-        if self.in_settings || self.client.is_none() || elsewhere {
+        if self.in_page() || self.client.is_none() || elsewhere {
             return None;
         }
         let merge = self.merge_at(&self.place)?;

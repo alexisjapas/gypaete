@@ -223,7 +223,7 @@ impl Workspace {
                     .filter(|_| making.is_none())
                     .map(|side| self.side_tab(side, narrow, look, cx)),
             );
-        let is_covered = self.is_side_whole();
+        let is_covered = self.is_side_whole() || self.project_open().is_some();
         for (index, page) in pages.iter().enumerate() {
             let terminals = self.sessions_of_page(page);
             // The tab of a page is that of the terminal that has the keys

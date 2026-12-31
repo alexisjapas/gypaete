@@ -394,6 +394,12 @@ impl Registry {
                     all.read_picture(&read).map(ServerReply::Picture)
                 });
             }
+            ClientRequest::ReadOverview { repository } => {
+                self.work(request, Work::Reads, move |all| {
+                    let overview = all.overview(&repository)?;
+                    Ok(ServerReply::Overview(Box::new(overview)))
+                });
+            }
             ClientRequest::MarkReady {
                 directory,
                 summary,

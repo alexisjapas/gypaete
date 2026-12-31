@@ -1129,6 +1129,76 @@ fn what_would_stop_a_branch_from_moving_forward_is_found_before() {
 }
 
 #[test]
+fn what_was_worked_on_lately_is_told_by_branch_and_by_day() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let main = fixture.run(&["rev-parse", "main"]);
+    let commit_ago = |days: u64, message: &str| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock");
+        let date = format!("@{} +0000", now.as_secs() - days * 24 * 60 * 60);
+        let made = Command::new("git")
+            .arg("-C")
+            .arg(fixture.repo())
+            .args(["-c", "user.name=Test", "-c", "user.email=t@example.invalid"])
+            .args(["commit", "--quiet", "--allow-empty", "--message", message])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_COMMITTER_DATE", date)
+            .status();
+        assert!(made.expect("run git").success());
+    };
+    fixture.run(&["branch", "merged"]);
+    fixture.run(&["switch", "--quiet", "--create", "work"]);
+    commit_ago(40, "long ago");
+    commit_ago(3, "the last\n\nWith a body.");
+    fixture.run(&["switch", "--quiet", "main"]);
+    fixture.commit("second");
+
+    let base = fixture.run(&["rev-parse", "main"]);
+    let told = fixture.git.branches(&repo, &base, 9).expect("list");
+    let brief: Vec<_> = told
+        .branches
+        .iter()
+        .map(|it| (it.name.as_str(), it.subject.as_str(), it.ahead, it.behind))
+        .collect();
+    assert_eq!(brief.len(), 3);
+    // Made in the same second, or nearly: either comes first.
+    assert!(brief[..2].contains(&("main", "second", 0, 0)));
+    assert!(brief[..2].contains(&("merged", "first", 0, 1)));
+    assert_eq!(brief[2], ("work", "the last", 2, 1));
+    assert_eq!(told.left_out, 0);
+    let work = &told.branches[2];
+    assert_eq!(work.commit, fixture.run(&["rev-parse", "work"]));
+    let made = fixture.run(&["log", "-1", "--format=%ct", "work"]);
+    assert_eq!(work.committed_at.to_string(), made);
+
+    let few = fixture.git.branches(&repo, "", 1).expect("list");
+    assert_eq!((few.branches.len(), few.left_out), (1, 2));
+    assert_eq!((few.branches[0].ahead, few.branches[0].behind), (0, 0));
+
+    let count = |commit: &str| fixture.git.count_commits(&repo, commit).expect("count");
+    assert_eq!((count(&base), count(&main)), (2, 1));
+
+    let days = fixture.git.commits_by_day(&repo, 14).expect("count");
+    assert_eq!(days.len(), 14);
+    assert_eq!(days.iter().sum::<u32>(), 3, "{days:?}");
+    // Midnight can pass meanwhile.
+    assert_eq!(days[12] + days[13], 2, "{days:?}");
+    assert_eq!(days[9] + days[10], 1, "{days:?}");
+}
+
+#[test]
+fn a_repository_without_a_commit_has_no_branch() {
+    let fixture = Fixture::new();
+    let empty = fixture.root.join("empty");
+    std::fs::create_dir(&empty).expect("create a directory");
+    fixture.run(&["init", "--quiet", &empty.to_string_lossy()]);
+    let told = fixture.git.branches(&empty, "", 9).expect("list");
+    assert_eq!(told, gypaete_git::Branches::default());
+}
+
+#[test]
 fn what_a_commit_has_at_some_paths_is_read_and_cloned_without_a_copy() {
     let fixture = Fixture::new();
     let repo = fixture.repo();

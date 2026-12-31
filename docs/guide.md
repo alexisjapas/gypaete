@@ -120,11 +120,22 @@ by side.
   with several tabs has their number at the end of its line, in a small
   square: the tabs above its terminal, a page of several terminals being one,
   and those that are stopped too. Their tips say both in words.
+- **The page of a project.** A click on the name of a repository opens it:
+  when it was last worked on, a bar for each day of the last twelve weeks, a
+  few numbers, what waits for you there, who works in which working tree and
+  how far each is, the other branches, and the README. A click on a working
+  tree, an agent or a question goes to it; "Merge" is there for a worktree
+  that is ready. Escape or Ctrl+Shift+W goes back to where you were. "Ahead"
+  and "behind" are said against the branch of the main working tree, and a
+  branch that is not ahead of it is merged. Pictures and HTML of the README
+  are left out. When the repository is on two computers, the worktrees and
+  the agents are those of both, and the rest is what this computer has.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
   be merged. Beside its name are how many working trees it hides and, if you
   folded it while an agent works or waits there, that agent's mark. Its `+`
-  stays. A click on its name folds or unfolds it. What you choose lasts until
+  stays. A click on the small arrow before its name folds or unfolds it. What
+  you choose lasts until
   something starts or stops being active there. Then the repository unfolds
   if it became active, and folds if it did not. Anything that takes you to one
   of its places unfolds it, a key or a notification for example. The
@@ -167,6 +178,12 @@ A repository can have executable scripts:
   for it elsewhere, as a directory of builds.
 - `.gypaete/check` runs the tests before several worktrees are
   [merged at once](#review-and-merge).
+
+The folder `.gypaete/topics` of a repository can say what the project works on,
+one small text file for each topic: what it is for, its stage, its steps.
+`gypaete topic list`, typed in the repository, lists them, and `gypaete topic
+--help` says how they are written and changed, by hand or by an agent. They are
+as public as the repository. The window does not show them yet.
 
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
@@ -538,6 +555,7 @@ gypaete list         # the sessions, by worktree
 gypaete new          # a session: `gypaete new --worktree fix/scroll -- claude`
 gypaete attach 1     # session 1 in this terminal; Ctrl+\ detaches
 gypaete close 1
+gypaete project      # the repository you are in, at a glance; or `project <name>`
 gypaete --help       # the other commands
 ```
 

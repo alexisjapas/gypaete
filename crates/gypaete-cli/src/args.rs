@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use gypaete_client::{AgentChoice, REPLACE_OPTION, SessionId};
 
+use crate::topic::{self, TopicCommand};
+
 pub(crate) const USAGE: &str = "\
 Usage: gypaete <command>
 
@@ -47,6 +49,9 @@ Repositories and worktrees:
   repo review <name> on|off Have the work of its worktrees reviewed by an
                             agent that did not write it when it is ready,
                             as by default, or not
+  project [<repository>]    Show a repository at a glance: its last commits,
+                            its branches and who works there. Without a
+                            name, the one the current directory is in
   worktree list [<repository>]
                             List the worktrees of one repository, or of all
   worktree remove [options] <worktree>...
@@ -109,6 +114,9 @@ Repositories and worktrees:
                             an explanation, beside its terminal: for its
                             agent to type. The Markdown is on the standard
                             input; tell --help says when
+  topic <command>           Read and change the topics of the project, which
+                            are files of its repository: what it works on,
+                            and where that stands. topic --help says how
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -138,8 +146,8 @@ Other computers:
 
 Options:
   --computer <name>         Run the command on a paired computer: list, new,
-                            attach, close, repo, worktree and daemon stop or
-                            restart. Paths are those of that computer
+                            attach, close, repo, project, worktree and daemon
+                            stop or restart. Paths are those of that computer
   -h, --help                Print this help
   -V, --version             Print the version
 
@@ -189,6 +197,10 @@ pub(crate) enum Command {
     RepoReview {
         repository: String,
         on: bool,
+    },
+    Project {
+        /// Empty for the repository the current directory is in.
+        repository: String,
     },
     WorktreeList {
         /// Empty for every repository.
@@ -248,6 +260,8 @@ pub(crate) enum Command {
     /// Show the user an explanation, which the standard input has, under
     /// this title.
     Tell(String),
+    /// Read or change the topics of the project.
+    Topic(TopicCommand),
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -375,6 +389,15 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             ))
         }
         "repo" => parse_repo(rest),
+        "project" => match rest.as_slice() {
+            [] => Ok(Command::Project {
+                repository: String::new(),
+            }),
+            [repository] if !repository.starts_with('-') => Ok(Command::Project {
+                repository: repository.clone(),
+            }),
+            _ => Err("project expects one repository at most".to_owned()),
+        },
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
         "reviewed" => match rest.as_slice() {
@@ -388,6 +411,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "ask" => parse_ask(rest),
         "follow" => parse_follow(rest),
         "tell" => parse_tell(rest),
+        "topic" => topic::parse(rest).map(Command::Topic),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -400,13 +424,13 @@ fn no_arguments(command: &str, rest: &[String]) -> Result<(), String> {
 }
 
 /// The arguments of a command, one at a time.
-struct Arguments {
+pub(crate) struct Arguments {
     command: &'static str,
-    rest: std::vec::IntoIter<String>,
+    pub(crate) rest: std::vec::IntoIter<String>,
 }
 
 /// One argument of a command.
-enum Argument {
+pub(crate) enum Argument {
     /// An option, as it was written, and the value written with it as
     /// `--option=value`, if any.
     Option(String, Option<String>),
@@ -416,14 +440,14 @@ enum Argument {
 }
 
 impl Arguments {
-    fn new(command: &'static str, args: Vec<String>) -> Self {
+    pub(crate) fn new(command: &'static str, args: Vec<String>) -> Self {
         Self {
             command,
             rest: args.into_iter(),
         }
     }
 
-    fn next(&mut self) -> Option<Argument> {
+    pub(crate) fn next(&mut self) -> Option<Argument> {
         let arg = self.rest.next()?;
         Some(if arg == "--" {
             Argument::End
@@ -440,19 +464,19 @@ impl Arguments {
 
     /// The value of an option: the one written with it, or the next
     /// argument.
-    fn value(&mut self, option: &str, inline: Option<String>) -> Result<String, String> {
+    pub(crate) fn value(&mut self, option: &str, inline: Option<String>) -> Result<String, String> {
         inline
             .or_else(|| self.rest.next())
             .ok_or_else(|| format!("{option} expects a value"))
     }
 
-    fn unknown(&self, option: &str) -> String {
+    pub(crate) fn unknown(&self, option: &str) -> String {
         format!("{} has no option {option}", self.command)
     }
 }
 
 /// Checks that an option that takes no value was given none.
-fn flag(option: &str, inline: Option<String>) -> Result<(), String> {
+pub(crate) fn flag(option: &str, inline: Option<String>) -> Result<(), String> {
     match inline {
         Some(_) => Err(format!("{option} takes no value")),
         None => Ok(()),
@@ -1058,6 +1082,14 @@ mod tests {
             ]))
         );
 
+        for (words, repository) in [(&["project"][..], ""), (&["project", "app"], "app")] {
+            assert_eq!(
+                parse_words(words),
+                Ok(Command::Project {
+                    repository: repository.to_owned()
+                })
+            );
+        }
         assert_eq!(
             parse_words(&["worktree", "list"]),
             Ok(Command::WorktreeList {
@@ -1255,6 +1287,10 @@ mod tests {
             (
                 &["worktree", "add"],
                 "worktree has no command \"add\": it has list and remove",
+            ),
+            (
+                &["project", "a", "b"],
+                "project expects one repository at most",
             ),
             (
                 &["worktree", "list", "a", "b"],

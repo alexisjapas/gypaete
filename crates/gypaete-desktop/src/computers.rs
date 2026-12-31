@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use gypaete_client::{
     AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange, ReadPicture,
-    RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
+    Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange,
+    ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
     WorktreeChanges, WorktreeInfo,
 };
 
@@ -462,6 +462,11 @@ impl Daemons {
     ) -> Result<Comparison, ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.compare_worktree(repository, name)
+    }
+
+    pub(crate) fn read_overview(&self, repository: &str) -> Result<Overview, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_overview(repository)
     }
 
     pub(crate) fn list_changes(

@@ -133,6 +133,15 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // So it does for the page of a project, and so does the key that
+        // closes a tab: none is seen.
+        let closes = (event.keystroke.key == "escape" && !held.modified())
+            || (event.keystroke.key == "w" && held.control && held.shift);
+        if closes && self.project_shown().is_some() {
+            self.close_project(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // A stopped session that is looked at is started by Enter, as by
         // a click on its tab.
         if event.keystroke.key == "enter"

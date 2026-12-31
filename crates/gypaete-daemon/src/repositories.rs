@@ -1704,7 +1704,7 @@ pub(crate) fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
 
 /// What a worktree is called: the name of its directory, and nothing for
 /// the main working tree, which git lists first.
-fn name_of(index: usize, worktree: &Worktree) -> String {
+pub(crate) fn name_of(index: usize, worktree: &Worktree) -> String {
     if index == 0 {
         return String::new();
     }

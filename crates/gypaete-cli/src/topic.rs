@@ -1,0 +1,761 @@
+//! `gypaete topic`: the topics of a project (ADR 0066), read and changed in
+//! the files of the working tree the command is typed in. No daemon is asked
+//! nor started.
+
+use std::process::ExitCode;
+
+use gypaete_daemon::{Git as _, GitCli};
+use gypaete_topics::{
+    DIRECTORY, Draft, Entry, Kind, Stage, Topic, Topics, TopicsError, name_of, on,
+};
+
+use crate::args::{Argument, Arguments, flag};
+use crate::{columns, explain, print, say};
+
+/// What `gypaete topic --help` prints. People and agents read it.
+pub(crate) const HELP: &str = "\
+Usage: gypaete topic <command>
+
+The topics of a project are what it works on for a while: a feature, a look, a
+study. Each one is a small text file in .gypaete/topics, that is committed with
+the work it is about and can be written by hand as well. These commands read
+and change the files of the folder they are typed in.
+
+Commands:
+  list [--all]              List the topics; --all with the finished ones
+  show [<topic>]            Show one, its steps numbered; without a name, the
+                            one the branch works on
+  new [options] <title>     Write the file of a new topic, and print where it
+                            is
+      -n, --name <name>         What it is called, instead of a name made from
+                                the title
+      -g, --goal <text>         What it is for, in a few sentences
+      -k, --kind <kind>         feature, look, fix, study or maintenance
+      -s, --stage <stage>       Where it stands, instead of idea
+      --lasting | --throw-away  Meant to last, or a try to throw away
+      -b, --branch <branch>     The branch that works on it, when its name is
+                                not that of the topic
+      --step <text>             A step; once for each
+  stage <topic> <stage>     Say where it stands
+  step <topic> <number>...  Say that steps are done
+      --undo                    That they are not
+      --add <text>              Add a step instead
+  branch <topic> [<branch>] Say that a branch works on it, this one by default.
+                            A branch that has the name of the topic is tied to
+                            it already
+  check [<topic>...]        Say what is to be corrected in the files, and fail
+                            if anything is
+
+Stages, in their order; some can be skipped:
+  idea         Wanted; nothing is decided
+  design       Being thought through: drawings, a decision record
+  prototype    Something rough is being made, to learn from
+  development  Being built for good
+  trial        In the project, and being tried in real use
+  shipped      Finished
+  paused       Put aside, to be taken up again; the text says why
+  dropped      It will not be done; the text says why
+
+For an agent: change the topic of your work with the work, in the same commit,
+when a step is done, when the plan changes and before you say that you are
+ready. The stage is the one that will be true once your branch is merged. A
+file is as public as the project: no name of a computer, a session or an
+account, no path of a home directory, no private note. Do not write who works
+on it now, nor that it is reviewed, ready or merged: Gypaete knows it.
+";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TopicCommand {
+    Help,
+    List {
+        /// With those that are finished.
+        all: bool,
+    },
+    /// `None` for the one the branch works on.
+    Show(Option<String>),
+    New {
+        /// `None` for one made from the title.
+        name: Option<String>,
+        draft: Draft,
+    },
+    Stage {
+        topic: String,
+        stage: Stage,
+    },
+    Step {
+        topic: String,
+        steps: Vec<usize>,
+        done: bool,
+    },
+    AddStep {
+        topic: String,
+        text: String,
+    },
+    Branch {
+        topic: String,
+        /// `None` for the one that is checked out.
+        branch: Option<String>,
+    },
+    /// Every topic when none is named.
+    Check(Vec<String>),
+}
+
+/// Parses what follows `topic`. The error is a sentence for the user.
+pub(crate) fn parse(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut args = args.into_iter();
+    let action = args.next();
+    let rest: Vec<String> = args.collect();
+    if rest
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        return Ok(TopicCommand::Help);
+    }
+    match action.as_deref() {
+        None | Some("-h" | "--help" | "help") => Ok(TopicCommand::Help),
+        Some("list" | "ls") => match rest.as_slice() {
+            [] => Ok(TopicCommand::List { all: false }),
+            [option] if matches!(option.as_str(), "-a" | "--all") => {
+                Ok(TopicCommand::List { all: true })
+            }
+            _ => Err("topic list expects --all or nothing".to_owned()),
+        },
+        Some("show") => match words("topic show", rest)?.as_slice() {
+            [] => Ok(TopicCommand::Show(None)),
+            [topic] => Ok(TopicCommand::Show(Some(topic.clone()))),
+            _ => Err("topic show expects one topic at most".to_owned()),
+        },
+        Some("new") => parse_new(rest),
+        Some("stage") => match words("topic stage", rest)?.as_slice() {
+            [topic, stage] => Ok(TopicCommand::Stage {
+                topic: topic.clone(),
+                stage: stage.parse().map_err(explain)?,
+            }),
+            _ => Err("topic stage expects a topic, then a stage".to_owned()),
+        },
+        Some("step") => parse_step(rest),
+        Some("branch") => match words("topic branch", rest)?.as_slice() {
+            [topic] => Ok(TopicCommand::Branch {
+                topic: topic.clone(),
+                branch: None,
+            }),
+            [topic, branch] => Ok(TopicCommand::Branch {
+                topic: topic.clone(),
+                branch: Some(a_branch(branch.clone())?),
+            }),
+            _ => Err("topic branch expects a topic, then a branch or nothing".to_owned()),
+        },
+        Some("check") => words("topic check", rest).map(TopicCommand::Check),
+        Some(other) => Err(format!(
+            "topic has no command {other:?}: it has list, show, new, stage, step, branch and check"
+        )),
+    }
+}
+
+/// The arguments of a command that has no option.
+fn words(command: &'static str, args: Vec<String>) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut args = Arguments::new(command, args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, _) => return Err(args.unknown(&option)),
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    Ok(words)
+}
+
+fn parse_new(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut name = None;
+    let mut kind = None;
+    let mut stage = Stage::Idea;
+    let mut lasting = None;
+    let mut branch = None;
+    let mut goal = String::new();
+    let mut steps = Vec::new();
+    let mut title = Vec::new();
+    let mut args = Arguments::new("topic new", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-n" | "--name" => name = Some(args.value(&option, inline)?),
+                "-g" | "--goal" => goal = args.value(&option, inline)?,
+                "-k" | "--kind" => {
+                    let word = args.value(&option, inline)?;
+                    kind = Some(word.parse::<Kind>().map_err(explain)?);
+                }
+                "-s" | "--stage" => {
+                    stage = args.value(&option, inline)?.parse().map_err(explain)?;
+                }
+                "--lasting" | "--throw-away" => {
+                    flag(&option, inline)?;
+                    let said = option == "--lasting";
+                    if lasting.is_some_and(|before| before != said) {
+                        return Err(
+                            "topic new takes one of --lasting and --throw-away, not both"
+                                .to_owned(),
+                        );
+                    }
+                    lasting = Some(said);
+                }
+                "-b" | "--branch" => branch = Some(a_branch(args.value(&option, inline)?)?),
+                "--step" => steps.push(a_step(args.value(&option, inline)?)?),
+                _ => return Err(args.unknown(&option)),
+            },
+            // A title that was not quoted is one all the same.
+            Argument::Word(word) => title.push(word),
+            Argument::End => title.extend(args.rest.by_ref()),
+        }
+    }
+    let title = title.join(" ");
+    if title.trim().is_empty() {
+        return Err("topic new expects a title".to_owned());
+    }
+    Ok(TopicCommand::New {
+        name,
+        draft: Draft {
+            title,
+            kind,
+            stage,
+            lasting,
+            branch,
+            goal,
+            steps,
+        },
+    })
+}
+
+fn parse_step(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut done = true;
+    let mut text = None;
+    let mut words = Vec::new();
+    let mut args = Arguments::new("topic step", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "--undo" => {
+                    flag(&option, inline)?;
+                    done = false;
+                }
+                "--add" => text = Some(a_step(args.value(&option, inline)?)?),
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    let mut words = words.into_iter();
+    let topic = words
+        .next()
+        .ok_or("topic step expects a topic, then the numbers of its steps")?;
+    let numbers: Vec<String> = words.collect();
+    if let Some(text) = text {
+        if !done || !numbers.is_empty() {
+            return Err(
+                "topic step --add expects a topic and the words of one step, in quotes".to_owned(),
+            );
+        }
+        return Ok(TopicCommand::AddStep { topic, text });
+    }
+    if numbers.is_empty() {
+        return Err(format!(
+            "topic step expects the numbers of steps: `gypaete topic show {topic}` has them"
+        ));
+    }
+    let steps = numbers
+        .iter()
+        .map(|number| {
+            number
+                .parse()
+                .map_err(|_| format!("{number:?} is not the number of a step"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(TopicCommand::Step { topic, steps, done })
+}
+
+/// A branch as it can be written in a file. Whether it exists is not asked:
+/// it can be on another computer.
+fn a_branch(branch: String) -> Result<String, String> {
+    if branch.is_empty() || branch.starts_with('-') || branch.contains(char::is_whitespace) {
+        return Err(format!("{branch:?} cannot be the name of a branch"));
+    }
+    Ok(branch)
+}
+
+fn a_step(text: String) -> Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("a step expects what is to be done".to_owned());
+    }
+    Ok(text)
+}
+
+/// The working tree a command is typed in.
+struct Here {
+    topics: Topics,
+    /// `None` when it is on no branch.
+    branch: Option<String>,
+}
+
+impl Here {
+    fn find() -> Result<Self, String> {
+        let cannot = |error| format!("cannot tell which directory this is: {error}");
+        let directory = std::env::current_dir().map_err(cannot)?;
+        let worktrees = GitCli::default().worktrees(&directory).map_err(explain)?;
+        let directory = directory.canonicalize().map_err(cannot)?;
+        // One worktree can be in another: the deepest is the one.
+        let here = worktrees
+            .into_iter()
+            .filter(|worktree| !worktree.bare)
+            .filter_map(|worktree| Some((worktree.path.canonicalize().ok()?, worktree.branch)))
+            .filter(|(path, _)| directory.starts_with(path))
+            .max_by_key(|(path, _)| path.components().count());
+        let (top, branch) = here.ok_or("this is not in the files of a repository")?;
+        Ok(Self {
+            topics: Topics::of(&top),
+            branch,
+        })
+    }
+
+    fn read(&self, name: &str) -> Result<Topic, String> {
+        self.topics.read(name).map_err(|error| match error {
+            TopicsError::Missing(_) => {
+                format!("{error}: `gypaete topic list --all` has those there are")
+            }
+            _ => explain(error),
+        })
+    }
+
+    /// Changes a topic, writes it and says where it stands.
+    fn change(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Topic) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let name = plain_name(name);
+        let mut topic = self.read(name)?;
+        let before = topic.clone();
+        change(&mut topic)?;
+        if topic != before {
+            self.topics.write(name, &topic).map_err(explain)?;
+        }
+        print(&standing(name, &topic));
+        remarks(name, &topic);
+        Ok(())
+    }
+}
+
+/// The name of a topic, given as it is or as that of its file.
+fn plain_name(name: &str) -> &str {
+    let name = name.rsplit_once('/').map_or(name, |(folder, file)| {
+        if folder.ends_with(DIRECTORY) {
+            file
+        } else {
+            name
+        }
+    });
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// Where a file is, from the top of the working tree.
+fn file(name: &str) -> String {
+    format!("{DIRECTORY}/{name}.md")
+}
+
+/// Where a topic stands, in one line.
+fn standing(name: &str, topic: &Topic) -> String {
+    let stage = match topic.stage_as_written() {
+        "" => "no stage",
+        stage => stage,
+    };
+    match progress(topic) {
+        Some(steps) => format!("{name}: {stage}, {steps} steps"),
+        None => format!("{name}: {stage}"),
+    }
+}
+
+/// How many steps are done, if there are any.
+fn progress(topic: &Topic) -> Option<String> {
+    let steps = topic.steps().len();
+    (steps > 0).then(|| format!("{} of {steps}", topic.done()))
+}
+
+/// Says what is to be corrected in a file that was just written.
+fn remarks(name: &str, topic: &Topic) {
+    for problem in topic.problems() {
+        say(&format!("note: {}: {problem}", file(name)));
+    }
+}
+
+pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
+    if command == TopicCommand::Help {
+        print(HELP.trim_end());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let here = Here::find()?;
+    match command {
+        TopicCommand::Help => {}
+        TopicCommand::List { all } => list(&here, all)?,
+        TopicCommand::Show(name) => show(&here, name)?,
+        TopicCommand::New { name, draft } => {
+            let name = match name {
+                Some(name) => name,
+                None => name_of(&draft.title).ok_or(
+                    "no name can be made from this title: give one with --name, such as \
+                     \"project-page\"",
+                )?,
+            };
+            let topic = Topic::new(&draft);
+            here.topics.create(&name, &topic).map_err(explain)?;
+            print(&file(&name));
+            remarks(&name, &topic);
+        }
+        TopicCommand::Stage { topic, stage } => here.change(&topic, |topic| {
+            topic.set_stage(stage);
+            Ok(())
+        })?,
+        TopicCommand::Step { topic, steps, done } => here.change(&topic, |topic| {
+            // All of them or none: the file is written once.
+            steps
+                .iter()
+                .try_for_each(|step| topic.set_step(*step, done).map_err(explain))
+        })?,
+        TopicCommand::AddStep { topic, text } => here.change(&topic, |topic| {
+            topic.add_step(&text);
+            Ok(())
+        })?,
+        TopicCommand::Branch { topic, branch } => {
+            let branch = branch
+                .or_else(|| here.branch.clone())
+                .ok_or("no branch is checked out here: name the one that is meant")?;
+            here.change(&topic, |topic| {
+                topic.add_branch(&branch);
+                Ok(())
+            })?;
+        }
+        TopicCommand::Check(names) => return check(&here, &names),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn list(here: &Here, all: bool) -> Result<(), String> {
+    let mut entries = here.topics.list().map_err(explain)?;
+    if entries.is_empty() {
+        say("No topic. `gypaete topic --help` says what they are and how one is written.");
+        return Ok(());
+    }
+    let finished = |entry: &Entry| {
+        let stage = entry.topic.as_ref().ok().and_then(Topic::stage);
+        stage.is_some_and(Stage::is_finished)
+    };
+    let hidden = entries.iter().filter(|entry| finished(entry)).count();
+    if !all {
+        entries.retain(|entry| !finished(entry));
+    }
+    entries.sort_by_key(|entry| rank(entry.topic.as_ref().ok().and_then(Topic::stage)));
+    let current = here
+        .branch
+        .as_deref()
+        .map(|branch| on(&entries, branch))
+        .unwrap_or_default();
+    let mut rows = vec![["TOPIC", "STAGE", "STEPS", "KIND", "LASTS", "TITLE"].map(str::to_owned)];
+    for entry in &entries {
+        let dash = || "-".to_owned();
+        rows.push(match &entry.topic {
+            Ok(topic) => [
+                // As git marks the branch that is checked out.
+                if current.contains(&entry.name.as_str()) {
+                    format!("{} *", entry.name)
+                } else {
+                    entry.name.clone()
+                },
+                match topic.stage_as_written() {
+                    "" => dash(),
+                    stage => stage.to_owned(),
+                },
+                progress(topic).unwrap_or_else(dash),
+                topic.kind().map_or_else(dash, |kind| kind.to_string()),
+                topic
+                    .lasting()
+                    .map_or_else(dash, |yes| if yes { "yes" } else { "no" }.to_owned()),
+                topic.title().to_owned(),
+            ],
+            Err(_) => [
+                entry.name.clone(),
+                "?".to_owned(),
+                dash(),
+                dash(),
+                dash(),
+                "cannot be read".to_owned(),
+            ],
+        });
+    }
+    if !entries.is_empty() {
+        print(columns(&rows).trim_end());
+    }
+    if !current.is_empty() {
+        say("* the branch checked out here works on it");
+    }
+    if hidden > 0 && !all {
+        say(&format!(
+            "{hidden} finished: `gypaete topic list --all` shows them too"
+        ));
+    }
+    let wrong = entries
+        .iter()
+        .filter(|entry| {
+            let topic = entry.topic.as_ref();
+            topic.map_or(true, |topic| !topic.problems().is_empty())
+        })
+        .count();
+    if wrong > 0 {
+        let files = if wrong == 1 { "file has" } else { "files have" };
+        say(&format!(
+            "note: {wrong} {files} something to correct: `gypaete topic check` says what"
+        ));
+    }
+    Ok(())
+}
+
+/// The order of a list: what cannot be read first, then what is the furthest
+/// on its way, then what waits and what is finished.
+fn rank(stage: Option<Stage>) -> usize {
+    match stage {
+        None => 0,
+        Some(Stage::Trial) => 1,
+        Some(Stage::Development) => 2,
+        Some(Stage::Prototype) => 3,
+        Some(Stage::Design) => 4,
+        Some(Stage::Idea) => 5,
+        Some(Stage::Paused) => 6,
+        Some(Stage::Shipped) => 7,
+        Some(Stage::Dropped) => 8,
+    }
+}
+
+fn show(here: &Here, name: Option<String>) -> Result<(), String> {
+    let name = match name {
+        Some(name) => plain_name(&name).to_owned(),
+        None => {
+            let branch = here
+                .branch
+                .as_deref()
+                .ok_or("no branch is checked out here: name a topic")?;
+            let entries = here.topics.list().map_err(explain)?;
+            match on(&entries, branch).as_slice() {
+                [] => {
+                    return Err(format!(
+                        "no topic is tied to the branch {branch}: `gypaete topic list` has those \
+                         there are, and `gypaete topic branch <topic>` ties one"
+                    ));
+                }
+                [one] => (*one).to_owned(),
+                several => {
+                    return Err(format!(
+                        "the branch {branch} works on several topics: name one of {}",
+                        several.join(", ")
+                    ));
+                }
+            }
+        }
+    };
+    let topic = here.read(&name)?;
+    let mut shown = format!("{}\n", file(&name));
+    if let Some(steps) = progress(&topic) {
+        shown.push_str(&format!("{steps} steps\n"));
+    }
+    shown.push('\n');
+    for (step, line) in topic.lines() {
+        match step {
+            // Its number, which is what `topic step` is given, in the place
+            // of the mark of the list.
+            Some(number) => {
+                let line = line.trim_start().trim_start_matches(['-', '*', '+']);
+                shown.push_str(&format!("{number}.{line}\n"));
+            }
+            None => {
+                shown.push_str(line);
+                shown.push('\n');
+            }
+        }
+    }
+    print(shown.trim_end());
+    remarks(&name, &topic);
+    Ok(())
+}
+
+fn check(here: &Here, names: &[String]) -> Result<ExitCode, String> {
+    let entries = if names.is_empty() {
+        here.topics.list().map_err(explain)?
+    } else {
+        let mut entries = Vec::new();
+        for name in names {
+            let name = plain_name(name).to_owned();
+            let topic = here.topics.read(&name);
+            entries.push(Entry { name, topic });
+        }
+        entries
+    };
+    let mut wrong = false;
+    for entry in &entries {
+        match &entry.topic {
+            Ok(topic) => {
+                for problem in topic.problems() {
+                    print(&format!("{}: {problem}", file(&entry.name)));
+                    wrong = true;
+                }
+            }
+            Err(error) => {
+                print(&explain(error));
+                wrong = true;
+            }
+        }
+    }
+    if wrong {
+        return Ok(ExitCode::FAILURE);
+    }
+    say(&match entries.len() {
+        0 => "No topic.".to_owned(),
+        1 => "1 topic, nothing to correct.".to_owned(),
+        count => format!("{count} topics, nothing to correct."),
+    });
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_words(words: &[&str]) -> Result<TopicCommand, String> {
+        parse(words.iter().map(|word| (*word).to_owned()).collect())
+    }
+
+    #[test]
+    fn the_commands_of_topics_are_recognised() {
+        for words in [&[][..], &["--help"], &["help"], &["new", "A", "-h"]] {
+            assert_eq!(parse_words(words), Ok(TopicCommand::Help), "{words:?}");
+        }
+        assert_eq!(
+            parse_words(&["list"]),
+            Ok(TopicCommand::List { all: false })
+        );
+        assert_eq!(
+            parse_words(&["ls", "--all"]),
+            Ok(TopicCommand::List { all: true })
+        );
+        assert_eq!(parse_words(&["show"]), Ok(TopicCommand::Show(None)));
+        assert_eq!(
+            parse_words(&["stage", "page", "Trial"]),
+            Ok(TopicCommand::Stage {
+                topic: "page".to_owned(),
+                stage: Stage::Trial,
+            })
+        );
+        assert_eq!(
+            parse_words(&["step", "page", "2", "3", "--undo"]),
+            Ok(TopicCommand::Step {
+                topic: "page".to_owned(),
+                steps: vec![2, 3],
+                done: false,
+            })
+        );
+        assert_eq!(
+            parse_words(&["step", "page", "--add", "Try it"]),
+            Ok(TopicCommand::AddStep {
+                topic: "page".to_owned(),
+                text: "Try it".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_words(&["branch", "page", "feat/page"]),
+            Ok(TopicCommand::Branch {
+                topic: "page".to_owned(),
+                branch: Some("feat/page".to_owned()),
+            })
+        );
+        assert_eq!(
+            parse_words(&["check", "page"]),
+            Ok(TopicCommand::Check(vec!["page".to_owned()]))
+        );
+        for words in [
+            &["drop"][..],
+            &["list", "page"],
+            &["show", "a", "b"],
+            &["show", "--all"],
+            &["stage", "page"],
+            &["stage", "page", "review"],
+            &["step"],
+            &["step", "page"],
+            &["step", "page", "two"],
+            &["step", "page", "-1"],
+            &["step", "page", "1", "--add", "Try"],
+            &["step", "page", "--add", " "],
+            &["branch", "page", "a b"],
+            &["branch"],
+        ] {
+            assert!(parse_words(words).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_topic_takes_what_is_known_of_it() {
+        assert_eq!(
+            parse_words(&[
+                "new",
+                "The",
+                "page",
+                "-k",
+                "look",
+                "--stage=design",
+                "--throw-away",
+                "--step",
+                "Draw",
+                "--step",
+                "Choose",
+                "-g",
+                "See it.",
+                "-b",
+                "home",
+                "-n",
+                "page",
+            ]),
+            Ok(TopicCommand::New {
+                name: Some("page".to_owned()),
+                draft: Draft {
+                    title: "The page".to_owned(),
+                    kind: Some(Kind::Look),
+                    stage: Stage::Design,
+                    lasting: Some(false),
+                    branch: Some("home".to_owned()),
+                    goal: "See it.".to_owned(),
+                    steps: vec!["Draw".to_owned(), "Choose".to_owned()],
+                },
+            })
+        );
+        for words in [
+            &["new"][..],
+            &["new", " "],
+            &["new", "A", "--lasting", "--throw-away"],
+            &["new", "A", "--kind", "design"],
+            &["new", "A", "--stage"],
+            &["new", "A", "--owner", "me"],
+        ] {
+            assert!(parse_words(words).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_topic_is_named_by_its_file_too() {
+        for name in [
+            "page",
+            "page.md",
+            ".gypaete/topics/page.md",
+            "/x/.gypaete/topics/page.md",
+        ] {
+            assert_eq!(plain_name(name), "page");
+        }
+        // Another path is no topic, and is refused as it was given.
+        assert_eq!(plain_name("docs/page.md"), "docs/page");
+    }
+}

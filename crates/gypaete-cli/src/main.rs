@@ -10,9 +10,11 @@ mod card;
 mod computer;
 mod elsewhere;
 mod environment;
+mod project;
 mod reload;
 mod render;
 mod tell;
+mod topic;
 mod tty;
 
 use std::ffi::OsString;
@@ -90,6 +92,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
     computer::check(&command)?;
     match command {
         Command::Help => print(args::USAGE.trim_end()),
+        Command::Topic(command) => return topic::run(command),
         Command::Version => print(SOFTWARE),
         Command::Daemon { replace } => return daemon(replace),
         Command::DaemonStop if let Some(name) = computer::elsewhere() => {
@@ -248,6 +251,35 @@ fn run(command: Command) -> Result<ExitCode, String> {
             })?;
             let client = connect()?;
             print(&client.reviewed(&session, verdict).map_err(explain)?);
+        }
+        Command::Project { repository } => {
+            // Without one, the one this command is typed in.
+            let repository = if repository.is_empty() {
+                if computer::elsewhere().is_some() {
+                    return Err(
+                        "on another computer, the name of the repository is needed".to_owned()
+                    );
+                }
+                absolute(None)?
+            } else {
+                repository
+            };
+            let client = connect()?;
+            let overview = client.read_overview(&repository).map_err(|error| {
+                if error.is_unsupported() {
+                    "the daemon that runs is older than this program and does not know of \
+                     projects: `gypaete daemon restart` replaces it, and its sessions keep running"
+                        .to_owned()
+                } else {
+                    explain(error)
+                }
+            })?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let home = std::env::var("HOME").unwrap_or_default();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |now| now.as_secs().cast_signed());
+            print(project::in_words(&overview, &sessions, &home, now).trim_end());
         }
         Command::WorktreeList { repository } => {
             let client = connect()?;

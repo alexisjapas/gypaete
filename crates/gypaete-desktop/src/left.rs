@@ -41,6 +41,8 @@ pub(crate) struct Left {
     /// The size it has when it is neither maximized nor full screen.
     size: Option<Size<Pixels>>,
     pub(crate) place: Place,
+    /// The page of its project was shown, rather than the place.
+    pub(crate) project: bool,
     /// The tab that was shown. None in a place without one.
     pub(crate) session: Option<SessionId>,
     /// The tabs that were looked at, the last one at the end.
@@ -136,6 +138,7 @@ impl Left {
             },
             "size": self.size.map(|size| [size.width.as_f32(), size.height.as_f32()]),
             "place": place_to_json(&self.place),
+            "project": self.project,
             "session": self.session.as_ref().map(ToString::to_string),
             "looked_at": ids(&self.looked_at),
             "read": read,
@@ -207,6 +210,7 @@ impl Left {
                 .zip(length(1))
                 .map(|(width, height)| size(width, height)),
             place: place_from_json(&kept["place"]),
+            project: kept["project"].as_bool().unwrap_or_default(),
             session: id(&kept["session"]),
             looked_at: list(&kept["looked_at"]).iter().filter_map(id).collect(),
             read: kept["read"]
@@ -374,6 +378,7 @@ mod tests {
             extent: Extent::Maximized,
             size: Some(size(px(1240.), px(660.))),
             place: Place::new("app", "fix"),
+            project: true,
             session: Some(id("2")),
             looked_at: vec![id("1"), id("2")],
             read: HashMap::from([(id("2"), 1_798_000_000_000)]),

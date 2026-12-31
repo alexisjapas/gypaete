@@ -7,8 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION, Made,
-    MergeCommit, Part, Published, Worktree, porcelain,
+    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
+    Made, MergeCommit, Part, Published, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -367,6 +367,18 @@ impl Git for GitCli {
 
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {
         self.commit_paths(path, paths, message)
+    }
+
+    fn branches(&self, directory: &Path, base: &str, most: usize) -> Result<Branches, GitError> {
+        self.list_branches(directory, base, most)
+    }
+
+    fn count_commits(&self, directory: &Path, commit: &str) -> Result<u64, GitError> {
+        self.count_commits_of(directory, commit)
+    }
+
+    fn commits_by_day(&self, directory: &Path, days: usize) -> Result<Vec<u32>, GitError> {
+        self.count_by_day(directory, days)
     }
 
     fn entries(
