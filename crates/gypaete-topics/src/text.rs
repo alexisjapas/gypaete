@@ -266,6 +266,52 @@ impl Topic {
         self.read.steps.iter().filter(|step| step.done).count()
     }
 
+    /// The text after what it is for, from its first heading, without its
+    /// steps and the heading that is there for them, whatever its language.
+    #[must_use]
+    pub fn rest(&self) -> String {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut started = false;
+        let mut in_step = false;
+        // The heading that has had nothing but steps under it so far.
+        let mut only_steps: Option<usize> = None;
+        let mut last_heading: Option<usize> = None;
+        for (at, line) in self.text.lines().enumerate() {
+            if self.read.step_lines.contains(&at) {
+                (started, in_step) = (true, true);
+                only_steps = only_steps.or(last_heading.take());
+                continue;
+            }
+            // The details of a step go with it.
+            in_step = in_step && line.starts_with([' ', '\t']) && !line.trim().is_empty();
+            if in_step || Some(at) == self.read.title_line {
+                continue;
+            }
+            let is_heading = line.starts_with('#');
+            started = started || is_heading;
+            if !started {
+                continue;
+            }
+            if is_heading {
+                if let Some(heading) = only_steps.take() {
+                    kept.truncate(heading);
+                }
+                last_heading = Some(kept.len());
+            } else if !line.trim().is_empty() {
+                (only_steps, last_heading) = (None, None);
+            }
+            if Some(at) == self.read.steps_heading {
+                last_heading = None;
+                continue;
+            }
+            kept.push(line);
+        }
+        if let Some(heading) = only_steps {
+            kept.truncate(heading);
+        }
+        kept.join("\n").trim().to_owned()
+    }
+
     /// What there is to correct in the file, in the order of its lines.
     #[must_use]
     pub fn problems(&self) -> &[Problem] {

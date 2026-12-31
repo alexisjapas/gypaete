@@ -458,3 +458,19 @@ fn a_change_can_be_made_to_any_text() {
         }
     }
 }
+
+#[test]
+fn the_rest_is_what_is_neither_the_goal_nor_the_steps() {
+    let rest = |text: &str| Topic::read(text).rest();
+    let text = "# A\n\n- Stage: idea\n\nWhat for.\n\n## Steps\n\n- [x] One\n  in detail\n- [ ] \
+                Two\n\n## Known\n\nThis.\n";
+    assert_eq!(rest(text), "## Known\n\nThis.");
+    assert_eq!(rest("# A\n\nWhat for.\n"), "");
+    // Headings of any language go with the steps they are for, and stay
+    // with what else is under them.
+    let text =
+        "# A\n\nWhat for.\n\n## Etapes\n\n- [ ] Un\n\n## Su\n\nCeci.\n\n## Fin\n\n- [ ] Deux\n";
+    assert_eq!(rest(text), "## Su\n\nCeci.");
+    let text = "# A\n\n## Known\n\nThis:\n\n- [ ] One\n\nThat.\n";
+    assert_eq!(rest(text), "## Known\n\nThis:\n\n\nThat.");
+}
