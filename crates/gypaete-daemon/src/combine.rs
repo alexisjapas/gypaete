@@ -283,7 +283,7 @@ impl Repositories {
         let main = usable(&listed[0])?;
         let mut combination = Combination {
             base: main.branch.clone().unwrap_or_default(),
-            has_check: has_check(&known.path).is_ok(),
+            has_check: has_check(&self.file_of(&known.name, &known.path, CHECK_SCRIPT)).is_ok(),
             members: Vec::new(),
         };
         if main.head.is_empty() {
@@ -344,7 +344,7 @@ impl Repositories {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
-        has_check(&known.path)?;
+        has_check(&self.file_of(&known.name, &known.path, CHECK_SCRIPT))?;
         let Some(branch) = &main.branch else {
             return Err(failed(format!(
                 "{} is on no branch: there is none to merge into",
@@ -359,7 +359,7 @@ impl Repositories {
         for candidate in candidates {
             let worktree = called(&listed, &known.name, &candidate.name)?;
             let ready = self
-                .readiness(main, worktree, &marks)
+                .readiness(&known.name, main, worktree, &marks)
                 .filter(|readiness| worktree.head == candidate.head && !readiness.is_merged());
             let (Some(ready), Some(branch)) = (ready, &worktree.branch) else {
                 return Err(failed(format!(
@@ -838,10 +838,9 @@ impl Repositories {
     }
 }
 
-/// Whether the repository whose main working tree is at `main` has the script
-/// that runs its tests, or what is wrong with it.
-pub(crate) fn has_check(main: &Path) -> Result<(), ErrorReply> {
-    let script = main.join(CHECK_SCRIPT);
+/// Whether the script that runs the tests of a repository is there, or what is
+/// wrong with it.
+pub(crate) fn has_check(script: &Path) -> Result<(), ErrorReply> {
     let about = script.metadata();
     let about = about.ok().filter(std::fs::Metadata::is_file);
     let Some(about) = about else {

@@ -4,7 +4,7 @@ use crate::setup::requests;
 use crate::setup::scans::Scans;
 
 /// A project with a commit and nothing else, where all could be looked at.
-fn bare() -> Facts {
+pub(in crate::setup) fn bare() -> Facts {
     Facts {
         branch: "main".to_owned(),
         head: "a1".to_owned(),
@@ -40,6 +40,7 @@ fn bare() -> Facts {
         plan: None,
         scan_rules: Found::NotThere,
         scans: Scans::default(),
+        own: Default::default(),
         worktrees: Vec::new(),
     }
 }

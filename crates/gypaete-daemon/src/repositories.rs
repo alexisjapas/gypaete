@@ -23,7 +23,7 @@ use gypaete_proto::{
 };
 use serde_json::{Value, json};
 
-use crate::combine::{self, Answers};
+use crate::combine::{self, Answers, CHECK_SCRIPT};
 use crate::files;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
@@ -683,7 +683,7 @@ impl Repositories {
                     let described = listed.iter().enumerate().map(|(index, worktree)| {
                         // Nothing is merged into another than the main one.
                         let readiness = (index > 0)
-                            .then(|| self.readiness(&listed[0], worktree, &marks))
+                            .then(|| self.readiness(&known.name, &listed[0], worktree, &marks))
                             .flatten();
                         WorktreeInfo {
                             repository: known.name.clone(),
@@ -735,6 +735,7 @@ impl Repositories {
     /// or when it no longer is what was said to be ready.
     pub(crate) fn readiness(
         &self,
+        repository: &str,
         main: &Worktree,
         worktree: &Worktree,
         marks: &[Mark],
@@ -755,7 +756,7 @@ impl Repositories {
             // merged (ADR 0057).
             let goes_with_main = behind > 0
                 && ahead > 0
-                && combine::has_check(&main.path).is_ok()
+                && combine::has_check(&self.file_of(repository, &main.path, CHECK_SCRIPT)).is_ok()
                 && matches!(
                     self.tried(&main.path, &main.head, &worktree.head),
                     Ok(Ok(_))
@@ -951,7 +952,7 @@ impl Repositories {
             log::warn!("{}", error.message);
         }
 
-        let setup = known.path.join(SETUP_SCRIPT);
+        let setup = self.file_of(&known.name, &known.path, SETUP_SCRIPT);
         Ok(Entered {
             created: true,
             setup: setup.is_file().then_some(setup),
@@ -1192,7 +1193,8 @@ impl Repositories {
             .unwrap_or_default();
         // From the main working tree: a branch does not soften its own
         // review.
-        let rules = std::fs::read_to_string(main.path.join(REVIEW_RULES)).ok();
+        let rules =
+            std::fs::read_to_string(self.file_of(&known.name, &main.path, REVIEW_RULES)).ok();
         Plan {
             repository: known.name.clone(),
             worktree: name.to_owned(),
@@ -1304,7 +1306,13 @@ impl Repositories {
     /// the commit of a worktree that is ready, which must still be `head`.
     /// It is the state its tests ran on: no commit is made, and there is no
     /// conflict to resolve. When it is refused nothing changed.
-    fn merge(&self, main: &Worktree, worktree: &Worktree, head: &str) -> Result<(), ErrorReply> {
+    fn merge(
+        &self,
+        known: &Known,
+        main: &Worktree,
+        worktree: &Worktree,
+        head: &str,
+    ) -> Result<(), ErrorReply> {
         let name = name_of(1, worktree);
         if main.branch.is_none() {
             return Err(failed(format!(
@@ -1312,7 +1320,7 @@ impl Repositories {
                 main.path.display()
             )));
         }
-        let ready = self.readiness(main, worktree, &self.ready.load()?);
+        let ready = self.readiness(&known.name, main, worktree, &self.ready.load()?);
         if worktree.head != head || !ready.as_ref().is_some_and(Readiness::is_ready) {
             return Err(failed(format!(
                 "{name} is not ready any more: it changed, or the main working tree did"
@@ -1480,7 +1488,7 @@ impl Repositories {
             }
         }
         if let Some(head) = merge {
-            self.merge(usable(&listed[0])?, worktree, head)?;
+            self.merge(&known, usable(&listed[0])?, worktree, head)?;
         }
         // From here on it is merged, if it was to be: whoever asked is not
         // to think that nothing was done.
@@ -1491,7 +1499,11 @@ impl Repositories {
             }
             error
         })?;
-        tear_down(&known.path, &worktree.path);
+        tear_down(
+            &self.file_of(&known.name, &known.path, TEARDOWN_SCRIPT),
+            &known.path,
+            &worktree.path,
+        );
         match &worktree.branch {
             Some(branch) if delete_branch => {
                 self.git
@@ -1596,9 +1608,9 @@ impl Repositories {
 /// for a worktree outside of it, as a directory of builds. The worktree is
 /// gone already, and nobody waits for the script: it can have gigabytes to
 /// delete. It is the script of the main working tree, as the one that sets
-/// a worktree up is. That it failed is in the log.
-fn tear_down(main: &Path, worktree: &Path) {
-    let script = main.join(TEARDOWN_SCRIPT);
+/// a worktree up is, or the one kept on this computer. That it failed is in the log.
+fn tear_down(script: &Path, main: &Path, worktree: &Path) {
+    let script = script.to_owned();
     if !script.is_file() {
         return;
     }

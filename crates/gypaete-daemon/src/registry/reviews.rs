@@ -30,6 +30,7 @@ use gypaete_proto::{
 use gypaete_term::GridSize;
 use gypaete_term::pty::Command;
 
+use crate::combine::CHECK_SCRIPT;
 use crate::launcher::Launch;
 use crate::messages::Topic;
 use crate::repositories::{Plan, Readied, Repositories, Reviewing};
@@ -747,7 +748,10 @@ impl Registry {
             .ok()
             .and_then(|known| (known.into_iter()).find(|known| known.name == repository));
         let checked = match &known {
-            Some(known) => crate::combine::has_check(Path::new(&known.path)),
+            Some(known) => {
+                let check = (self.repositories).file_of(&known.name, &known.path, CHECK_SCRIPT);
+                crate::combine::has_check(&check)
+            }
             None => Err(ErrorReply {
                 code: ErrorCode::NotFound,
                 message: format!("there is no repository {repository}"),

@@ -15,6 +15,14 @@ use crate::combine::CHECK_SCRIPT;
 use crate::pictures::{DRAWN_FROM, PICTURES_SCRIPT};
 use crate::repositories::{REVIEW_RULES, SETUP_SCRIPT, TEARDOWN_SCRIPT};
 
+/// The branches of the lines whose files can be kept on this computer only.
+pub(super) const BRANCHES: [(&str, &str); 4] = [
+    ("prepare", "prepare-worktrees"),
+    ("check", "check-script"),
+    ("review", "review-rules"),
+    ("areas", "names-of-parts"),
+];
+
 /// What each of them ends with.
 const ALWAYS: &str = "Look at what is there before you write anything, keep it short, and commit \
                       it on this branch. Ask the user what you cannot find out.";
@@ -201,4 +209,18 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
         ),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_written_for_a_line_is_looked_for_on_the_branch_it_is_asked_on() {
+        for (key, branch) in BRANCHES {
+            let facts = super::super::lines::tests::bare();
+            let asked = asked(key, State::Missing, &facts).expect("an agent can");
+            assert_eq!(asked.0, branch);
+        }
+    }
 }

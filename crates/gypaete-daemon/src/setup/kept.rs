@@ -12,7 +12,7 @@ use crate::files;
 use crate::repositories::failed;
 
 const FILE_NAME: &str = "setup.json";
-const LOCK_NAME: &str = "setup.lock";
+pub(super) const LOCK_NAME: &str = "setup.lock";
 
 /// The version of the file this program writes. One of a later version is
 /// left alone.

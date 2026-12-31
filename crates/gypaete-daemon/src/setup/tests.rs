@@ -496,3 +496,65 @@ fn a_version_says_what_leaves_and_what_it_starts_and_is_sent_when_asked() {
     assert!(why.contains("marked on this computer") && why.contains("git push origin v0.4.0"));
     assert!(project.git(&["tag"]).contains("v0.4.0"));
 }
+
+#[test]
+fn what_is_written_for_a_line_can_stay_out_of_the_project() {
+    let project = Project::new("own");
+    project.write("src/pay.js", "\n");
+    project.commit("first");
+    let entered = |branch: &str| {
+        let wanted = gypaete_proto::InWorktree {
+            repository: "app".to_owned(),
+            branch: branch.to_owned(),
+            base: String::new(),
+        };
+        let entered = project.all.enter(&wanted, std::path::Path::new("/"));
+        entered.expect("a worktree")
+    };
+    let line = |key: &str| project.line(key);
+    let settle = |key: &str| {
+        let seen = line(key).direct.expect("it can be done").seen;
+        project.all.settle_setup("app", key, &seen)
+    };
+    let main = project.at("app");
+    let used = |name: &str| project.all.file_of("app", &main, name);
+
+    assert!(line("check").direct.is_none() && line("check").agent.is_some());
+    // An agent wrote it, and it is not merged.
+    let at = entered("check-script").place.path;
+    assert!(line("check").direct.is_none());
+    std::fs::create_dir(at.join(".gypaete")).expect("a directory");
+    std::fs::write(at.join(".gypaete/check"), "#!/bin/sh\nexit 0\n").expect("written");
+    let shown = line("check").direct.expect("it can be kept");
+    assert_eq!(shown.writes[0].text, "#!/bin/sh\nexit 0");
+    assert_eq!(line("check").state, State::Missing);
+    // It is what was shown that is kept, or nothing.
+    std::fs::write(at.join(".gypaete/check"), "#!/bin/sh\nexit 1\n").expect("written");
+    let refused = project.all.settle_setup("app", "check", &shown.seen);
+    assert!(refused.is_err());
+    settle("check").expect("kept");
+    assert_eq!(line("check").state, State::InPlace);
+    assert!(crate::combine::has_check(&used(".gypaete/check")).is_ok());
+    assert_eq!(project.git(&["status", "--porcelain"]), "");
+    let direct = line("check").direct.expect("it can be put away");
+    assert_eq!(direct.writes[0].text, "#!/bin/sh\nexit 1");
+
+    // The ones that are run when a worktree comes and goes.
+    let at = entered("prepare-worktrees").place.path;
+    std::fs::create_dir(at.join(".gypaete")).expect("a directory");
+    std::fs::write(at.join(".gypaete/setup"), "#!/bin/sh\n").expect("written");
+    assert_eq!(entered("one").setup, None);
+    settle("prepare").expect("kept");
+    let setup = entered("two").setup.expect("it is run");
+    assert!(setup.starts_with(project.at("data")), "{setup:?}");
+
+    // What the project has comes first, whatever it is.
+    project.write(".gypaete/check", "#!/bin/sh\n");
+    assert_eq!(used(".gypaete/check"), main.join(".gypaete/check"));
+    assert_eq!(line("check").state, State::ToCorrect);
+    std::fs::remove_file(main.join(".gypaete/check")).expect("removed");
+    // The worktree still has the same: what is left is to stop.
+    settle("check").expect("put away");
+    assert_eq!(line("check").state, State::Missing);
+    assert_eq!(used(".gypaete/check"), main.join(".gypaete/check"));
+}

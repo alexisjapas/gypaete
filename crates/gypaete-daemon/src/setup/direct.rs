@@ -14,6 +14,7 @@ use gypaete_proto::{Card, ErrorReply, InWorktree, SetupDirect, SetupDone, SetupW
 use super::audits::{self, Audit};
 use super::facts::{AGENTS, CLAUDE, Facts};
 use super::look::Found;
+use super::own::{self, Whole};
 use super::programs::Programs;
 use crate::combine::CHECK_SCRIPT;
 use crate::pictures::PICTURES_SCRIPT;
@@ -43,6 +44,10 @@ enum Does {
         name: String,
     },
     Ask(Vec<Audit>),
+    /// Keeps files on this computer only.
+    Keep(Vec<Whole>),
+    /// Stops using those that are kept so for a line.
+    PutAway(String),
 }
 
 impl Plan {
@@ -50,7 +55,7 @@ impl Plan {
     pub(super) fn branch(&self) -> Option<&'static str> {
         match self.does {
             Does::InWorktree { branch, .. } => Some(branch),
-            Does::PutOnline { .. } | Does::Ask(_) => None,
+            Does::PutOnline { .. } | Does::Ask(_) | Does::Keep(_) | Does::PutAway(_) => None,
         }
     }
 }
@@ -171,7 +176,7 @@ pub(super) fn plan(key: &str, facts: &Facts, name: &str, programs: &Programs) ->
     let plan = match key {
         "online" => put_online(facts, name, programs)?,
         "dependencies" => look_for_faults(facts, programs)?,
-        _ => in_worktree(key, facts)?,
+        _ => in_worktree(key, facts).or_else(|| on_this_computer(key, facts))?,
     };
     Some(sealed(plan))
 }
@@ -276,6 +281,44 @@ fn in_worktree(key: &str, facts: &Facts) -> Option<Plan> {
     })
 }
 
+/// Has what waits in a worktree used without being in the project, or no
+/// longer used.
+fn on_this_computer(key: &str, facts: &Facts) -> Option<Plan> {
+    let own = facts.own.get(key)?;
+    let show = |whole: &Whole, is: &str| SetupWrite {
+        what: format!("{}, as it is {is}:", whole.name),
+        text: whole.text.trim_end().to_owned(),
+    };
+    if !own.written.is_empty() && own.written != own.kept {
+        return Some(Plan {
+            told: SetupDirect {
+                what: "It is written, and waits in its worktree. Merged, it is in the project, \
+                       for everyone. Or it can be kept on this computer only: the project stays \
+                       as it is, and what it has one day itself comes first."
+                    .to_owned(),
+                writes: own.written.iter().map(|it| show(it, "written")).collect(),
+                label: "Keep it on this computer only".to_owned(),
+                ..SetupDirect::default()
+            },
+            does: Does::Keep(own.written.clone()),
+        });
+    }
+    if own.kept.is_empty() {
+        return None;
+    }
+    Some(Plan {
+        told: SetupDirect {
+            what: "It is on this computer only, and is used as the project has none. Gypaete can \
+                   stop using it: the project stays as it is."
+                .to_owned(),
+            writes: own.kept.iter().map(|it| show(it, "kept")).collect(),
+            label: "Stop using it".to_owned(),
+            ..SetupDirect::default()
+        },
+        does: Does::PutAway(key.to_owned()),
+    })
+}
+
 fn put_online(facts: &Facts, name: &str, programs: &Programs) -> Option<Plan> {
     let is_alone = facts.remotes.as_ref().is_some_and(Vec::is_empty);
     let commits = facts.commits.filter(|commits| *commits > 0)?;
@@ -368,7 +411,16 @@ impl Repositories {
             said,
             worktree: String::new(),
         };
+        let data_dir = self.data_dir();
         match plan.does {
+            Does::Keep(whole) => own::keep(data_dir, &known.name, &whole).map(|()| {
+                elsewhere(
+                    "It is kept on this computer only. Its worktree is no longer needed."
+                        .to_owned(),
+                )
+            }),
+            Does::PutAway(key) => own::put_away(data_dir, &known.name, &key)
+                .map(|()| elsewhere("It is no longer used.".to_owned())),
             Does::InWorktree {
                 branch,
                 message,

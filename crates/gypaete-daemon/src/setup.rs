@@ -18,6 +18,7 @@ mod forge;
 mod kept;
 mod lines;
 mod look;
+mod own;
 mod programs;
 mod release;
 mod requests;
@@ -63,9 +64,16 @@ impl Repositories {
         for line in &mut lines {
             line.skipped = skipped.contains(&line.key);
             let direct = direct::plan(&line.key, &facts, &known.name, &self.programs);
-            let branch = direct.as_ref().and_then(direct::Plan::branch);
-            let mut branch = branch.map(str::to_owned);
+            let made_on = direct.as_ref().and_then(direct::Plan::branch);
+            let mut branch = made_on.map(str::to_owned);
             line.direct = direct.map(|plan| plan.told);
+            if !own::files_of(&line.key).is_empty() && !facts.has_its_own(&line.key) {
+                line.implies.push(
+                    "Written by an agent, it waits in a worktree: you merge it in the project, or \
+                     keep it on this computer only."
+                        .to_owned(),
+                );
+            }
             // An agent is for what cannot be done without one, or for what
             // was found.
             if line.direct.is_none() || line.key == "dependencies" && line.state == State::ToCorrect
@@ -73,9 +81,20 @@ impl Repositories {
                 line.agent = requests::agent(&line.key, line.state, &facts);
                 branch = branch.or(line.agent.as_ref().map(|agent| agent.branch.clone()));
             }
+            if branch.is_none() && !facts.has_its_own(&line.key) {
+                let mut branches = requests::BRANCHES.into_iter();
+                let asked = branches.find(|(key, _)| *key == line.key);
+                branch = asked.map(|(_, branch)| branch.to_owned());
+            }
             line.under_way = branch
                 .and_then(|branch| facts.worktree_for(&branch))
                 .unwrap_or_default();
+            if let Some(direct) = &mut line.direct
+                && made_on.is_some()
+                && !line.under_way.is_empty()
+            {
+                direct.label.push_str(" again");
+            }
             if line.key == "online"
                 && let Some(needs) = direct::to_put_online(&facts, &self.programs)
             {
@@ -96,6 +115,11 @@ impl Repositories {
         facts.worktrees = attached
             .filter_map(|(at, one)| Some((one.branch.clone()?, name_of(at, one))))
             .collect();
+        self.look_for_own(&known.name, &mut facts, |name| {
+            let mut attached = listed.iter().enumerate().skip(1);
+            let found = attached.find(|(at, one)| name_of(*at, one) == name);
+            found.map(|(_, one)| one.path.clone())
+        });
         Ok((known, facts))
     }
 

@@ -2,12 +2,15 @@
 //! working tree, as they are now, and what git tells without the network.
 //! Nothing is decided here, and nothing of the repository is run.
 
+use std::collections::HashMap;
+
 use gypaete_git::{Git, GitError, Worktree};
 use gypaete_proto::SetupState;
 use gypaete_topics::{Topics, roadmap};
 
 use super::audits::Audits;
 use super::look::{Found, Root, first};
+use super::own::Own;
 use super::scans::{self, Scans};
 use super::versions;
 use crate::areas::AREAS_FILE;
@@ -147,6 +150,9 @@ pub(super) struct Facts {
     pub(super) plan: Option<String>,
     pub(super) scan_rules: Found<String>,
     pub(super) scans: Scans,
+    /// What there is outside of the project for the lines it has nothing
+    /// for.
+    pub(super) own: HashMap<&'static str, Own>,
     /// The branches of the other worktrees, with the names of these.
     pub(super) worktrees: Vec<(String, String)>,
 }
@@ -196,6 +202,12 @@ fn is_private(name: &str) -> bool {
 }
 
 impl Facts {
+    /// Whether a line has something on this computer only, which is used as
+    /// the project has nothing for it.
+    pub(super) fn is_kept_here(&self, key: &str) -> bool {
+        self.own.get(key).is_some_and(|own| !own.kept.is_empty())
+    }
+
     /// The worktree on a branch of this name, or of this name and a number,
     /// as is given to a second one.
     pub(super) fn worktree_for(&self, branch: &str) -> Option<String> {
@@ -306,6 +318,7 @@ impl Facts {
             plan,
             scan_rules: first(&root, SCAN_RULES),
             scans: scans::of(main),
+            own: HashMap::new(),
             worktrees: Vec::new(),
             generated,
         })

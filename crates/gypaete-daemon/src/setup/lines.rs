@@ -515,12 +515,14 @@ fn side_by_side(facts: &Facts) -> [SetupLine; 5] {
             SIDE_BY_SIDE,
             "Work is tried before it is merged",
             ".gypaete/check",
-            script(&facts.check, ".gypaete/check", "runs", || {
-                let online = match facts.workflows.as_slice() {
-                    [] => String::new(),
-                    files => format!(". What runs online ({}) is not run here", named(files)),
-                };
-                format!("Nothing says how to try it{online}")
+            kept_here(facts, "check").unwrap_or_else(|| {
+                script(&facts.check, ".gypaete/check", "runs", || {
+                    let online = match facts.workflows.as_slice() {
+                        [] => String::new(),
+                        files => format!(". What runs online ({}) is not run here", named(files)),
+                    };
+                    format!("Nothing says how to try it{online}")
+                })
             }),
             "Worktrees that work alone can fail together. They are put together apart and tried, \
              and the main branch moves only if all is well.",
@@ -534,11 +536,13 @@ fn side_by_side(facts: &Facts) -> [SetupLine; 5] {
             SIDE_BY_SIDE,
             "The second agent knows what matters",
             ".gypaete/review",
-            file(
-                &facts.review,
-                ".gypaete/review",
-                "The second agent is told nothing special",
-            ),
+            kept_here(facts, "review").unwrap_or_else(|| {
+                file(
+                    &facts.review,
+                    ".gypaete/review",
+                    "The second agent is told nothing special",
+                )
+            }),
             "An agent that did not write the work reads it before you do. Here it can be told \
              what to look at the most in this project.",
             &["One short text, which the second agent reads each time."],
@@ -548,11 +552,13 @@ fn side_by_side(facts: &Facts) -> [SetupLine; 5] {
             SIDE_BY_SIDE,
             "The parts have names you know",
             ".gypaete/areas",
-            file(
-                &facts.areas,
-                ".gypaete/areas",
-                "The names of the folders are shown instead",
-            ),
+            kept_here(facts, "areas").unwrap_or_else(|| {
+                file(
+                    &facts.areas,
+                    ".gypaete/areas",
+                    "The names of the folders are shown instead",
+                )
+            }),
             "A review says \u{201c}touches the window, not the payments\u{201d} rather than the \
              names of folders.",
             &["One line for each part, to be changed when the folders are."],
@@ -594,7 +600,20 @@ fn file(found: &Found<bool>, name: &str, without: &str) -> Says {
     }
 }
 
+/// What is said of a line whose files are on this computer only.
+fn kept_here(facts: &Facts, key: &str) -> Option<Says> {
+    facts.is_kept_here(key).then(|| {
+        (
+            State::InPlace,
+            "On this computer only: the project does not have it".to_owned(),
+        )
+    })
+}
+
 fn prepare(facts: &Facts) -> Says {
+    if let Some(says) = kept_here(facts, "prepare") {
+        return says;
+    }
     let after = match facts.teardown {
         Found::There(true) => ", and .gypaete/teardown clears after it",
         _ => "",
@@ -693,4 +712,4 @@ fn secrets(facts: &Facts) -> [SetupLine; 2] {
 
 #[cfg(test)]
 #[path = "lines/tests.rs"]
-mod tests;
+pub(super) mod tests;
