@@ -547,7 +547,10 @@ impl Workspace {
         let colors = look.colors;
         let id = tab.id.clone();
         let mark = self.mark_of_line(MARK, Some(self.mark_of_tab(tab)), false, colors.dim, look);
-        let said = status::badge(tab).map(|badge| badge.text);
+        let said = match self.doing(tab) {
+            Some(doing) => Some(Voices::ours(doing)),
+            None => status::badge(tab).map(|badge| badge.text),
+        };
         let edge = colors.agent(status::agent(tab)).map(|agent| {
             div()
                 .flex_shrink_0()

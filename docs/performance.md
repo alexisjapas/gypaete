@@ -207,6 +207,12 @@ Code runs two such hooks for a tool call that needs no permission. What
 Claude Code itself spends around a hook was not measured, and there is no
 budget for a hook yet.
 
+Saying what the agent is doing
+([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md))
+is done in the first of these hooks. Measured on 2026-12-31, by turns with the
+build before it, four times 500 runs each: 1.63 to 1.66 ms with it, 1.62 to
+1.65 ms without. No difference can be told from the noise.
+
 **What git costs.** Measured on 2026-12-23 on the same machine, with the
 release build of `gypaete` and git 2.56.1, on a repository of three files.
 The daemon runs git to place a session and to list or change worktrees

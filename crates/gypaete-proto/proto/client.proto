@@ -143,6 +143,8 @@ message ClientMessage {
     ReadPicture read_picture = 57;
     // Reply: `Overview`.
     ReadOverview read_overview = 58;
+    // Reply: `Activity`, once it is not the one the client has seen.
+    NextActivity next_activity = 59;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
@@ -196,6 +198,7 @@ message ServerMessage {
     Document document = 72;
     Combination combination = 80;
     Note note = 82;
+    Activity activity = 83;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;

@@ -522,6 +522,9 @@ impl Render for Workspace {
         self.note_what_is_reviewed(window, cx);
         self.try_groups(cx);
         self.look_at_folds();
+        if let Some(project) = self.project_shown().map(str::to_owned) {
+            self.ask_what_is_done(&project);
+        }
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;

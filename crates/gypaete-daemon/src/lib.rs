@@ -11,6 +11,7 @@
 //! which turn bytes into events and messages into bytes. Nothing waits on a
 //! timer.
 
+mod activity;
 mod agents;
 mod areas;
 mod asked;

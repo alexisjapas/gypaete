@@ -522,6 +522,7 @@ impl Workspace {
     /// The connection to another computer was lost. What it told stays, as
     /// it was last known, until it answers again.
     pub(super) fn lost(&mut self, computer: &Computer, cx: &mut Context<Self>) {
+        self.doing.forget(computer);
         if let Some(other) = computer.name().and_then(|name| self.others.of_mut(name)) {
             other.client = None;
             other.events = None;

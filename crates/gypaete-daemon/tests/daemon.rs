@@ -2113,6 +2113,52 @@ fn a_client_chooses_whether_a_program_is_an_agent() {
 }
 
 #[test]
+fn what_an_agent_is_doing_is_told_to_who_asks_for_it() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let mut watcher = directory.client();
+    let session = client.create("cat").id;
+    let told = |reply| match reply {
+        ServerReply::Activity(activity) => activity,
+        other => panic!("not what the agents are doing: {other:?}"),
+    };
+    // At first what there is, even nothing.
+    let first = told(watcher.request(ClientRequest::NextActivity { seen: 0 }));
+    assert_eq!(first.doing, []);
+
+    // Then only once there is something else.
+    let next = watcher.ask(ClientRequest::NextActivity { seen: first.number });
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    let active = |doing: &str| AgentEvent::new(AgentEventKind::Active).doing(doing);
+    client.report(&session, active("Edits view.rs"));
+    let told_now = told(watcher.reply_to(next));
+    assert_eq!(
+        told_now.doing,
+        [(session.clone(), "Edits view.rs".to_owned())]
+    );
+
+    // A burst is one answer, for whoever asks after it. The status, which the
+    // host keeps, says nothing of it.
+    for number in 0..20 {
+        client.report(&session, active(&format!("Reads {number}.rs")));
+    }
+    let seen = told_now.number;
+    let last = told(watcher.request(ClientRequest::NextActivity { seen }));
+    assert_eq!(last.doing, [(session.clone(), "Reads 19.rs".to_owned())]);
+    let info = client.list().remove(0);
+    assert_eq!(
+        (info.status, info.status_detail.as_str()),
+        (Status::Working, "")
+    );
+
+    // A session that is no more does nothing.
+    let next = watcher.ask(ClientRequest::NextActivity { seen: last.number });
+    client.expect_ok(ClientRequest::CloseSession(session));
+    assert_eq!(told(watcher.reply_to(next)).doing, []);
+}
+
+#[test]
 fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
     let directory = TestDir::new();
     let daemon = directory.start();

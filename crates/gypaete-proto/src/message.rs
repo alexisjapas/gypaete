@@ -141,6 +141,9 @@ pub struct AgentEvent {
     /// For the start of a turn: what its user typed, as the agent was
     /// given it. Empty when something else started the turn.
     pub prompt: String,
+    /// For an agent at work: what it is doing, in a few words that hold
+    /// nothing of what it is given (ADR 0067). Empty when it does not tell.
+    pub doing: String,
 }
 
 impl AgentEvent {
@@ -154,6 +157,7 @@ impl AgentEvent {
             background_tasks: 0,
             model: String::new(),
             prompt: String::new(),
+            doing: String::new(),
         }
     }
 
@@ -186,6 +190,20 @@ impl AgentEvent {
         self.prompt = prompt.into();
         self
     }
+
+    pub fn doing(mut self, doing: impl Into<String>) -> Self {
+        self.doing = doing.into();
+        self
+    }
+}
+
+/// What the agents that run are doing at the moment (ADR 0067).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// Tells it from any other: what the next request says was seen.
+    pub number: u64,
+    /// The agents that told something in the turn they are in.
+    pub doing: Vec<(SessionId, String)>,
 }
 
 /// A session: one program running in a pseudo-terminal.
@@ -874,6 +892,10 @@ pub enum ClientRequest {
     /// absolute path anywhere inside it. Answered with
     /// [`ServerReply::Overview`].
     ReadOverview { repository: String },
+    /// Asks what the agents are doing, once it is not what was `seen`: the
+    /// number of the last answer, or 0. Answered with
+    /// [`ServerReply::Activity`], which can take as long as it takes.
+    NextActivity { seen: u64 },
     /// Commits files that were told of as not committed (ADR 0060). Refused
     /// while an agent of a session of that working tree is not at rest
     /// ([`SessionInfo::is_at_rest`]). Answered with [`ServerReply::Ok`] once
@@ -1071,6 +1093,7 @@ pub enum ServerReply {
     /// A PNG.
     Picture(Vec<u8>),
     Overview(Box<Overview>),
+    Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
@@ -1385,6 +1408,9 @@ impl WireMessage for ClientMessage {
                     repository: repository.clone(),
                 }),
             ),
+            ClientRequest::NextActivity { seen } => {
+                (None, Body::NextActivity(wire::NextActivity { seen: *seen }))
+            }
             ClientRequest::CommitChanges(commit) => {
                 (None, Body::CommitChanges(commit_to_wire(commit)))
             }
@@ -1682,6 +1708,7 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadOverview(read)) => ClientRequest::ReadOverview {
                 repository: read.repository,
             },
+            Some(Body::NextActivity(next)) => ClientRequest::NextActivity { seen: next.seen },
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
             }
@@ -1829,6 +1856,7 @@ impl WireMessage for ServerMessage {
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
+                    ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
                     ServerReply::Combination(combination) => {
@@ -2012,6 +2040,9 @@ impl WireMessage for ServerMessage {
             Some(Body::Overview(overview)) => reply(ServerReply::Overview(Box::new(
                 overview_from_wire(overview),
             ))),
+            Some(Body::Activity(activity)) => {
+                reply(ServerReply::Activity(activity_from_wire(activity)?))
+            }
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
@@ -2488,7 +2519,27 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         model: event.model.clone(),
         takes_note: false,
         prompt: event.prompt.clone(),
+        doing: event.doing.clone(),
     }
+}
+
+fn activity_to_wire(activity: &Activity) -> wire::Activity {
+    let doing = |(session, what): &(SessionId, String)| wire::Doing {
+        session: session.to_string(),
+        what: what.clone(),
+    };
+    wire::Activity {
+        number: activity.number,
+        doing: activity.doing.iter().map(doing).collect(),
+    }
+}
+
+fn activity_from_wire(activity: wire::Activity) -> Result<Activity, ProtocolError> {
+    let doing = |doing: wire::Doing| Ok((session_id_from_wire(doing.session)?, doing.what));
+    Ok(Activity {
+        number: activity.number,
+        doing: (activity.doing.into_iter().map(doing)).collect::<Result<_, ProtocolError>>()?,
+    })
 }
 
 fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
@@ -2510,6 +2561,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         background_tasks: event.background_tasks,
         model: event.model,
         prompt: event.prompt,
+        doing: event.doing,
     }
 }
 
@@ -2997,6 +3049,12 @@ mod tests {
             ClientRequest::ReadOverview {
                 repository: "gypaete".to_owned(),
             },
+            ClientRequest::NextActivity { seen: 7 },
+            ClientRequest::AgentEvent {
+                session: SessionId::new("3"),
+                event: AgentEvent::new(AgentEventKind::Active).doing("Edits view.rs"),
+                takes_note: false,
+            },
             ClientRequest::ReadChange(ReadChange {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -3286,6 +3344,11 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::Overview(Box::default()),
+            ServerReply::Activity(Activity::default()),
+            ServerReply::Activity(Activity {
+                number: 7,
+                doing: vec![(SessionId::new("3"), "Edits view.rs".to_owned())],
+            }),
             ServerReply::Overview(Box::new(Overview {
                 repository: "gypaete".to_owned(),
                 branch: "main".to_owned(),

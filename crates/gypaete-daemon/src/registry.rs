@@ -26,6 +26,7 @@ use gypaete_proto::{
     ServerMessage, ServerReply, SessionId, SessionInfo, WorktreeInfo,
 };
 
+use crate::activity::Activities;
 use crate::agents::Agents;
 use crate::asked::Asked;
 use crate::connection::{ClientLink, HostLink};
@@ -253,6 +254,8 @@ pub(crate) struct Registry {
     questions: Questions,
     /// What the agents said of the limits of their accounts.
     usages: Usages,
+    /// What they are doing, and who waits to be told.
+    activities: Activities,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
@@ -345,6 +348,7 @@ impl Registry {
             handovers,
             questions,
             usages: Usages::default(),
+            activities: Activities::default(),
             accepted: Vec::new(),
             messages,
             updates: Updates::default(),

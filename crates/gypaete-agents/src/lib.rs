@@ -12,6 +12,7 @@
 
 mod claude;
 mod codex;
+mod doing;
 mod options;
 mod prompt;
 pub mod review;

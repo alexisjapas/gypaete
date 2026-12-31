@@ -619,6 +619,8 @@ impl Tray {
                     }
                 }
             }
+            // Never asked for: the icon does not show it.
+            ClientEvent::Activity(_) => {}
             ClientEvent::SessionRemoved(session) => {
                 self.news.removed(&session);
                 self.notifications.keep(&session, |_| false);

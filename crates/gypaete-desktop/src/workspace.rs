@@ -12,6 +12,7 @@ mod company;
 mod computers_page;
 mod connection;
 mod dialogs;
+mod doing;
 mod ending;
 mod folded;
 mod folds;
@@ -246,6 +247,8 @@ pub(crate) struct Workspace {
     removed: HashSet<SessionId>,
     /// When the window opened: what turns is as far as the time since.
     opened: Instant,
+    /// What the agents said they are doing.
+    doing: doing::Doing,
     /// Something that turns was drawn in the last frame.
     turns: Cell<bool>,
     /// What draws the next step of it.
@@ -408,6 +411,7 @@ impl Workspace {
             spines: Spines::default(),
             removed: HashSet::new(),
             opened: cx.background_executor().now(),
+            doing: doing::Doing::default(),
             turns: Cell::new(false),
             turning: None,
             prompt: None,
@@ -644,6 +648,12 @@ impl Workspace {
             }
             ClientEvent::AgentsChanged => self.list_agents_of(computer.clone(), window, cx),
             ClientEvent::QuestionsChanged => self.list_questions_of(computer.clone(), window, cx),
+            ClientEvent::Activity(activity) => {
+                self.were_told_what_is_done(computer, activity);
+                if self.project_shown().is_some() {
+                    cx.notify();
+                }
+            }
             // The limits of the accounts are those of this computer.
             ClientEvent::UsageChanged if here => self.list_usage(window, cx),
             ClientEvent::UsageChanged => {}
@@ -744,6 +754,7 @@ impl Workspace {
             ClientEvent::Disconnected if !here => self.lost(computer, cx),
             ClientEvent::Disconnected => {
                 self.client = None;
+                self.doing.forget(computer);
                 self.prompt = None;
                 self.naming = None;
                 self.renaming = None;

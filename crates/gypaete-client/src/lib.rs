@@ -41,7 +41,7 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
+    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
     BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,
     Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
     ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree,
@@ -141,6 +141,8 @@ pub enum ClientEvent {
     /// [`Client::subscribe`] for every session, before it for the sessions
     /// this client is attached to.
     SessionChanged(SessionInfo),
+    /// What was asked for with [`Client::next_activity`].
+    Activity(Activity),
     /// A session no longer exists. For the same sessions as
     /// [`ClientEvent::SessionChanged`].
     SessionRemoved(SessionId),
@@ -205,6 +207,8 @@ enum Waiter {
     ),
     /// A terminal that asked for its next frame.
     Terminal(Weak<Shared>),
+    /// Whoever is told what the agents are doing.
+    Activity,
 }
 
 pub(crate) struct Inner {
@@ -610,6 +614,18 @@ impl Client {
             ServerReply::Overview(overview) => Ok(*overview),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Asks what the agents are doing (ADR 0067), without waiting: it comes as
+    /// a [`ClientEvent::Activity`], once it is not what was `seen`, which is
+    /// the number of the last one, or 0. One answer comes for each request;
+    /// none from a daemon older than this client.
+    pub fn next_activity(&self, seen: u64) -> Result<(), ClientError> {
+        let id = self.inner.next_id();
+        self.inner.wait_for(id, Waiter::Activity)?;
+        let request = ClientRequest::NextActivity { seen };
+        let sent = self.inner.send(id, request);
+        sent.inspect_err(|_| self.inner.forget(id))
     }
 
     /// Commits files that [`Self::list_changes`] told of as not committed,
@@ -1211,6 +1227,12 @@ impl Inner {
                     Some(Waiter::Terminal(terminal)) => {
                         if let Some(terminal) = terminal.upgrade() {
                             terminal.frame_arrived(reply);
+                        }
+                    }
+                    // An older daemon refuses: nothing is told, once.
+                    Some(Waiter::Activity) => {
+                        if let ServerReply::Activity(activity) = reply {
+                            (self.on_event)(ClientEvent::Activity(activity));
                         }
                     }
                     None => log::debug!("a reply to request {to}, which nobody waits for"),

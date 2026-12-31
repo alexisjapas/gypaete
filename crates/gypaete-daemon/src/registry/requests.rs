@@ -394,6 +394,10 @@ impl Registry {
                     all.read_picture(&read).map(ServerReply::Picture)
                 });
             }
+            ClientRequest::NextActivity { seen } => {
+                let to_tell = self.activities.asked(request, seen);
+                self.tell_activity(to_tell);
+            }
             ClientRequest::ReadOverview { repository } => {
                 self.work(request, Work::Reads, move |all| {
                     let overview = all.overview(&repository)?;

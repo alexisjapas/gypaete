@@ -49,11 +49,11 @@ pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
 pub use lines::ReadLines;
 pub use message::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, ClientMessage, ClientRequest,
-    Comparison, CreateSession, ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage,
-    HostRequest, InWorktree, Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
-    Status, Update, UpdateStep, WorktreeInfo,
+    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, ClientMessage,
+    ClientRequest, Comparison, CreateSession, ErrorCode, ErrorReply, Exit, Handover, HandoverStep,
+    HostMessage, HostRequest, InWorktree, Input, Proposal, Readiness, RemoteBranch, RepositoryInfo,
+    Resize, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview,
+    StartSession, Status, Update, UpdateStep, WorktreeInfo,
 };
 pub use overview::{Apart, BranchOverview, Overview, Readme, TopicFile, TopicFiles};
 pub use pictures::{ChangedScene, Pictures, PicturesStep, ReadPicture};
