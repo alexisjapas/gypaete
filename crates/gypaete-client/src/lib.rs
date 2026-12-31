@@ -41,13 +41,14 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
-    BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
-    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree,
-    LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures,
-    PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch,
+    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, AnswerDecision,
+    AnswerStep, Apart, Ask, Asked, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
+    ChangedLines, ChangedScene, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
+    CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Document, ErrorCode,
+    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange,
+    MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures, PicturesStep, Point,
+    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme, RemoteBranch,
     RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo,
     SessionReview, Sheet, StartSession, Status, Tell, Together, TogetherMember, TogetherRequest,
     TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict,
@@ -616,6 +617,39 @@ impl Client {
         }
     }
 
+    /// What the files of a repository say its owner has to decide: the
+    /// lines of its topics and the records that are still proposed. What
+    /// agents ask is told with the questions. A daemon older than this client
+    /// does not know of it ([`ClientError::is_unsupported`]). `other_mains`
+    /// are the commits that the main working trees of the same repository
+    /// have on other computers.
+    pub fn read_decisions(
+        &self,
+        repository: &str,
+        other_mains: &[String],
+    ) -> Result<DecisionList, ClientError> {
+        let request = ClientRequest::ReadDecisions {
+            repository: repository.to_owned(),
+            other_mains: other_mains.to_vec(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Decisions(list) => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The document of one of those decisions.
+    pub fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let request = ClientRequest::ReadDecisionDocument(read);
+        match self.inner.request(request)? {
+            ServerReply::Document(document) => Ok(document),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Asks what the agents are doing (ADR 0067), without waiting: it comes as
     /// a [`ClientEvent::Activity`], once it is not what was `seen`, which is
     /// the number of the last one, or 0. One answer comes for each request;
@@ -822,6 +856,21 @@ impl Client {
         to: Option<SessionId>,
     ) -> Result<(), ClientError> {
         self.change_questions(QuestionRequest::Answer { id, answers, to })
+    }
+
+    /// Gives the answer of the user to something that is written in the files
+    /// of a repository: the agent it is for has it once it is at rest.
+    /// Returns once it is on disk, with the number of the answer.
+    pub fn decide(&self, answer: AnswerDecision) -> Result<u64, ClientError> {
+        match self.about_questions(QuestionRequest::Decide(Box::new(answer)))? {
+            ServerReply::Number(number) => Ok(number),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Takes back such an answer, which its agent was not given yet.
+    pub fn take_back_decision(&self, id: u64) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::TakeBackDecision(id))
     }
 
     /// Says what the user answered in the terminal of `session` to what its

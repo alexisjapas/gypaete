@@ -1,6 +1,7 @@
 //! What agents ask the user, what they tell them, and what the user follows
 //! (ADR 0043 and 0049).
 
+use crate::decisions::{self, AnswerDecision, DecisionAnswer};
 use crate::framing::ProtocolError;
 use crate::message::{SessionId, name_of_session, session_id_from_wire, session_named};
 use crate::wire;
@@ -71,6 +72,13 @@ pub enum QuestionRequest {
         /// Why, in one line.
         reason: String,
     },
+    /// The user decided something that is written in the files of a
+    /// repository. Answered with [`crate::ServerReply::Number`] once it is on
+    /// disk.
+    Decide(Box<AnswerDecision>),
+    /// The answer of this number is not to be given after all. Answered with
+    /// [`crate::ServerReply::Ok`], or refused once it is given.
+    TakeBackDecision(u64),
 }
 
 /// What the user does with a question besides answering it.
@@ -166,6 +174,9 @@ pub struct Question {
     /// The file of its document was no longer what was asked, the last time
     /// the turn of its agent ended: what is kept is the text that was asked.
     pub document_changed: bool,
+    /// The agent that has the answer is no longer at work since: what it is
+    /// about was written down by now, or is not going to be.
+    pub let_go: bool,
 }
 
 /// How far a [`Question`] is.
@@ -298,6 +309,8 @@ pub struct QuestionList {
     pub follow_ups: Vec<FollowUp>,
     /// In the order they were told.
     pub sheets: Vec<Sheet>,
+    /// What the user answered to what is written, in the order they did.
+    pub decided: Vec<DecisionAnswer>,
 }
 
 // ------------------------------------------------------------- Conversions
@@ -379,6 +392,10 @@ pub(crate) fn request_to_wire(
                 reason: reason.clone(),
             }),
         ),
+        QuestionRequest::Decide(answer) => {
+            (None, Request::Decide(decisions::answer_to_wire(answer)))
+        }
+        QuestionRequest::TakeBackDecision(id) => (None, Request::TakeBackDecision(*id)),
     };
     let request = wire::QuestionRequest {
         request: Some(request),
@@ -445,6 +462,11 @@ pub(crate) fn request_from_wire(
             id: withdraw.id,
             reason: withdraw.reason,
         },
+        Request::Decide(answer) => match decisions::answer_from_wire(answer) {
+            Some(answer) => QuestionRequest::Decide(Box::new(answer)),
+            None => return Ok(None),
+        },
+        Request::TakeBackDecision(id) => QuestionRequest::TakeBackDecision(id),
     }))
 }
 
@@ -559,6 +581,11 @@ pub(crate) fn to_wire(list: &QuestionList) -> wire::QuestionList {
                 seen_unix_ms: sheet.seen_unix_ms.unwrap_or(0),
             })
             .collect(),
+        decided: list
+            .decided
+            .iter()
+            .map(decisions::decided_to_wire)
+            .collect(),
     }
 }
 
@@ -598,6 +625,11 @@ pub(crate) fn from_wire(list: wire::QuestionList) -> Result<QuestionList, Protoc
                 })
             })
             .collect::<Result<_, ProtocolError>>()?,
+        decided: list
+            .decided
+            .into_iter()
+            .filter_map(decisions::decided_from_wire)
+            .collect(),
     })
 }
 
@@ -637,6 +669,7 @@ fn question_to_wire(question: &Question) -> wire::Question {
         replaces: question.replaces.unwrap_or(0),
         document_changed: question.document_changed,
         step_unix_ms: question.step_unix_ms,
+        let_go: question.let_go,
     }
 }
 
@@ -671,6 +704,7 @@ fn question_from_wire(question: wire::Question) -> Result<Question, ProtocolErro
         step_unix_ms: question.step_unix_ms,
         replaces: (question.replaces != 0).then_some(question.replaces),
         document_changed: question.document_changed,
+        let_go: question.let_go,
     })
 }
 
@@ -767,6 +801,16 @@ pub(crate) mod tests {
                 id: 7,
                 reason: "The user said more since.".to_owned(),
             },
+            QuestionRequest::Decide(Box::new(AnswerDecision {
+                decision: decisions::tests::decision(),
+                elsewhere: true,
+                choice: crate::DecisionChoice::Refuse,
+                words: "Not in winter.".to_owned(),
+                to: SessionId::new("3"),
+                told: "I refuse.\n\nNot in winter.".to_owned(),
+                given: true,
+            })),
+            QuestionRequest::TakeBackDecision(20),
         ]
     }
 
@@ -803,6 +847,7 @@ pub(crate) mod tests {
             step_unix_ms: 1_798_000_000_001,
             replaces: (id % 3 == 0).then_some(id - 1),
             document_changed: id % 4 == 0,
+            let_go: id % 5 == 0,
         };
         QuestionList {
             questions: steps.into_iter().zip(1..).map(question).collect(),
@@ -839,6 +884,7 @@ pub(crate) mod tests {
                     ..Sheet::default()
                 },
             ],
+            decided: decisions::tests::answers(),
         }
     }
 

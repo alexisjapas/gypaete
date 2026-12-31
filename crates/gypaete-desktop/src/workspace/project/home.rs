@@ -1,5 +1,6 @@
 //! The page of all projects (ADR 0065): what waits for the user in any of
-//! them, then a line for each, above the projects in the list.
+//! them, what they have to decide first, then a line for each, above the
+//! projects in the list.
 //!
 //! It says nothing that the page of a project does not: each line is made of
 //! what the daemon tells of that repository at a glance and of what the
@@ -14,6 +15,9 @@
 //! user comes back to the window: never on a timer.
 
 mod view;
+mod waits;
+
+pub(super) use waits::waits_in_words;
 
 pub(in crate::workspace) use view::HOME_CELL;
 
@@ -26,6 +30,8 @@ use super::BEYOND;
 use crate::computers::computer_of;
 use crate::places::{self, Place};
 use crate::prose::Block;
+use crate::replies::About;
+use crate::workspace::decisions::ToDecide;
 use crate::workspace::{End, Workspace};
 
 /// How many repositories a computer is asked for together.
@@ -33,10 +39,11 @@ const AT_ONCE: usize = 2;
 /// What was read of a project is good enough for this long when the user
 /// comes back to the window: going from one window to another reads nothing.
 const FRESH: Duration = Duration::from_secs(60);
-/// How many cards of what waits are shown before the others are asked for,
-/// and where they are one under the other: the projects are seen under them.
-const CARDS: usize = 6;
-const CARDS_IN_A_COLUMN: usize = 3;
+/// How many things that wait are shown in each block before the others are
+/// asked for, and where the blocks are one under the other: the projects are
+/// seen under them.
+const SHOWN: usize = 6;
+const SHOWN_IN_A_COLUMN: usize = 3;
 /// What is above the projects in the rows of the page: its title, and what
 /// waits. What adds a project is after them.
 const ABOVE: usize = 2;
@@ -45,20 +52,50 @@ const LONGEST_ABOUT: usize = 160;
 
 /// Something that waits for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Waits {
-    /// An agent that cannot go on.
-    Agent(SessionId),
+pub(super) enum Waits {
+    /// A decision that an agent asks.
     Question(u64),
+    /// One that is written in the files of a project.
+    Decision(About),
     /// A worktree whose work is ready to be merged.
     Ready(Place),
+    /// An agent that cannot go on.
+    Agent(SessionId),
+}
+
+/// The blocks of what waits, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Group {
+    ToDecide,
+    ToMerge,
+    Stopped,
+}
+
+const GROUPS: [Group; 3] = [Group::ToDecide, Group::ToMerge, Group::Stopped];
+
+impl Waits {
+    pub(super) fn group(&self) -> Group {
+        match self {
+            Self::Question(_) | Self::Decision(_) => Group::ToDecide,
+            Self::Ready(_) => Group::ToMerge,
+            Self::Agent(_) => Group::Stopped,
+        }
+    }
+}
+
+/// What a block shows, and how many more it could.
+struct Shown {
+    group: Group,
+    waits: Vec<Waits>,
+    more: usize,
 }
 
 /// What the keyboard goes through on the page, from its top to its bottom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Waits(Waits),
-    /// The cards that are not shown.
-    More,
+    /// Those of a block that are not shown.
+    More(Group),
     Project(String),
     Add,
 }
@@ -72,8 +109,8 @@ pub(super) struct Home {
     behind: bool,
     /// What the keyboard is on.
     chosen: Option<Target>,
-    /// All the cards of what waits are shown.
-    unfolded: bool,
+    /// The blocks that show all that waits.
+    unfolded: Vec<Group>,
     /// The repositories that are still to be asked for.
     to_read: Vec<String>,
     rows: ListState,
@@ -85,7 +122,7 @@ impl Default for Home {
             open: false,
             behind: false,
             chosen: None,
-            unfolded: false,
+            unfolded: Vec::new(),
             to_read: Vec::new(),
             rows: ListState::new(ABOVE + 1, ListAlignment::Top, BEYOND),
         }
@@ -160,8 +197,10 @@ impl Workspace {
     pub(crate) fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let home = &mut self.projects.home;
         home.chosen = None;
-        home.unfolded = false;
+        home.unfolded.clear();
         home.behind = false;
+        self.decisions.leave();
+        let home = &mut self.projects.home;
         home.rows.scroll_to(ListOffset::default());
         self.show_home(window, cx);
     }
@@ -170,6 +209,7 @@ impl Workspace {
         self.in_settings = false;
         self.projects.home.open = true;
         self.refresh_home(window, cx);
+        self.read_old_decisions(window, cx);
         // What is typed is not for the terminal that is hidden.
         self.show_selection(window, cx);
     }
@@ -222,7 +262,7 @@ impl Workspace {
 
     /// The projects, in the order of the list: one that two computers have
     /// is there once.
-    fn home_projects(&self) -> Vec<String> {
+    pub(in crate::workspace) fn home_projects(&self) -> Vec<String> {
         let mut projects: Vec<String> = Vec::new();
         for name in places::repositories(&self.worktrees) {
             let name = self.others.shown_as(name);
@@ -348,31 +388,38 @@ impl Workspace {
 
     // -------------------------------------------------------- What waits
 
-    /// All that waits for the user: the questions, once for each agent, the
-    /// agents that cannot go on, and the work that is ready to be merged.
-    fn what_waits(&self) -> Vec<Waits> {
-        let mut waits = Vec::new();
+    /// All that waits for the user, in a project or in all of them: what they
+    /// have to decide, the work that is ready to be merged, and the agents
+    /// that cannot go on. One of those that also asks is there as what it
+    /// asks.
+    pub(super) fn what_waits(&self, project: Option<&str>) -> Vec<Waits> {
+        let is_in = |repository: &str| {
+            project.is_none_or(|project| self.others.shown_as(repository) == project)
+        };
         let mut asking = Vec::new();
-        for question in self.pending().filter(|question| question.is_open()) {
-            if let Some(session) = &question.session {
-                if asking.contains(&session) {
-                    continue;
+        let mut waits = Vec::new();
+        for decision in self.to_decide(project) {
+            waits.push(match decision {
+                ToDecide::Asked(question) => {
+                    asking.extend(&question.session);
+                    Waits::Question(question.id)
                 }
-                asking.push(session);
-            }
-            waits.push(Waits::Question(question.id));
+                ToDecide::Written(project, decision) => {
+                    Waits::Decision(About::new(project, decision))
+                }
+            });
         }
-        let blocked = self.blocked().map(|session| &session.id);
-        waits.extend(
-            blocked
-                .filter(|session| !asking.contains(session))
-                .map(|session| Waits::Agent(session.clone())),
-        );
         let worktrees = self.worktrees.iter().map(Place::of_worktree);
         waits.extend(
             worktrees
-                .filter(|place| self.waits_to_be_merged(place))
+                .filter(|place| is_in(&place.repository) && self.waits_to_be_merged(place))
                 .map(Waits::Ready),
+        );
+        let blocked = self.blocked().filter(|tab| is_in(&tab.repository));
+        waits.extend(
+            blocked
+                .filter(|tab| !asking.contains(&&tab.id))
+                .map(|tab| Waits::Agent(tab.id.clone())),
         );
         waits
     }
@@ -387,16 +434,22 @@ impl Workspace {
     }
 
     /// Goes where something that waits is answered.
-    fn go_to_what_waits(&mut self, waits: &Waits, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_what_waits(
+        &mut self,
+        waits: &Waits,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match waits {
             Waits::Agent(session) => self.select(session.clone(), window, cx),
             Waits::Question(id) => self.go_to_question(*id, window, cx),
+            Waits::Decision(about) => self.open_decision(about.clone(), window, cx),
             Waits::Ready(place) => self.visit(place.clone(), window, cx),
         }
     }
 
-    fn show_all_that_waits(&mut self, cx: &mut Context<Self>) {
-        self.projects.home.unfolded = true;
+    fn show_all_that_waits(&mut self, group: Group, cx: &mut Context<Self>) {
+        self.projects.home.unfolded.push(group);
         self.projects.home.chosen = None;
         cx.notify();
     }
@@ -405,30 +458,40 @@ impl Workspace {
 
     /// What the keyboard goes through, in its order.
     fn targets(&self) -> Vec<Target> {
-        let (shown, more) = self.cards();
-        let cards = shown.into_iter().map(Target::Waits);
-        let more = (more > 0).then_some(Target::More);
+        let blocks = self.blocks(None).into_iter();
+        let waits = blocks.flat_map(|block| {
+            let more = (block.more > 0).then_some(Target::More(block.group));
+            let waits = block.waits.into_iter().map(Target::Waits);
+            waits.chain(more)
+        });
         let projects = self.home_projects().into_iter().map(Target::Project);
-        cards
-            .chain(more)
-            .chain(projects)
-            .chain([Target::Add])
-            .collect()
+        waits.chain(projects).chain([Target::Add]).collect()
     }
 
-    /// What waits that has a card, and how many have none.
-    fn cards(&self) -> (Vec<Waits>, usize) {
-        let mut waits = self.what_waits();
-        let shown = if self.projects.home.unfolded {
-            waits.len()
-        } else if self.beside.room < view::CARDS_SIDE_BY_SIDE {
-            CARDS_IN_A_COLUMN
+    /// What waits in a project, or in all, by block: one with nothing in it
+    /// is not there.
+    fn blocks(&self, project: Option<&str>) -> Vec<Shown> {
+        let all = self.what_waits(project);
+        let most = if self.beside.room < waits::SIDE_BY_SIDE {
+            SHOWN_IN_A_COLUMN
         } else {
-            CARDS
+            SHOWN
         };
-        let more = waits.len().saturating_sub(shown);
-        waits.truncate(waits.len() - more);
-        (waits, more)
+        let blocks = GROUPS.into_iter().map(|group| {
+            let theirs = all.iter().filter(|waits| waits.group() == group);
+            let mut waits: Vec<Waits> = theirs.cloned().collect();
+            let is_whole = self.projects.home.unfolded.contains(&group);
+            // One more is not worth asking for it.
+            let shown = if is_whole || waits.len() <= most + 1 {
+                waits.len()
+            } else {
+                most
+            };
+            let more = waits.len() - shown;
+            waits.truncate(shown);
+            Shown { group, waits, more }
+        });
+        blocks.filter(|block| !block.waits.is_empty()).collect()
     }
 
     /// Takes a key for the page: the arrows go through it, and Enter opens
@@ -452,8 +515,8 @@ impl Workspace {
         let Some(next) = next_target(&targets, at, key) else {
             return matches!(key, "up" | "down" | "left" | "right");
         };
-        let cards = targets.iter().take_while(|it| it.is_card()).count();
-        let row = match next.checked_sub(cards) {
+        let waits = targets.iter().take_while(|it| it.group().is_some());
+        let row = match next.checked_sub(waits.count()) {
             Some(under) => ABOVE + under,
             None => ABOVE - 1,
         };
@@ -473,7 +536,7 @@ impl Workspace {
         self.projects.home.chosen = Some(target.clone());
         match target {
             Target::Waits(waits) => self.go_to_what_waits(waits, window, cx),
-            Target::More => self.show_all_that_waits(cx),
+            Target::More(group) => self.show_all_that_waits(*group, cx),
             Target::Project(project) => {
                 self.reach_again(project, window, cx);
                 self.open_project(project, window, cx);
@@ -520,27 +583,30 @@ impl Workspace {
 }
 
 impl Target {
-    /// Whether it is among the cards at the top.
-    fn is_card(&self) -> bool {
-        matches!(self, Self::Waits(_) | Self::More)
+    /// The block it is in, at the top of the page.
+    fn group(&self) -> Option<Group> {
+        match self {
+            Self::Waits(waits) => Some(waits.group()),
+            Self::More(group) => Some(*group),
+            _ => None,
+        }
     }
 }
 
-/// Where an arrow goes from `at`. The cards are beside one another: left and
-/// right go through them, up and down past them.
+/// Where an arrow goes from `at`: up and down through all there is, left and
+/// right between what is to be decided and the blocks beside it.
 fn next_target(targets: &[Target], at: Option<usize>, key: &str) -> Option<usize> {
-    let cards = targets.iter().take_while(|it| it.is_card()).count();
     let last = targets.len().checked_sub(1)?;
     let Some(at) = at else {
         return matches!(key, "down" | "right" | "up" | "left").then_some(0);
     };
+    let is_decision = |target: &Target| target.group() == Some(Group::ToDecide);
+    let is_beside = |target: &Target| target.group().is_some_and(|it| it != Group::ToDecide);
     match key {
-        "right" if at + 1 < cards => Some(at + 1),
-        "left" if at > 0 && at < cards => Some(at - 1),
-        "down" if at < cards => Some(cards.min(last)),
         "down" if at < last => Some(at + 1),
-        "up" if at == cards && cards > 0 => Some(0),
-        "up" if at > cards => Some(at - 1),
+        "up" => at.checked_sub(1),
+        "right" if is_decision(&targets[at]) => targets.iter().position(is_beside),
+        "left" if is_beside(&targets[at]) => targets.iter().position(is_decision),
         _ => None,
     }
 }
@@ -571,24 +637,38 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_go_through_the_cards_and_then_the_projects() {
+    fn the_arrows_go_through_what_waits_and_then_the_projects() {
         let project = |name: &str| Target::Project(name.to_owned());
-        let card = |id| Target::Waits(Waits::Question(id));
-        let targets = [card(1), card(2), project("a"), project("b"), Target::Add];
+        let asked = |id| Target::Waits(Waits::Question(id));
+        let agent = Target::Waits(Waits::Agent(SessionId::new("1")));
+        let ready = Target::Waits(Waits::Ready(Place::new("a", "fix")));
+        let targets = [
+            asked(1),
+            asked(2),
+            Target::More(Group::ToDecide),
+            ready,
+            agent,
+            project("a"),
+            Target::Add,
+        ];
         let next = |at, key| next_target(&targets, at, key);
         assert_eq!(next(None, "down"), Some(0));
-        assert_eq!(next(Some(0), "right"), Some(1));
-        assert_eq!(next(Some(1), "right"), None);
-        assert_eq!(next(Some(0), "down"), Some(2));
-        assert_eq!(next(Some(2), "up"), Some(0));
-        assert_eq!(next(Some(2), "right"), None);
-        assert_eq!(next(Some(3), "down"), Some(4));
-        assert_eq!(next(Some(4), "down"), None);
+        assert_eq!(next(Some(0), "down"), Some(1));
+        assert_eq!(next(Some(2), "down"), Some(3));
+        assert_eq!(next(Some(4), "down"), Some(5));
+        assert_eq!(next(Some(5), "up"), Some(4));
+        assert_eq!(next(Some(0), "up"), None);
+        assert_eq!(next(Some(6), "down"), None);
+        // From one column to the other.
+        assert_eq!(next(Some(1), "right"), Some(3));
+        assert_eq!(next(Some(4), "left"), Some(0));
+        assert_eq!(next(Some(4), "right"), None);
+        assert_eq!(next(Some(5), "right"), None);
         assert_eq!(next(Some(0), "x"), None);
-        // Without a card, and without a project.
-        assert_eq!(next_target(&targets[2..], Some(0), "up"), None);
-        assert_eq!(next_target(&targets[4..], None, "down"), Some(0));
-        assert_eq!(next_target(&targets[4..], Some(0), "down"), None);
+        // With nothing beside, and with nothing at all.
+        assert_eq!(next_target(&targets[..2], Some(0), "right"), None);
+        assert_eq!(next_target(&targets[6..], None, "down"), Some(0));
+        assert_eq!(next_target(&targets[6..], Some(0), "down"), None);
     }
 
     #[test]

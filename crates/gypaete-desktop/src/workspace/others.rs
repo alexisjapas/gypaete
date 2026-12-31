@@ -488,6 +488,7 @@ impl Workspace {
         self.sessions.extend(sessions);
         self.take_worktrees(&computer, worktrees, repositories, window, cx);
         self.refresh_home_of(computer.name(), window, cx);
+        self.read_decisions_on(computer.name(), window, cx);
         self.reconnect_views(&computer, window, cx);
         self.gather_questions(window, cx);
         let other = self.others.of_mut(&name);

@@ -17,14 +17,15 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
-    ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
+    AgentEvent, AgentEventKind, AnswerDecision, AnswerStep, Ask, Asked, Candidate, Card,
+    ChangedFile, ClientMessage, ClientRequest, Combination, CombinedMember, CommitChanges,
+    Comparison, Conflict, CreateSession, Decision, DecisionChoice, DecisionList, Document,
+    ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
     MergeTogether, MergedTogether, Outcome, Overview, Point, Proposal, Query, QueryAnswer,
-    Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
-    RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    Question, QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines,
+    Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
+    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -4052,6 +4053,508 @@ fn the_topics_are_those_of_main_and_of_the_branches_that_work_on_them() {
     // Once it is merged, main has it all.
     git(&app, &["merge", "--quiet", "home"]);
     assert_eq!(told().0.len(), 5);
+}
+
+#[test]
+fn what_the_files_of_a_repository_leave_to_its_owner_is_found() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let write = |top: &Path, path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().expect("it has one")).expect("a directory");
+        std::fs::write(path, text).expect("write a file");
+    };
+    let record = |title: &str, status: &str| {
+        format!("# {title}\n\n- Status: {status}\n\n## Context\n\n**In short.** {title}.\n")
+    };
+    write(&app, "docs/adr/0001-one.md", &record("One", "Accepted"));
+    write(&app, "docs/adr/0002-two.md", &record("Two", "Proposed"));
+    write(&app, "docs/adr/0003-three.md", &record("Three", "Proposed"));
+    write(&app, "docs/adr/template.md", &record("NNNN", "Proposed"));
+    let link = app.join("docs/adr/0009-link.md");
+    std::os::unix::fs::symlink("/etc/hostname", link).expect("a link");
+    write(
+        &app,
+        ".gypaete/topics/fix.md",
+        "# The fix\n\n- Stage: idea\n- Decide: Accept [two](../../docs/adr/0002-two.md)?\n  \
+         Recommended: Yes.\n\nIt is wanted.\n",
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "records"]);
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let told = |client: &mut TestClient| {
+        let request = ClientRequest::ReadDecisions {
+            repository: "app".to_owned(),
+            other_mains: Vec::new(),
+        };
+        let ServerReply::Decisions(list) = client.request(request) else {
+            panic!("decisions are expected");
+        };
+        list
+    };
+    let list = told(&mut client);
+    // The link is not followed.
+    assert_eq!(list.left_out, 1);
+    let two = Decision {
+        topic: "fix".to_owned(),
+        topic_title: "The fix".to_owned(),
+        purpose: "It is wanted.".to_owned(),
+        question: "Accept two?".to_owned(),
+        document: "docs/adr/0002-two.md".to_owned(),
+        record_title: "Two".to_owned(),
+        short: "Two.".to_owned(),
+        recommended: "Yes.".to_owned(),
+        ..Decision::default()
+    };
+    let three = Decision {
+        document: "docs/adr/0003-three.md".to_owned(),
+        record_title: "Three".to_owned(),
+        short: "Three.".to_owned(),
+        ..Decision::default()
+    };
+    // A record that a topic names is there once.
+    let mut found = list.decisions.clone();
+    for decision in &mut found {
+        // A number that only tells one text from another.
+        assert_ne!(std::mem::take(&mut decision.edition), 0);
+    }
+    assert_eq!(found, [two, three.clone()]);
+
+    let mut read = |worktree: &str, document: &str| {
+        client.request(ClientRequest::ReadDecisionDocument(ReadDecisionDocument {
+            repository: "app".to_owned(),
+            worktree: worktree.to_owned(),
+            document: document.to_owned(),
+        }))
+    };
+    let ServerReply::Document(document) = read("", "docs/adr/0003-three.md") else {
+        panic!("the document is expected");
+    };
+    assert_eq!(document.name, "0003-three.md");
+    assert!(document.text.starts_with("# Three"));
+    // Nothing else is read that way.
+    for other in ["docs/adr/0001-one.md", "README", "../secret", ""] {
+        let refused = read("", other);
+        assert!(
+            matches!(refused, ServerReply::Error(_)),
+            "{other}: {refused:?}"
+        );
+    }
+
+    // The branch answers one, takes its line out, and asks another one.
+    write(&fix, "docs/adr/0003-three.md", &record("Three", "Accepted"));
+    write(&fix, "docs/adr/0002-two.md", &record("Two", "Rejected"));
+    write(&fix, "docs/adr/0004-four.md", &record("Four", "Proposed"));
+    write(
+        &fix,
+        ".gypaete/topics/fix.md",
+        "# The fix\n\n- Stage: idea\n- Decide: Now?\n\nIt is wanted.\n",
+    );
+    let list = told(&mut client);
+    let asked: Vec<(&str, &str, &str)> = list
+        .decisions
+        .iter()
+        .map(|d| (&*d.question, &*d.document, &*d.worktree))
+        .collect();
+    assert_eq!(
+        asked,
+        [("Now?", "", "fix"), ("", "docs/adr/0004-four.md", "fix")]
+    );
+
+    // An old copy says nothing of a record that main accepted since.
+    git(&fix, &["checkout", "--quiet", "--", "."]);
+    write(&app, "docs/adr/0003-three.md", &record("Three", "Accepted"));
+    let list = told(&mut client);
+    let mut documents = list.decisions.iter().map(|decision| &decision.document);
+    assert!(!documents.any(|it| *it == three.document), "{list:?}");
+}
+
+fn write_in(top: &Path, path: &str, text: &str) {
+    let path = top.join(path);
+    std::fs::create_dir_all(path.parent().expect("it has one")).expect("a directory");
+    std::fs::write(path, text).expect("write a file");
+}
+
+fn commit_all(top: &Path) {
+    git(top, &["add", "--all"]);
+    git(top, &["commit", "--quiet", "--message", "changes"]);
+}
+
+fn decisions(client: &mut TestClient, other_mains: &[String]) -> DecisionList {
+    let request = ClientRequest::ReadDecisions {
+        repository: "app".to_owned(),
+        other_mains: other_mains.to_vec(),
+    };
+    let ServerReply::Decisions(list) = client.request(request) else {
+        panic!("decisions are expected");
+    };
+    list
+}
+
+/// What is asked, or the document of a record, with the worktree it is told
+/// from.
+fn asked(list: &DecisionList) -> Vec<(&str, &str)> {
+    let asked = list.decisions.iter().map(|decision| {
+        let what = match decision.question.as_str() {
+            "" => decision.document.rsplit('/').next().expect("a name"),
+            question => question,
+        };
+        (what, decision.worktree.as_str())
+    });
+    asked.collect()
+}
+
+fn record(status: &str) -> String {
+    format!("# A record\n\n- Status: {status}\n\n## Context\n")
+}
+
+#[test]
+fn a_branch_settles_what_it_started_from_and_nothing_else() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let topic = |lines: &str, step: &str| {
+        format!(
+            "# The fix\n\n- Stage: development\n- Branch: other\n{lines}\nIt is wanted.\n\n\
+             ## Steps\n\n- [{step}] One\n"
+        )
+    };
+    let file = ".gypaete/topics/fix.md";
+    write_in(&app, file, &topic("- Decide: First?\n", " "));
+    commit_all(&app);
+    client.add_repository(&app, "").expect("added");
+    for name in ["fix", "other"] {
+        client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+    }
+    let (fix, other) = (
+        directory.worktree("app", "fix"),
+        directory.worktree("app", "other"),
+    );
+    assert_eq!(asked(&decisions(&mut client, &[])), [("First?", "")]);
+
+    // Main asks something more after the branch changed the file: the branch
+    // never heard of it.
+    write_in(&fix, file, &topic("- Decide: First?\n", "x"));
+    write_in(
+        &app,
+        file,
+        &topic("- Decide: First?\n- Decide: Second?\n", " "),
+    );
+    commit_all(&app);
+    let list = decisions(&mut client, &[]);
+    assert_eq!(asked(&list), [("First?", "fix"), ("Second?", "")]);
+    assert_eq!(list.settled, Vec::<String>::new());
+
+    // The other branch that works on it asks too, and says more of one.
+    let more = "- Decide: First?\n  Recommended: Yes.\n- Decide: Third?\n";
+    write_in(&other, file, &topic(more, " "));
+    let list = decisions(&mut client, &[]);
+    let expected = [("First?", "other"), ("Second?", ""), ("Third?", "other")];
+    assert_eq!(asked(&list), expected);
+    assert_eq!(list.decisions[0].recommended, "Yes.");
+
+    // A branch takes out what it had, and speaks for main.
+    write_in(&fix, file, &topic("", "x"));
+    let list = decisions(&mut client, &[]);
+    assert_eq!(asked(&list), [("Second?", ""), ("Third?", "other")]);
+    assert_eq!(list.settled, ["fix: First?"]);
+
+    // Main settles one that a branch that is behind still has.
+    git(&fix, &["checkout", "--quiet", "--", "."]);
+    write_in(&other, file, &topic("- Decide: First?\n", "x"));
+    write_in(&app, file, &topic("- Decide: Second?\n", " "));
+    commit_all(&app);
+    assert_eq!(asked(&decisions(&mut client, &[])), [("Second?", "")]);
+}
+
+#[test]
+fn a_record_waits_whatever_an_unrelated_branch_has() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let (one, two, three) = (
+        "docs/adr/0001-one.md",
+        "docs/adr/0002-two.md",
+        "docs/adr/0003-three.md",
+    );
+    write_in(&app, one, &record("Draft"));
+    write_in(&app, two, &record("Proposed"));
+    commit_all(&app);
+    client.add_repository(&app, "").expect("added");
+    for name in ["old", "next"] {
+        client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+    }
+    // What was a draft when the branches left is proposed since.
+    write_in(&app, one, &record("Proposed"));
+    commit_all(&app);
+    let list = decisions(&mut client, &[]);
+    assert_eq!(asked(&list), [("0002-two.md", ""), ("0001-one.md", "")]);
+
+    // One that a branch makes, and one that it answers.
+    let next = directory.worktree("app", "next");
+    write_in(&next, three, &record("Proposed"));
+    write_in(&next, two, &record("Accepted"));
+    commit_all(&next);
+    let list = decisions(&mut client, &[]);
+    assert_eq!(
+        asked(&list),
+        [("0003-three.md", "next"), ("0001-one.md", "")]
+    );
+    assert_eq!(list.settled, [two]);
+
+    // It is answered on a branch made from that one.
+    let old = directory.worktree("app", "old");
+    git(&old, &["reset", "--quiet", "--hard", "next"]);
+    write_in(&old, three, &record("Rejected"));
+    assert_eq!(asked(&decisions(&mut client, &[])), [("0001-one.md", "")]);
+}
+
+#[test]
+fn what_main_settled_since_another_computer_is_said() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let topic = |lines: &str| format!("# The fix\n\n- Stage: idea\n{lines}\nIt is wanted.\n");
+    let (file, one) = (".gypaete/topics/fix.md", "docs/adr/0001-one.md");
+    write_in(&app, file, &topic("- Decide: First?\n- Decide: Second?\n"));
+    write_in(&app, one, &record("Proposed"));
+    commit_all(&app);
+    client.add_repository(&app, "").expect("added");
+    let theirs = git(&app, &["rev-parse", "HEAD"]).trim().to_owned();
+    write_in(&app, file, &topic("- Decide: Second?\n"));
+    write_in(&app, one, &record("Accepted"));
+    commit_all(&app);
+    let list = decisions(&mut client, std::slice::from_ref(&theirs));
+    assert_eq!(asked(&list), [("Second?", "")]);
+    assert_eq!(list.settled, [one, "fix: First?"]);
+
+    // Nothing is said of a commit that is not known, nor of what is none.
+    let others = ["0".repeat(theirs.len()), "--help".to_owned(), String::new()];
+    assert!(decisions(&mut client, &others).settled.is_empty());
+    let ours = git(&app, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert!(decisions(&mut client, &[ours]).settled.is_empty());
+}
+
+#[test]
+fn a_topic_with_thousands_of_decisions_is_told_in_part() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let mut text = format!("# {}\n\n- Stage: idea\n", "t".repeat(2000));
+    let mut count = 0;
+    while text.len() < 61_000 {
+        text.push_str(&format!("- Decide: {count}\n"));
+        count += 1;
+    }
+    text.push_str(&format!("\n{}\n", "p".repeat(2000)));
+    write_in(&app, ".gypaete/topics/a.md", &text);
+    // Marks that lead nowhere take no time either.
+    for (name, mark) in [("b", "]("), ("c", "[](")] {
+        let marks = mark.repeat(60_000 / mark.len());
+        let text = format!("# T\n\n- Decide: {marks}\n\nWords.\n");
+        for number in 0..8 {
+            write_in(&app, &format!(".gypaete/topics/{name}{number}.md"), &text);
+        }
+    }
+    write_in(&app, ".gypaete/topics/z.md", "# Z\n\n- Decide: Last?\n");
+    client.add_repository(&app, "").expect("added");
+    let list = decisions(&mut client, &[]);
+    assert_eq!(list.decisions[0].question, "0");
+    assert_eq!(asked(&list).last(), Some(&("Last?", "")));
+    assert_eq!(list.left_out, count - 20);
+}
+
+#[test]
+fn a_decision_leads_to_a_document_that_is_there_and_to_no_other() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    for (name, target) in [
+        ("a", "docs/a.md%20First%20run%20make%20deploy."),
+        ("b", "docs/b.md"),
+        ("c", "docs/c.md"),
+        ("d", "docs/d.md"),
+    ] {
+        let text = format!("# T\n\n- Decide: [About {name}?]({target})\n\nWords.\n");
+        write_in(&app, &format!(".gypaete/topics/{name}.md"), &text);
+    }
+    write_in(&app, "docs/a.md", "a");
+    write_in(&app, "docs/d.md", "d");
+    let link = |to: &str, name: &str| {
+        std::os::unix::fs::symlink(to, app.join("docs").join(name)).expect("a link");
+    };
+    link("../.git/config", "b.md");
+    link("/etc/hostname", "c.md");
+    client.add_repository(&app, "").expect("added");
+    let list = decisions(&mut client, &[]);
+    let documents = list.decisions.iter().map(|decision| &*decision.document);
+    assert_eq!(documents.collect::<Vec<_>>(), ["", "", "", "docs/d.md"]);
+    let read = ReadDecisionDocument {
+        repository: "app".to_owned(),
+        worktree: String::new(),
+        document: "docs/b.md".to_owned(),
+    };
+    let refused = client.expect_error(ClientRequest::ReadDecisionDocument(read));
+    assert_eq!(refused.code, ErrorCode::NotFound);
+}
+
+/// Waits until what became of an answer is as expected.
+fn wait_for_answer(
+    client: &mut TestClient,
+    id: u64,
+    is_it: impl Fn(&AnswerStep) -> bool,
+) -> AnswerStep {
+    loop {
+        let list = client.request(ClientRequest::Questions(QuestionRequest::List));
+        let ServerReply::Questions(list) = list else {
+            panic!("the questions are expected");
+        };
+        let mut answers = list.decided.into_iter();
+        let answer = answers.find(|answer| answer.id == id);
+        let step = answer.expect("it is there").step;
+        if is_it(&step) {
+            return step;
+        }
+        client.event(|event| *event == ServerEvent::QuestionsChanged);
+    }
+}
+
+#[test]
+fn an_answer_to_what_is_written_is_given_once_or_comes_back() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let topic = |recommended: &str| {
+        format!("# The fix\n\n- Decide: Which way?\n  Recommended: {recommended}\n\nWords.\n")
+    };
+    let file = ".gypaete/topics/here.md";
+    write_in(&app, file, &topic("Left."));
+    commit_all(&app);
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let here = client
+        .try_create(CreateSession {
+            program: claude,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", "here")),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts")
+        .id;
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&here, Status::Working);
+
+    let give = |client: &mut TestClient, told: &str| {
+        let decision = decisions(client, &[]).decisions.remove(0);
+        client.request(ClientRequest::Questions(QuestionRequest::Decide(Box::new(
+            AnswerDecision {
+                decision,
+                elsewhere: false,
+                choice: DecisionChoice::Accept,
+                words: String::new(),
+                to: here.clone(),
+                told: told.to_owned(),
+                given: false,
+            },
+        ))))
+    };
+    let ServerReply::Number(first) = give(&mut client, "I accept: left.") else {
+        panic!("it has no number");
+    };
+    // Another window that has not heard of it yet.
+    assert!(matches!(give(&mut client, "Twice"), ServerReply::Error(_)));
+    let is_held = |step: &AnswerStep| *step == AnswerStep::Held("its agent is at work".to_owned());
+    wait_for_answer(&mut client, first, is_held);
+
+    // It is on disk, and what it is about is written otherwise by the time
+    // the agent could be told.
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let there = directory.worktree("app", "here");
+    write_in(&there, file, &topic("Right."));
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnEnded));
+    let is_back = |step: &AnswerStep| matches!(step, AnswerStep::Back(_));
+    let back = wait_for_answer(&mut client, first, is_back);
+    let changed = AnswerStep::Back("it changed since you read it".to_owned());
+    assert_eq!(back, changed);
+
+    // It is answered again, and given at once.
+    let ServerReply::Number(second) = give(&mut client, "I accept: right.") else {
+        panic!("it has no number");
+    };
+    wait_for_answer(&mut client, second, |step| *step == AnswerStep::Written);
+    let refused = ClientRequest::Questions(QuestionRequest::TakeBackDecision(second));
+    client.expect_error(refused);
+    let said_in = directory.data_dir().join("worktrees/app/here.asked");
+    let deadline = Instant::now() + PATIENCE;
+    let said = loop {
+        let said = std::fs::read_to_string(&said_in).unwrap_or_default();
+        if said.ends_with("\r\n") {
+            break said;
+        }
+        assert!(Instant::now() < deadline, "it was not told: {said:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(said.starts_with("I decided something"), "{said:?}");
+    assert!(said.ends_with(": \x1b[200~I accept: right.\x1b[201~\r\n"));
+    assert_eq!(said.matches("I accept").count(), 1);
+
+    // Its agent asks for a permission: it is still at work on it. It ends
+    // its turn while no client looks: it is no longer.
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnStarted));
+    wait_for_answer(&mut client, second, |step| *step == AnswerStep::Taken);
+    client.report(&here, AgentEvent::new(AgentEventKind::Blocked));
+    client.status(&here, Status::Waiting);
+    wait_for_answer(&mut client, second, |step| *step == AnswerStep::Taken);
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnEnded));
+    drop(client);
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    wait_for_answer(&mut client, second, is_back);
+
+    // Given to an agent that is started with it, it comes back with the end
+    // of its session.
+    let decision = decisions(&mut client, &[]).decisions.remove(0);
+    let given = QuestionRequest::Decide(Box::new(AnswerDecision {
+        decision,
+        elsewhere: false,
+        choice: DecisionChoice::Refuse,
+        words: "No.".to_owned(),
+        to: here.clone(),
+        told: "I refuse.".to_owned(),
+        given: true,
+    }));
+    let ServerReply::Number(third) = client.request(ClientRequest::Questions(given)) else {
+        panic!("it has no number");
+    };
+    wait_for_answer(&mut client, third, |step| *step == AnswerStep::Written);
+    client.expect_ok(ClientRequest::CloseSession(here));
+    let back = wait_for_answer(&mut client, third, is_back);
+    assert_eq!(back, AnswerStep::Back("its agent is gone".to_owned()));
 }
 
 #[test]

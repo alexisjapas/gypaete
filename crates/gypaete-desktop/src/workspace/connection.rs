@@ -232,6 +232,8 @@ impl Workspace {
         self.reconnect_review(cx);
         self.list_questions(window, cx);
         self.refresh_project(window, cx);
+        // Those of the other computers are asked for as they answer.
+        self.read_decisions_on(None, window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
         self.list_usage(window, cx);

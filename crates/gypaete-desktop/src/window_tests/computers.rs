@@ -5,10 +5,14 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
-use gypaete_client::{Ask, Client, Query, RuntimeDir};
+use gypaete_client::{
+    AnswerDecision, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query, RuntimeDir,
+    SessionId,
+};
 use gypaete_daemon::{Daemon, DaemonConfig};
 
 use super::{Harness, git, repository};
@@ -799,4 +803,224 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
         window.others.computers.is_empty()
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+}
+
+/// Has both computers have the repository `app`: a client of this one, the
+/// other one, and the folder on each.
+fn both_have_app(harness: &mut Harness) -> (Client, Desktop, PathBuf, PathBuf) {
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let place = harness.connector.runtime_dir.path().to_path_buf();
+    let mine = place.join("app");
+    make_repository(&mine, None);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let here = Client::connect(&socket, "test", |_| {}).expect("connect");
+    here.add_repository(&mine.to_string_lossy(), "")
+        .expect("added");
+    let desktop = Desktop::start(harness);
+    let theirs = place.join("desktop-app");
+    make_repository(&theirs, Some(&mine));
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    harness.wait_for_window("both are one project", |window| {
+        window.answers("desktop/app") && window.others.same.contains_key("desktop/app")
+    });
+    (here, desktop, mine, theirs)
+}
+
+fn topic(top: &Path, name: &str, lines: &str) {
+    std::fs::create_dir_all(top.join(".gypaete/topics")).expect("a folder");
+    let text = format!("# Fix\n\n- Stage: idea\n{lines}\nWords.\n");
+    std::fs::write(top.join(format!(".gypaete/topics/{name}.md")), text).expect("written");
+}
+
+/// The user comes back to the window, long after.
+fn look_again(harness: &mut Harness) {
+    harness.cx.advance_clock(Duration::from_secs(61));
+    harness.act(|window, w, cx| window.read_old_decisions(w, cx));
+}
+
+/// Both computers have the repository, and each decision is there once,
+/// whichever of them has it.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_waits_on_both_computers_is_there_once() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    // The same on both, one on each, and one in a worktree of the other.
+    let both = "- Decide: Both?\n";
+    topic(&mine, "all", &format!("{both}- Decide: Here?\n"));
+    topic(&theirs, "all", &format!("{both}- Decide: There?\n"));
+    let create = gypaete_client::CreateSession {
+        worktree: Some(gypaete_client::InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    desktop
+        .client
+        .create_session(create)
+        .expect("it starts there");
+    let worktrees = desktop.client.list_worktrees("app").expect("listed");
+    let fix = worktrees.iter().find(|known| known.name == "fix");
+    let fix = std::path::PathBuf::from(&fix.expect("it is there").path);
+    topic(&fix, "fix", "- Decide: On a branch there?\n");
+    let told = |harness: &mut Harness, expected: &'static [&'static str]| {
+        harness.wait_for_window("what waits is as expected", move |window| {
+            window.decisions_are_read() && window.decisions_told(Some("app")) == expected
+        });
+    };
+    harness.wait_for_window("its worktree is listed", |window| {
+        let mut known = window.worktrees.iter();
+        known.any(|known| known.repository == "desktop/app" && known.name == "fix")
+    });
+    look_again(&mut harness);
+    told(
+        &mut harness,
+        &["Both?", "Here?", "There?", "On a branch there?"],
+    );
+
+    // Decided on this one, on the branch that works on it, it is not asked
+    // for the other, which has not heard of it.
+    let branches = "- Branch: all\n";
+    topic(&mine, "all", &format!("{branches}{both}- Decide: Here?\n"));
+    git(&mine, &["add", "--all"]);
+    git(&mine, &["commit", "--quiet", "--message", "Ask"]);
+    let tree = mine.with_file_name("app-all");
+    let add = ["worktree", "add", "--quiet", "-b", "all"];
+    let path = tree.to_string_lossy().into_owned();
+    assert!(git_succeeds(&mine, &[&add[..], &[&path]].concat()));
+    topic(&tree, "all", &format!("{branches}- Decide: Here?\n"));
+    look_again(&mut harness);
+    told(&mut harness, &["Here?", "There?", "On a branch there?"]);
+}
+
+/// Starts an agent for `app` on a computer, and has it take the answer to
+/// what is written there.
+fn answered_by_an_agent(on: &Client) -> SessionId {
+    let create = CreateSession {
+        worktree: Some(InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    let session = on.create_session(create).expect("it starts").id;
+    let mut written = on.read_decisions("app", &[]).expect("read").decisions;
+    let answer = AnswerDecision {
+        decision: written.remove(0),
+        elsewhere: false,
+        choice: DecisionChoice::Words,
+        words: "Yes".to_owned(),
+        to: session.clone(),
+        told: "Yes".to_owned(),
+        given: true,
+    };
+    on.decide(answer).expect("it is taken");
+    session
+}
+
+/// Draws for a while, for what does not end to be seen.
+fn go_on(harness: &mut Harness) {
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(20));
+        harness.draw();
+    }
+}
+
+/// An answer comes back on one of two computers while the other one takes
+/// long to say what is written there.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_answers_late_holds_nothing_up() {
+    const LATE: Duration = Duration::from_secs(1000);
+    let mut harness = Harness::start("printf one; cat");
+    let (here, desktop, mine, _) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&here);
+    let is_out = |window: &Workspace| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    };
+    harness.wait_for_window("an agent has it", is_out);
+    go_on(&mut harness);
+
+    // The agent was at work here: what is written here is enough.
+    let readings = |harness: &mut Harness| {
+        harness.act_for(|window| (window.readings_of("app"), window.readings_of("desktop/app")))
+    };
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", LATE));
+    let before = readings(&mut harness);
+    here.close_session(&session).expect("closed");
+    harness.wait_for_window("it waits again", waits);
+    go_on(&mut harness);
+    let after = readings(&mut harness);
+    assert!(!harness.act_for(|window| window.decisions_are_read()));
+    // Once for the answer, and once for the session that is gone.
+    assert!(after.0 - before.0 <= 2, "{before:?}, then {after:?}");
+    assert_eq!(after.1 - before.1, 1, "{before:?}, then {after:?}");
+    assert!(harness.act_for(|window| waits(window)));
+
+    // Nor is it asked again and again once it has answered.
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(LATE);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    go_on(&mut harness);
+    let last = readings(&mut harness);
+    assert!(last.0 - after.0 <= 2, "{after:?}, then {last:?}");
+    assert!(last.1 - after.1 <= 2, "{after:?}, then {last:?}");
+    drop(desktop);
+}
+
+/// The agent was at work on the computer that is late: only that one knows
+/// whether the answer was written down, and it is waited for a moment.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_had_the_answer_is_not_waited_for_without_end() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    topic(&theirs, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&desktop.client);
+    harness.wait_for_window("an agent has it", |window| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    });
+    go_on(&mut harness);
+
+    let late = Duration::from_secs(1000);
+    harness.act(move |window, _, _| window.delay_decisions("desktop/app", late));
+    desktop.client.close_session(&session).expect("closed");
+    harness.wait_for_window("its answer came back", |window| {
+        let given = window.answers_given();
+        matches!(given[..], [gypaete_client::AnswerStep::Back(_)])
+    });
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(9));
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(2));
+    harness.wait_for_window("it waits again", waits);
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(late);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
 }

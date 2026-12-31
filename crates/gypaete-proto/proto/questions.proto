@@ -4,6 +4,8 @@ syntax = "proto3";
 
 package gypaete;
 
+import "decisions.proto";
+
 // What agents ask the user, and what the user follows. What is changed is
 // answered once it is on disk; the clients that subscribed are then told
 // (`QuestionsChanged`).
@@ -34,6 +36,12 @@ message QuestionRequest {
     // The agent of a session takes back a question it asked, which is still
     // open. Reply: `Ok`.
     Withdraw withdraw = 11;
+    // The user decided something that is written in the files of a
+    // repository. Reply: `Number`, that of the answer.
+    AnswerDecision decide = 12;
+    // The answer of this number is not to be given after all. Refused once
+    // it is. Reply: `Ok`.
+    uint64 take_back_decision = 13;
   }
 }
 
@@ -190,6 +198,10 @@ message Question {
   // The file of its document was no longer what was asked, the last time
   // the turn of its agent ended: the text that is kept is the one asked.
   bool document_changed = 18;
+  // The agent that has the answer, or that heard it in its terminal, is no
+  // longer at work since: what the answer is about was written down by now,
+  // or is not going to be.
+  bool let_go = 19;
 }
 
 message FollowUp {
@@ -246,6 +258,8 @@ message QuestionList {
   repeated FollowUp follow_ups = 2;
   // In the order they were told.
   repeated Sheet sheets = 3;
+  // What the user answered to what is written, in the order they did.
+  repeated DecisionAnswer decided = 4;
 }
 
 // Sent to the clients that subscribed: something was asked, answered,

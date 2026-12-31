@@ -19,10 +19,10 @@
 use std::sync::Arc;
 
 use gypaete_client::{
-    AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
-    WorktreeChanges, WorktreeInfo,
+    AgentInfo, AnswerDecision, ChangedLines, Client, ClientError, CommitChanges, Comparison,
+    CreateSession, DecisionList, Document, Overview, QueryAnswer, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
+    RepositoryInfo, SessionId, SessionInfo, StartSession, WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -178,6 +178,11 @@ impl Computer {
             sheet.id = self.number(sheet.id);
             session(&mut sheet.session);
             sheet.repository = self.named(&sheet.repository);
+        }
+        for answer in &mut list.decided {
+            answer.id = self.number(answer.id);
+            answer.to = self.session(&answer.to);
+            answer.repository = self.named(&answer.repository);
         }
     }
 }
@@ -467,6 +472,40 @@ impl Daemons {
     pub(crate) fn read_overview(&self, repository: &str) -> Result<Overview, ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.read_overview(repository)
+    }
+
+    pub(crate) fn read_decisions(
+        &self,
+        repository: &str,
+        other_mains: &[String],
+    ) -> Result<DecisionList, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_decisions(repository, other_mains)
+    }
+
+    /// Gives an answer to the daemon of the session it is for, and returns
+    /// its number.
+    pub(crate) fn decide(&self, answer: AnswerDecision) -> Result<u64, ClientError> {
+        let computer = self.computer(computer_of(answer.to.as_str()));
+        let (client, to) = self.of_session(&answer.to)?;
+        let id = client.decide(AnswerDecision { to, ..answer })?;
+        Ok(computer.number(id))
+    }
+
+    pub(crate) fn take_back_decision(&self, id: u64) -> Result<(), ClientError> {
+        let (client, _, id) = self.of_number(id)?;
+        client.take_back_decision(id)
+    }
+
+    pub(crate) fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let (client, repository) = self.of_name(&read.repository)?;
+        client.read_decision_document(ReadDecisionDocument {
+            repository: repository.to_owned(),
+            ..read
+        })
     }
 
     pub(crate) fn list_changes(

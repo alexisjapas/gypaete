@@ -12,14 +12,14 @@ use super::*;
 
 /// A project: its name, what its README says, how much was committed how
 /// many days ago, and its topics, with their stage and what they need.
-struct Made {
-    name: &'static str,
-    readme: &'static str,
-    commits: &'static [(u64, usize)],
-    topics: &'static [(&'static str, &'static str, &'static str, &'static str)],
+pub(super) struct Made {
+    pub(super) name: &'static str,
+    pub(super) readme: &'static str,
+    pub(super) commits: &'static [(u64, usize)],
+    pub(super) topics: &'static [(&'static str, &'static str, &'static str, &'static str)],
 }
 
-const HARBOR: Made = Made {
+pub(super) const HARBOR: Made = Made {
     name: "harbor",
     readme: "# Harbor\n\nWho is moored where, for a small marina. It runs on one computer.\n",
     commits: &[(9, 2), (8, 5), (7, 9), (6, 12), (5, 3), (1, 2), (0, 4)],
@@ -36,7 +36,7 @@ const HARBOR: Made = Made {
     ],
 };
 
-const LANTERN: Made = Made {
+pub(super) const LANTERN: Made = Made {
     name: "lantern",
     readme: "# Lantern\n\nA quiet game about a lighthouse, played with one hand\n",
     commits: &[(12, 1), (4, 2), (1, 3)],
@@ -47,7 +47,7 @@ const LANTERN: Made = Made {
     ],
 };
 
-const QUARRY: Made = Made {
+pub(super) const QUARRY: Made = Made {
     name: "quarry",
     readme: "# Quarry\n\nStones and their densities.\n",
     commits: &[(75, 3), (60, 1)],
@@ -58,7 +58,7 @@ const QUARRY: Made = Made {
 };
 
 /// A repository with what it is made of, that the daemon knows.
-fn make(harness: &mut Harness, made: &Made) -> PathBuf {
+pub(super) fn make(harness: &mut Harness, made: &Made) -> PathBuf {
     let top = harness.connector.runtime_dir.path().join(made.name);
     std::fs::create_dir_all(&top).expect("create the repository");
     git(&top, &["init", "--quiet", "--initial-branch", "main"]);
@@ -83,7 +83,7 @@ fn make(harness: &mut Harness, made: &Made) -> PathBuf {
 }
 
 /// Puts what is in the folder in the last commit, which keeps its date.
-fn amend_with_all(top: &Path) {
+pub(super) fn amend_with_all(top: &Path) {
     git(top, &["add", "--all"]);
     let date = std::process::Command::new("git")
         .arg("-C")
@@ -117,21 +117,21 @@ fn add(harness: &mut Harness, top: &Path, name: &str) {
     });
 }
 
-fn start(harness: &mut Harness) {
+pub(super) fn start(harness: &mut Harness) {
     harness.resize(1160., 720.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });
 }
 
-fn wait_until_read(harness: &mut Harness, count: usize) {
+pub(super) fn wait_until_read(harness: &mut Harness, count: usize) {
     harness.wait_for_window("the projects are read", move |window| {
         window.home_told().len() == count && window.home_reads() == (0, 0)
     });
     harness.draw();
 }
 
-fn ask(harness: &mut Harness, tab: &SessionId, title: &str) -> u64 {
+pub(super) fn ask(harness: &mut Harness, tab: &SessionId, title: &str) -> u64 {
     let ask = Ask {
         title: title.to_owned(),
         context: "There are two.".to_owned(),
@@ -293,23 +293,21 @@ fn what_waits_in_any_project_is_a_click_away() {
     harness.press("down");
     harness.press("right");
     harness.press("enter");
-    let wanted = blocked.clone();
-    harness.wait_for_window("the agent that cannot go on is shown", move |window| {
-        window.selected() == Some(&wanted) && !window.in_page()
-    });
-    harness.press("ctrl-shift-h");
-    harness.press("down");
-    harness.press("right");
-    harness.press("right");
-    harness.press("enter");
     let wanted = place.clone();
     harness.wait_for_window("what is ready is shown", move |window| {
         window.place == wanted && !window.in_page()
     });
     harness.press("ctrl-shift-h");
     harness.press("down");
+    harness.press("right");
     harness.press("down");
-    harness.press("down");
+    harness.press("enter");
+    let wanted = blocked.clone();
+    harness.wait_for_window("the agent that cannot go on is shown", move |window| {
+        window.selected() == Some(&wanted) && !window.in_page()
+    });
+    harness.press("ctrl-shift-h");
+    harness.press("down down down down down");
     harness.press("enter");
     harness.wait_for_window("the second project is shown", |window| {
         window.project_shown() == Some("lantern")
@@ -537,12 +535,12 @@ fn fifteen_projects_are_read_two_at_a_time() {
         "fifteen projects read in {} ms",
         began.elapsed().as_millis()
     );
-    assert!(is_drawn(&mut harness, "waits:more"));
+    assert!(is_drawn(&mut harness, "waits:more-to-merge"));
     show(&mut harness, "home-fifteen", ALL);
-    harness.click_on("waits:more");
-    assert!(!is_drawn(&mut harness, "waits:more"));
+    harness.click_on("waits:more-to-merge");
+    assert!(!is_drawn(&mut harness, "waits:more-to-merge"));
     // From its end, back to its top.
-    for _ in 0..20 {
+    for _ in 0..40 {
         harness.press("down");
     }
     harness.wait_for_window("the end is seen", |window| {

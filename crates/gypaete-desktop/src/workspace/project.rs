@@ -25,7 +25,7 @@ mod topics;
 mod view;
 
 pub(super) use home::HOME_CELL;
-pub(super) use view::{NAME_PADDING, name_shown};
+pub(super) use view::{AROUND, NAME_PADDING, WIDE, name_shown};
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -239,6 +239,7 @@ impl Workspace {
         self.projects.open = false;
         self.projects.from = None;
         self.projects.home.leave();
+        self.decisions.leave();
     }
 
     /// Opens the page of a project. A repository the daemon does not list,
@@ -299,12 +300,14 @@ impl Workspace {
         if self.home_open() {
             self.refresh_home(window, cx);
         } else if let Some(repository) = self.project_open().map(str::to_owned) {
+            self.read_decisions([repository.clone()], window, cx);
             self.read_project(repository, window, cx);
         }
     }
 
     /// The user is back at the window: what is shown may have changed.
     pub(super) fn refresh_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_old_decisions(window, cx);
         if self.home_open() {
             self.refresh_what_is_old(window, cx);
         } else {
@@ -390,6 +393,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.read_decisions_where_it_changed(computer, before, window, cx);
         if self.home_open() {
             self.refresh_home_where_it_changed(computer, before, window, cx);
         } else if self
@@ -408,8 +412,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let project = self.others.shown_as(repository).to_owned();
+        if !project.is_empty() {
+            self.read_decisions([project.clone()], window, cx);
+        }
         if self.home_open() {
-            let project = self.others.shown_as(repository).to_owned();
             self.read_for_home([project], window, cx);
         } else if self.project_open() == Some(repository) {
             self.refresh_project(window, cx);
