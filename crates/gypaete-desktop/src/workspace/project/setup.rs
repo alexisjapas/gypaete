@@ -694,15 +694,10 @@ impl Workspace {
             let words = small("Being done…").ours().text_color(look.colors.dim);
             return Some(words.into_any_element());
         }
-        // What is under way is not to be done a second time by mistake.
-        let main = line.under_way.is_empty();
+        // What is under way, or in place, is not to be changed by mistake.
+        let main = line.under_way.is_empty() && line.state != SetupState::InPlace;
         let (key, seen) = (line.key.clone(), direct.seen.clone());
-        let words = if main {
-            direct.label.clone()
-        } else {
-            format!("{} again", direct.label)
-        };
-        let settle = button("setup-settle", words, main, look)
+        let settle = button("setup-settle", direct.label.clone(), main, look)
             .named(&self.drawn, || "setup-settle".to_owned())
             .relative()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -724,7 +719,8 @@ impl Workspace {
             return None;
         }
         let words = format!("Go to {}", line.under_way);
-        let go = button("setup-worktree", words, true, look)
+        let main = line.state != SetupState::InPlace;
+        let go = button("setup-worktree", words, main, look)
             .named(&self.drawn, || "setup-worktree".to_owned())
             .relative()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

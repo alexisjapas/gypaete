@@ -278,3 +278,43 @@ fn a_version_is_marked_once_the_user_agreed_to_what_is_shown() {
     assert!(there.contains("refs/tags/v0.4.2"), "{there}");
     show_whole(&mut harness, "setup-version-marked");
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_an_agent_wrote_can_be_kept_on_this_computer_only() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1160., 1900.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let harbour = add_a_repository(&mut harness, "harbour");
+    write(&harbour, FILES);
+    let rules = harbour.with_file_name("rules");
+    let there = rules.display().to_string();
+    git(
+        &harbour,
+        &["worktree", "add", "--quiet", "-b", "review-rules", &there],
+    );
+    std::fs::write(
+        rules.join(".gypaete/review"),
+        "A tide is never told without its harbour.\nHours are those of the harbour, not of the \
+         reader.\n",
+    )
+    .expect("written");
+    open_the_page(&mut harness, "harbour");
+    open_the_setup(&mut harness);
+    harness.click_on("setup:review");
+    harness.wait_for_window("where it is written is told", |window| {
+        window.setup_under_way("review") == "rules"
+    });
+    show_whole(&mut harness, "setup-keep");
+    harness.click_on("setup-settle");
+    wait_for_line(&mut harness, "review", SetupState::InPlace, false);
+    harness.wait_for_window("it is done", |window| {
+        window.setup_settled().is_some_and(|(_, done)| done)
+    });
+    assert!(!harbour.join(".gypaete/review").exists());
+    show_whole(&mut harness, "setup-kept");
+    harness.click_on("setup-settle");
+    wait_for_line(&mut harness, "review", SetupState::Missing, false);
+}
