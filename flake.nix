@@ -381,8 +381,7 @@
         pkgs:
         let
           project = mkProject pkgs;
-        in
-        {
+
           default = pkgs.mkShell {
             packages = [
               project.toolchain
@@ -451,7 +450,39 @@
               esac
             '';
           };
+        in
+        {
+          inherit default;
         }
+        # The SDK has an emulator for this system only.
+        // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
+          let
+            android = import ./nix/android.nix {
+              inherit nixpkgs;
+              inherit (pkgs.stdenv.hostPlatform) system;
+            };
+          in
+          {
+            # `nix develop path:.#android`: the same shell, with what the client
+            # for the phone is built with (ADR 0008).
+            android = default.overrideAttrs (
+              shell:
+              {
+                nativeBuildInputs = [
+                  (project.toolchain.override {
+                    targets = [
+                      "aarch64-linux-android"
+                      "x86_64-linux-android"
+                    ];
+                  })
+                ]
+                ++ android.packages
+                ++ shell.nativeBuildInputs;
+              }
+              // android.environment
+            );
+          }
+        )
       );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);

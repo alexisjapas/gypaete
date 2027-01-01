@@ -17,6 +17,7 @@ gypaete-daemon = { path = "crates/gypaete-daemon" }
 gypaete-eye = { path = "crates/gypaete-eye" }
 gypaete-git = { path = "crates/gypaete-git" }
 gypaete-host = { path = "crates/gypaete-host" }
+gypaete-link = { path = "crates/gypaete-link" }
 gypaete-marble = { path = "crates/gypaete-marble" }
 gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }

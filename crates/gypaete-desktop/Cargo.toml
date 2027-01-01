@@ -38,6 +38,8 @@ ttf-parser = "0.25"
 [dev-dependencies]
 # The daemon in the test process, with session hosts on threads.
 gypaete-daemon.workspace = true
+# A phone, which runs the link in its application.
+gypaete-link.workspace = true
 # A daemon of an earlier version, which the tests stand in for.
 gypaete-proto.workspace = true
 # Headless windows with real text shaping and GPU rendering, for the

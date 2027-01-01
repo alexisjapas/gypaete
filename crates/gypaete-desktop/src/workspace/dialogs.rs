@@ -401,6 +401,17 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
+            Said::ForgettingComputer(name) if self.is_a_phone(name) => Question {
+                title: format!("Forget {name}?"),
+                first: None,
+                text: "This phone gets in no more from now on, and its connections end. Only a \
+                       new pairing, in front of this computer, brings it back."
+                    .to_owned(),
+                agree: Some("Forget phone"),
+                takes_away: true,
+                refuse: "Keep it",
+                tick: None,
+            },
             Said::ForgettingComputer(name) => Question {
                 title: format!("Forget {name}?"),
                 first: None,

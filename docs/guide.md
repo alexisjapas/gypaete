@@ -1036,7 +1036,7 @@ Once they are paired, the window of each shows the other too:
   no connection either way and nothing sent on the network, until you choose
   another, also when the computer starts again. Below are the computers
   paired with it. The menu of each has "Disconnect", which refuses it both
-  ways until "Connect", without pairing again, and "Forget computer", which
+  ways until "Connect", without pairing again, and "Forget", which
   asks first and is for good: only a new pairing, in front of both, brings
   it back. The other computer says which it was, disconnected, forgotten or
   offline, unless it was away when you forgot it and comes through a relay.
@@ -1053,6 +1053,44 @@ Once they are paired, the window of each shows the other too:
   program, with the commit it was built from.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
+
+## From your phone
+
+An application for Android shows what waits for you on your computers, and lets
+you answer. It is built from this repository: see
+[CONTRIBUTING.md](../CONTRIBUTING.md#the-application-for-android). The computer
+stays where you work: nothing is started from the phone.
+
+- **To pair it**, open the page "Computers" on the computer and choose "Pair a
+  phone", or type `gypaete pair --phone`. On the phone, choose "Pair a computer"
+  and point it at the code. Both show six digits: say on the computer that they
+  are the same. The code serves once and lasts two minutes. Without a camera,
+  "Copy the line" on the computer gives what to paste on the phone. A phone can
+  be paired with several computers.
+- **Away from home**, it reaches the computers that
+  [are reached from anywhere](#from-anywhere), through the same relays.
+- It opens on **what waits for you**, on all your computers: the agents that ask
+  for a permission, their questions, and the work that is ready. Below are the
+  projects, with the state of each agent, and the terminals.
+- **A permission** is answered in the terminal of the agent, where all of the
+  command is shown: the keys a phone lacks are under it, the numbers, the arrows,
+  Enter, Escape. While an agent waits for such an answer, the box to write in is
+  closed, so that what you write is not taken for a yes.
+- **A question** has its choices, room for your own words, and the document to
+  read first, as in the window.
+- **Work that is ready** has its card and what the reviewer found. "Merge" is
+  there when it was reviewed, no point is left open, its agent asks nothing and
+  it has all of the main branch. Otherwise it says why, and it is merged on the
+  computer. Nothing is pushed from the phone. Projects that merge by pull request
+  are merged on the computer.
+- A terminal takes the size of the phone while you use it there, and that of the
+  window when you come back to it.
+- **The phone is connected only while the application is on its screen**, and
+  nobody can connect to it. So it does not tell you of anything while it is in
+  your pocket: there are no notifications yet.
+- **A paired phone can do what you can at the keyboard.** If you lose it, forget
+  it on each of your computers, on the page "Computers" or with `gypaete computer
+  forget <name>`: it gets in no more. "Disconnect" refuses it for a while.
 
 ## Settings and environment
 

@@ -1646,3 +1646,68 @@ fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
         "{error}"
     );
 }
+
+/// A phone is paired from the page: the window shows the code it reads, then
+/// the digits, and lists it apart from the computers (ADR 0070).
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_phone_is_paired_from_the_page_and_listed_apart() {
+    use crate::workspace::PairingStep;
+
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 900.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let (_, port) = ports();
+    // Apart from those of the other tests, which may run at the same time.
+    let _desktop = RealLink::start(&here.join("desktop"), &here, port + 4_000);
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("a phone can be paired", |window| {
+        window.drawn.at("pair-phone").is_some()
+    });
+    harness.picture("computers-no-phone");
+    harness.click_on("pair-phone");
+    let step = |window: &Workspace| {
+        let pairing = window.others.pairing.as_ref();
+        pairing.map(|pairing| pairing.step.clone())
+    };
+    harness.wait_for_window("the code is shown", |window| {
+        window.drawn.at("phone-code").is_some()
+    });
+    harness.picture("computers-phone-code");
+    let Some(PairingStep::Waiting { line }) = harness.act_for(step) else {
+        panic!("a line in the code");
+    };
+
+    let root = here.join("phone");
+    std::fs::create_dir_all(root.join("data")).expect("create its directory");
+    for_the_user_alone(&root.join("data"), 0o700);
+    let runtime = RuntimeDir::new(root.join("run"));
+    let phone = gypaete_link::PhoneLink::start(runtime.clone(), root.join("data"), "Pixel 9")
+        .expect("the link of the phone");
+    let _joining =
+        gypaete_client::Pairing::join(&runtime, Path::new(""), &line, |_| {}).expect("it joins");
+    harness.wait_for_window("the digits are shown", |window| {
+        matches!(step(window), Some(PairingStep::Code { .. }))
+    });
+    harness.picture("computers-phone-digits");
+    harness.click_on("code-same");
+    harness.wait_for_window("it is listed", |window| {
+        matches!(step(window), Some(PairingStep::Paired(_)))
+            && window.drawn.at("computer-menu:Pixel-9").is_some()
+    });
+    harness.act_for(|window| {
+        assert!(window.others.computers.is_empty(), "it is no computer");
+        assert!(window.is_a_phone("Pixel-9"));
+    });
+    harness.click_on("pairing-cancel");
+    // The link opens its port again, for the relay it is to use from now on.
+    harness.wait_for_window("it lets the phone in", |window| {
+        let link = window.others.link.as_ref();
+        link.is_some_and(|link| link.accepting && link.trouble.is_none())
+    });
+    harness.picture("computers-phone");
+    drop(phone);
+}

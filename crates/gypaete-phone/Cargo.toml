@@ -1,0 +1,53 @@
+[package]
+name = "gypaete-phone"
+description = "What the client for the phone is built on: the computers it follows and their terminals, for Kotlin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Those of the workspace, but for `unsafe_code`: what UniFFI writes exports
+# functions by their name, which counts as unsafe. Nothing written here is.
+[lints.rust]
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[lib]
+# The first is what the application loads, the second what the tests use.
+crate-type = ["cdylib", "lib"]
+
+[features]
+# The program that writes the Kotlin side of the interface.
+bindings = ["uniffi/cli"]
+
+[[bin]]
+name = "gypaete-phone-bindings"
+path = "src/bindings.rs"
+required-features = ["bindings"]
+
+[dependencies]
+gypaete-client.workspace = true
+gypaete-link.workspace = true
+gypaete-proto.workspace = true
+gypaete-term.workspace = true
+
+log.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The interface for Kotlin, and for Swift one day (ADR 0008).
+uniffi = "0.33"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# What is logged goes where Android has it read.
+android_logger = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+gypaete-daemon.workspace = true
