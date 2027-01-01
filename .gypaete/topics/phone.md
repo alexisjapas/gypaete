@@ -33,7 +33,7 @@ By the owner, on 2026-12-31:
 ## Where it stands
 
 The application is there, tried on an emulator with Android 16. It is paired by a
-code it reads (ADR-0070, proposed). Permissions are answered in the terminal of
+code it reads (ADR-0070). Permissions are answered in the terminal of
 the agent, where the command is shown whole. A merge is offered for what was
 reviewed with nothing left open, and pushes nothing.
 

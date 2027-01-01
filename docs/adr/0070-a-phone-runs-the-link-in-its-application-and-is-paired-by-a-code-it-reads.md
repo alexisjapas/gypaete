@@ -1,6 +1,6 @@
 # ADR-0070: A phone runs the link in its application, and is paired by a code it reads
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2027-01-01
 - Refines: [ADR-0008](0008-android-client-on-shared-rust-core.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
