@@ -218,27 +218,28 @@ impl Registry {
     }
 
     /// Starts an agent with the model and the effort that the user chose, on
-    /// the message that is its only argument.
-    pub(super) fn create_chosen(&mut self, request: Request, mut create: CreateSession) {
+    /// the message that is its only argument. Returns whether it is on its way,
+    /// as [`Self::create`] does.
+    pub(super) fn create_chosen(&mut self, request: Request, mut create: CreateSession) -> bool {
         let choice = create.choice.take().unwrap_or_default();
         let agent = match checked_choice(&choice) {
             Ok(agent) => agent,
             Err(error) => {
                 self.reply(request, ServerReply::Error(error));
-                return;
+                return false;
             }
         };
         let [message] = &create.args[..] else {
             let why = "an agent that is chosen is started on one message, and nothing else";
             self.fail(request, ErrorCode::Invalid, why);
-            return;
+            return false;
         };
         let create = CreateSession {
             args: agent.first_request(&choice.model, &choice.effort, message),
             agent: agent.name().to_owned(),
             ..create
         };
-        self.create(request, create, false);
+        self.create(request, create, false)
     }
 
     /// Starts what an agent proposed: the user said so. It is started once,

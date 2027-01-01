@@ -46,20 +46,22 @@ pub use gypaete_proto::local::{
 pub use gypaete_proto::software;
 pub use gypaete_proto::{
     Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, AnswerDecision,
-    AnswerStep, Apart, Approval, Ask, Asked, Audience, BranchOverview, Candidate, Card,
-    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Check, CheckLog, CheckOutcome,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision,
-    DecisionAnswer, DecisionChoice, DecisionList, Discussion, DiscussionWords, Document, ErrorCode,
-    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak, LeakSettings,
-    Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether, NamedTest,
-    OpenPullRequest, OtherMain, Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer,
-    Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question,
-    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
-    Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
-    SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
-    TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
+    AnswerStep, Apart, Approval, Ask, Asked, Audience, Auto, AutoRequest, AutoRun, AutoState,
+    AutoStep, AutoTopic, BeginAuto, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
+    ChangedLines, ChangedScene, Check, CheckLog, CheckOutcome, Combination, CombinedMember,
+    CommitChanges, Comparison, Conflict, CreateSession, Decision, DecisionAnswer, DecisionChoice,
+    DecisionList, Discussion, DiscussionWords, Document, ErrorCode, Exit, FileChange, FileExtent,
+    FollowUp, ForeseenTopic, Handover, HandoverStep, InWorktree, Leak, LeakSettings, Leaks,
+    LineChange, LookForLeaks, Looked, MOST_OF_A_BATCH, MainBranch, MergeTogether, MergedTogether,
+    NamedTest, OpenPullRequest, OtherMain, Outcome, Overview, Pictures, PicturesStep, Point,
+    PointAnswer, Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer,
+    Question, QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument,
+    ReadPicture, Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
+    ReviewedTests, SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect,
+    SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together,
+    TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep,
+    Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges,
+    WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -694,6 +696,36 @@ impl Client {
         let tell = PullRequestRequest::TellDiscussions { ids };
         match self.about_pull_request(repository, name, tell)? {
             ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Asks for something about the auto-mode of a repository (ADR 0070):
+    /// what comes of it is in [`WorktreeInfo::auto`].
+    pub fn auto(&self, repository: &str, asked: AutoRequest) -> Result<(), ClientError> {
+        let request = ClientRequest::Auto {
+            repository: repository.to_owned(),
+            request: asked,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Says which files the topics of a batch would change, as the agent in
+    /// `session` foresees it. Returns what it is to read.
+    pub fn foreseen(
+        &self,
+        session: &SessionId,
+        topics: Vec<ForeseenTopic>,
+    ) -> Result<String, ClientError> {
+        let request = ClientRequest::Foreseen {
+            session: session.clone(),
+            topics,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Note(note) => Ok(note),
             other => Err(unexpected(other)),
         }
     }

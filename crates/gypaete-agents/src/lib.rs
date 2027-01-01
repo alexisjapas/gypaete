@@ -13,10 +13,12 @@
 mod claude;
 mod codex;
 mod doing;
+pub mod foresee;
 mod options;
 mod prompt;
 pub mod pull_request;
 pub mod review;
+pub mod topic;
 
 pub use crate::doing::is_shown;
 

@@ -123,6 +123,9 @@ pub struct ToReview<'a> {
     /// When it is what an agent repaired, in the folder where these branches
     /// were put together, that is reviewed.
     pub repair: Option<&'a [Combined<'a>]>,
+    /// The topic of the project it is for, when auto-mode merges it without
+    /// its user (ADR 0070).
+    pub topic: Option<&'a str>,
 }
 
 /// How the conflicts of a change with the main branch were resolved, which
@@ -144,6 +147,14 @@ pub struct Resolution<'a> {
 /// so that it waits for no permission. `program` is how `gypaete` is run,
 /// for it to say what it found.
 pub fn reviewer_args(program: &str, message: &str) -> Vec<String> {
+    let mut args = reading_args(program, "reviewed");
+    args.extend(crate::Agent::Claude.first_request(MODEL, EFFORT, message));
+    args
+}
+
+/// What lets Claude Code read, and give its answer with this command of
+/// `gypaete`, and nothing else.
+pub(crate) fn reading_args(program: &str, answers: &str) -> Vec<String> {
     let mut args = vec![
         "--permission-mode".to_owned(),
         "dontAsk".to_owned(),
@@ -157,10 +168,9 @@ pub fn reviewer_args(program: &str, message: &str) -> Vec<String> {
         args.push(format!("Bash({command} *)"));
     }
     for program in [shell_word(program), "gypaete".to_owned()] {
-        args.push(format!("Bash({program} reviewed)"));
-        args.push(format!("Bash({program} reviewed *)"));
+        args.push(format!("Bash({program} {answers})"));
+        args.push(format!("Bash({program} {answers} *)"));
     }
-    args.extend(crate::Agent::Claude.first_request(MODEL, EFFORT, message));
     args
 }
 
@@ -329,6 +339,17 @@ pub fn asked_to_review(review: &ToReview<'_>) -> String {
          refuse the merge for it. Say each point for them first, in one sentence on what would \
          go wrong and for whom, then for the author, where and why.\n",
     );
+    if let Some(topic) = review.topic {
+        let _ = write!(
+            text,
+            "\nThis work is for the topic in .gypaete/topics/{topic}.md, and it is merged without \
+             its user once you find nothing that blocks. So check this too, and make a point that \
+             blocks of each that fails: every step that is ticked is really done, and every step \
+             that is done is ticked; the stage of the topic is the one the work has reached; the \
+             roadmap, the guide and what else the repository says of its features follow what \
+             changed.\n"
+        );
+    }
     if let Some(rules) = review.rules.filter(|rules| !rules.trim().is_empty()) {
         let _ = writeln!(
             text,
@@ -932,6 +953,7 @@ touches: what the user sees, tests
             earlier,
             resolution: None,
             repair: None,
+            topic: None,
         }
     }
 

@@ -784,6 +784,8 @@ impl Repositories {
                                 Vec::new()
                             },
                             leaks: Some(known.leaks),
+                            // Said by whoever runs it.
+                            auto: None,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();

@@ -20,16 +20,17 @@ use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AnswerDecision, AnswerStep, Approval, Ask, Asked,
-    Audience, Candidate, Card, ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision,
-    DecisionChoice, DecisionList, Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep,
-    InWorktree, Input, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether,
-    MergedTogether, OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest,
-    PullRequestDraft, PullRequestRequest, PullRequestState, Query, QueryAnswer, Question,
-    QuestionChange, QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines,
-    Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
-    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    Audience, Auto, AutoRequest, AutoRun, AutoState, AutoStep, BeginAuto, Candidate, Card,
+    ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest, Combination, CombinedMember,
+    CommitChanges, Comparison, Conflict, CreateSession, Decision, DecisionChoice, DecisionList,
+    Document, ErrorCode, ErrorReply, Exit, FileExtent, ForeseenTopic, HandoverStep, InWorktree,
+    Input, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether,
+    OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft,
+    PullRequestRequest, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
+    QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines, Readiness,
+    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
+    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -10697,4 +10698,401 @@ fn an_agent_is_started_on_a_message_with_what_the_user_chose() {
         "{:?}",
         session.args
     );
+}
+
+// ---------------------------------------------------------- Auto-mode (ADR 0070)
+
+/// A repository with topics, whose check is the script it is given, and a
+/// client that lets auto-mode go through them.
+struct Topics {
+    client: TestClient,
+    app: PathBuf,
+    _daemon: Daemon,
+    directory: TestDir,
+}
+
+impl Topics {
+    fn new(names: &[&str], check: &str, agent: &str) -> Self {
+        let directory = TestDir::new();
+        let app = directory.repository("app");
+        git(&app, &["config", "user.name", "Someone"]);
+        git(&app, &["config", "user.email", "someone@example.invalid"]);
+        write_program(
+            &app.join(".gypaete/check"),
+            &format!("#!/bin/sh\n{check}\n"),
+        );
+        for name in names {
+            let text = format!(
+                "# Topic {name}\n\n- Stage: development\n\nWhat it is for.\n\n## Steps\n\n- [ ] \
+                 Do it\n"
+            );
+            let file = app.join(format!(".gypaete/topics/{name}.md"));
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
+            std::fs::write(file, text).expect("write a topic");
+        }
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "--quiet", "--message", "topics"]);
+        write_program(&directory.0.path().join("bin/claude"), agent);
+        let daemon = directory.start();
+        let mut client = directory.client();
+        client.add_repository(&app, "").expect("added");
+        client.expect_ok(ClientRequest::Subscribe);
+        Self {
+            client,
+            app,
+            _daemon: daemon,
+            directory,
+        }
+    }
+
+    fn asked(request: AutoRequest) -> ClientRequest {
+        ClientRequest::Auto {
+            repository: "app".to_owned(),
+            request,
+        }
+    }
+
+    fn begin(&self, topics: &[&str], keep_going: bool) -> ClientRequest {
+        let bin = self.directory.0.path().join("bin");
+        let path = std::env::var("PATH").expect("a PATH");
+        Self::asked(AutoRequest::Begin(BeginAuto {
+            topics: topics.iter().map(|name| (*name).to_owned()).collect(),
+            choice: AgentChoice {
+                agent: "claude".to_owned(),
+                ..AgentChoice::default()
+            },
+            keep_going,
+            start: StartSession {
+                env: vec![("PATH".to_owned(), format!("{}:{path}", bin.display()))],
+                ..start()
+            },
+        }))
+    }
+
+    /// The next session that starts and that this is true of.
+    fn session(&mut self, is_it: impl Fn(&SessionInfo) -> bool) -> SessionInfo {
+        let event = self
+            .client
+            .event(|event| matches!(event, ServerEvent::SessionAdded(session) if is_it(session)));
+        let ServerEvent::SessionAdded(session) = event else {
+            unreachable!("only those are waited for");
+        };
+        *session
+    }
+
+    /// Says what each topic would change, as the agent that is asked does.
+    fn foresee(&mut self, topics: &[(&str, &[&str])]) {
+        let foresees = self.session(|session| session.worktree.is_empty());
+        assert_eq!(foresees.name, "Foresees");
+        self.client
+            .report(&foresees.id, AgentEvent::new(AgentEventKind::TurnStarted));
+        let topics = topics.iter().map(|(name, files)| ForeseenTopic {
+            name: (*name).to_owned(),
+            files: Some(files.iter().map(|file| (*file).to_owned()).collect()),
+        });
+        let reply = self.client.request(ClientRequest::Foreseen {
+            session: foresees.id.clone(),
+            topics: topics.collect(),
+        });
+        assert!(matches!(reply, ServerReply::Note(_)), "{reply:?}");
+        self.client
+            .report(&foresees.id, AgentEvent::new(AgentEventKind::TurnEnded));
+        // It is not needed any more.
+        self.client
+            .event(|event| *event == ServerEvent::SessionRemoved(foresees.id.clone()));
+    }
+
+    /// The session of the agent that was started on a topic, at work.
+    fn agent_of(&mut self, topic: &str) -> SessionId {
+        let agent = self.session(|session| session.worktree == topic && !session.is_reviewer());
+        self.client
+            .report(&agent.id, AgentEvent::new(AgentEventKind::TurnStarted));
+        agent.id
+    }
+
+    /// Has the agent of a topic change this file, and the one of its topic if
+    /// it is to follow, and say that it is ready.
+    fn work(&mut self, topic: &str, agent: &SessionId, file: &str, follows: bool) {
+        let path = self.directory.worktree("app", topic);
+        std::fs::write(path.join(file), format!("{topic}\n")).expect("write a file");
+        if follows {
+            let of_it = path.join(format!(".gypaete/topics/{topic}.md"));
+            let text = std::fs::read_to_string(&of_it).expect("its topic");
+            std::fs::write(&of_it, text.replace("[ ]", "[x]")).expect("write its topic");
+        }
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "--quiet", "--message", topic]);
+        let reply = self.client.request(ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: "it works".to_owned(),
+            session: Some(agent.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        self.client
+            .report(agent, AgentEvent::new(AgentEventKind::TurnEnded));
+    }
+
+    fn review(&mut self, topic: &str) {
+        let reviewer = self.session(|session| session.worktree == topic && session.is_reviewer());
+        let reply = self.client.request(ClientRequest::Reviewed {
+            session: reviewer.id,
+            verdict: verdict(false),
+        });
+        assert!(matches!(reply, ServerReply::Note(_)), "{reply:?}");
+    }
+
+    fn told(&mut self) -> Auto {
+        let worktrees = self.client.worktrees("app");
+        let main = worktrees.into_iter().find(|one| one.name.is_empty());
+        main.and_then(|main| main.auto)
+            .expect("it has an auto-mode")
+    }
+
+    fn wait_for(&mut self, is_it: impl Fn(&AutoRun) -> bool) -> AutoRun {
+        loop {
+            if let Some(run) = self.told().run.filter(|run| is_it(run)) {
+                return run;
+            }
+            self.client
+                .event(|event| *event == ServerEvent::WorktreesChanged);
+        }
+    }
+
+    /// Each topic that was started, and where it is.
+    fn states(run: &AutoRun) -> Vec<(&str, AutoState)> {
+        let topics = run.topics.iter();
+        topics
+            .map(|topic| (topic.name.as_str(), topic.state))
+            .collect()
+    }
+
+    fn is_in_main(&self, file: &str) -> bool {
+        self.app.join(file).exists()
+    }
+}
+
+#[test]
+fn auto_mode_goes_batch_after_batch_until_nothing_can_start() {
+    let mut topics = Topics::new(&["one", "two", "three"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one", "two", "three", "nothing"], true);
+    topics.client.expect_ok(begin);
+    // Another one cannot begin there.
+    let again = topics.begin(&["one"], false);
+    topics.client.expect_error(again);
+    topics.foresee(&[("one", &["a.rs"]), ("two", &["a.rs"]), ("three", &["b.rs"])]);
+    // Two of them change the same file: one goes, with the third.
+    let (one, three) = (topics.agent_of("one"), topics.agent_of("three"));
+    let run = topics.wait_for(|run| {
+        run.topics
+            .iter()
+            .filter(|one| !one.worktree.is_empty())
+            .count()
+            == 2
+    });
+    assert_eq!(run.step, AutoStep::Working);
+    assert_eq!(
+        Topics::states(&run),
+        [
+            ("one", AutoState::Working),
+            ("three", AutoState::Working),
+            ("two", AutoState::Later),
+        ]
+    );
+    topics.work("one", &one, "a.rs", true);
+    topics.review("one");
+    // It does not go before the other one is done.
+    topics.wait_for(|run| run.topics[0].state == AutoState::Ready);
+    assert!(!topics.is_in_main("a.rs"));
+    topics.work("three", &three, "b.rs", true);
+    topics.review("three");
+    let merged = topics
+        .client
+        .event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let ServerEvent::MergedTogether(merged) = merged else {
+        unreachable!()
+    };
+    assert_eq!(merged.names, ["one", "three"]);
+    assert!(merged.left.is_empty(), "{:?}", merged.left);
+    // Then the one that is left, alone: nobody has to foresee anything.
+    let two = topics.agent_of("two");
+    assert!(topics.is_in_main("a.rs") && topics.is_in_main("b.rs"));
+    let run = topics.wait_for(|run| run.topics.iter().any(|one| one.worktree == "two"));
+    assert_eq!(run.batch, 2);
+    topics.work("two", &two, "c.rs", true);
+    topics.review("two");
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(run.words.starts_with("3 topics merged"), "{}", run.words);
+    assert!(topics.is_in_main("c.rs"));
+    let names: Vec<String> = (topics.client.worktrees("app").into_iter())
+        .map(|worktree| worktree.name)
+        .collect();
+    assert_eq!(names, [""]);
+    topics.client.expect_ok(Topics::asked(AutoRequest::Dismiss));
+    assert_eq!(topics.told().run, None);
+}
+
+#[test]
+fn a_topic_that_waits_for_the_user_holds_no_other_back() {
+    let mut topics = Topics::new(&["one", "two", "three"], "exit 0", FAKE_AGENT);
+    // No more than the user wants.
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::SetMost(2)));
+    for most in [0, 10] {
+        topics
+            .client
+            .expect_error(Topics::asked(AutoRequest::SetMost(most)));
+    }
+    assert_eq!(topics.told().most, 2);
+    let begin = topics.begin(&["one", "two", "three"], false);
+    topics.client.expect_ok(begin);
+    topics.foresee(&[("one", &["a"]), ("two", &["b"]), ("three", &["c"])]);
+    let (one, two) = (topics.agent_of("one"), topics.agent_of("two"));
+    topics
+        .client
+        .report(&two, AgentEvent::new(AgentEventKind::Blocked));
+    topics.work("one", &one, "a", true);
+    topics.review("one");
+    topics
+        .client
+        .event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let run = topics.wait_for(|run| run.topics[0].state == AutoState::Merged);
+    assert_eq!(run.topics[1].state, AutoState::NeedsYou);
+    assert!(topics.is_in_main("a"));
+    // It is still of the batch: once the user answered, it goes too.
+    // Its agent takes in what was merged meanwhile, as it is told to.
+    let path = topics.directory.worktree("app", "two");
+    git(&path, &["merge", "--quiet", "main"]);
+    topics
+        .client
+        .report(&two, AgentEvent::new(AgentEventKind::TurnStarted));
+    topics.work("two", &two, "b", true);
+    topics.review("two");
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert_eq!(
+        Topics::states(&run),
+        [
+            ("one", AutoState::Merged),
+            ("two", AutoState::Merged),
+            ("three", AutoState::Later),
+        ]
+    );
+}
+
+#[test]
+fn what_guards_the_merges_stays_for_the_user() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one"], true);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    topics.work("one", &one, "AGENTS.md", true);
+    topics.review("one");
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert_eq!(Topics::states(&run), [("one", AutoState::LeftOut)]);
+    assert!(run.topics[0].words.contains("AGENTS.md"), "{run:?}");
+    assert!(run.words.contains("nothing of the last batch"), "{run:?}");
+    assert!(!topics.is_in_main("AGENTS.md"));
+}
+
+#[test]
+fn an_agent_that_left_its_topic_as_it_was_is_told_once() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_CLAUDE);
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    topics.work("one", &one, "a", false);
+    topics.review("one");
+    let asked = topics.directory.worktree("app", "one.asked");
+    let deadline = Instant::now() + PATIENCE;
+    let told = loop {
+        let told = std::fs::read_to_string(&asked).unwrap_or_default();
+        if !told.is_empty() {
+            break told;
+        }
+        assert!(Instant::now() < deadline, "it was told nothing");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        told.contains(".gypaete/topics/one.md was not changed"),
+        "{told}"
+    );
+    assert!(!topics.is_in_main("a"));
+    topics
+        .client
+        .report(&one, AgentEvent::new(AgentEventKind::TurnStarted));
+    topics.work("one", &one, "b", true);
+    topics.review("one");
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert_eq!(
+        Topics::states(&run),
+        [("one", AutoState::Merged)],
+        "{run:?}"
+    );
+}
+
+#[test]
+fn tests_that_fail_are_repaired_before_anything_is_merged() {
+    let mut topics = Topics::new(&["one"], "test ! -e a", FAKE_AGENT);
+    let begin = topics.begin(&["one"], true);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    topics.work("one", &one, "a", true);
+    topics.review("one");
+    let run = topics.wait_for(|run| run.words.contains("an agent repairs"));
+    assert_eq!(run.step, AutoStep::Merging);
+    topics.session(|session| session.cwd.ends_with(FOLDER) && session.agent == "claude");
+    // Without the user nothing more comes of it: they give it up.
+    let deadline = Instant::now() + PATIENCE;
+    let give_up = ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Cancel,
+    };
+    while let ServerReply::Error(error) = topics.client.request(give_up.clone()) {
+        assert!(Instant::now() < deadline, "{}", error.message);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(run.words.contains("gave its merge up"), "{}", run.words);
+    assert!(!topics.is_in_main("a"));
+}
+
+#[test]
+fn auto_mode_needs_what_checks_the_work_in_the_place_of_the_user() {
+    let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+    topics.client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
+    let begin = topics.begin(&["one"], false);
+    let refusal = topics.client.expect_error(begin.clone());
+    assert!(refusal.message.contains("not reviewed"), "{refusal:?}");
+    topics.client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: true,
+    });
+    let check = topics.app.join(".gypaete/check");
+    let text = std::fs::read(&check).expect("the check");
+    std::fs::remove_file(&check).expect("remove the check");
+    let refusal = topics.client.expect_error(begin);
+    assert!(refusal.message.contains("is missing"), "{refusal:?}");
+    write_program(&check, std::str::from_utf8(&text).expect("a script"));
+    // It stops when the agent that foresees says nothing, and when it is
+    // told to.
+    let begin = topics.begin(&["one", "two"], false);
+    topics.client.expect_ok(begin.clone());
+    let foresees = topics.session(|session| session.worktree.is_empty());
+    topics
+        .client
+        .report(&foresees.id, AgentEvent::new(AgentEventKind::TurnEnded));
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(run.words.contains("without saying it"), "{}", run.words);
+    topics.client.expect_ok(begin);
+    topics.wait_for(|run| run.step == AutoStep::Foreseeing);
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(run.words.contains("you stopped it"), "{}", run.words);
 }

@@ -15,6 +15,7 @@ mod activity;
 mod agents;
 mod areas;
 mod asked;
+mod auto;
 mod changes;
 mod combine;
 mod connection;
