@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="stone">#faf7f4</color>
+    <color name="icon">#fffdfb</color>
+    <style name="Gypaete" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/stone</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

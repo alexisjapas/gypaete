@@ -13,7 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::names::{Computer, marks};
-use gypaete_client::{Client, ClientError, ClientEvent, LinkStatus, RuntimeDir, SessionInfo};
+use gypaete_client::{
+    Client, ClientError, ClientEvent, LinkStatus, RuntimeDir, SessionInfo, Status,
+};
 use gypaete_term::Palette;
 use parking_lot::{Condvar, Mutex};
 
@@ -572,8 +574,17 @@ impl Hub {
     /// Whether the agent of a session takes what it is told for its next
     /// request.
     pub(crate) fn is_at_rest(&self, session: &str) -> bool {
+        self.is(session, SessionInfo::is_at_rest)
+    }
+
+    /// Whether the agent of a session cannot go on without an answer.
+    pub(crate) fn waits_for_an_answer(&self, session: &str) -> bool {
+        self.is(session, |one| one.status == Status::Waiting)
+    }
+
+    fn is(&self, session: &str, so: impl Fn(&SessionInfo) -> bool) -> bool {
         let state = self.state.lock();
         let mut sessions = state.computers.iter().flat_map(|one| &one.known.sessions);
-        sessions.any(|one| one.id.as_str() == session && one.is_at_rest())
+        sessions.any(|one| one.id.as_str() == session && so(one))
     }
 }

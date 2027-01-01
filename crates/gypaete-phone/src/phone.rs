@@ -246,8 +246,13 @@ impl Phone {
         if words.is_empty() {
             return Ok(());
         }
-        let is_at_rest = self.hub.is_at_rest(&session);
-        if is_at_rest {
+        // In a dialog of its agent, what is written could be taken for a yes.
+        if self.hub.waits_for_an_answer(&session) {
+            return Err(Trouble::new(
+                "It waits for an answer in its terminal: give it with the keys.",
+            ));
+        }
+        if self.hub.is_at_rest(&session) {
             let client = self.hub.client(computer_of(&session).unwrap_or_default())?;
             let (first, rest) = words.split_once('\n').unwrap_or((words, ""));
             return Ok(client.tell_agent(&SessionId::new(bare(&session)), first, rest)?);

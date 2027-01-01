@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The eye of crates/gypaete-tray/icons/gypaete-eye.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="25.2"
+        android:translateY="25.2"
+        android:scaleX="0.9"
+        android:scaleY="0.9">
+        <path
+            android:fillColor="#000000"
+            android:pathData="M1.30,36.31A31,31 0 0 1 59.37,17.45A40.07,40.07 0 0 0 1.30,36.31Z" />
+        <group
+            android:pivotX="32"
+            android:pivotY="32"
+            android:rotation="180">
+            <path
+                android:fillColor="#000000"
+                android:pathData="M1.30,36.31A31,31 0 0 1 59.37,17.45A40.07,40.07 0 0 0 1.30,36.31Z" />
+        </group>
+        <path
+            android:fillColor="#000000"
+            android:fillType="evenOdd"
+            android:pathData="M16,32a16,16 0 1 0 32,0a16,16 0 1 0 -32,0zM21.6,32a10.4,10.4 0 1 0 20.8,0a10.4,10.4 0 1 0 -20.8,0z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M26.6,32a5.4,5.4 0 1 0 10.8,0a5.4,5.4 0 1 0 -10.8,0z" />
+    </group>
+</vector>

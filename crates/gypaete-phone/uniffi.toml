@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "org.gypaete.core"
+cdylib_name = "gypaete_phone"
+android = true

@@ -154,6 +154,9 @@ pub struct ReadyView {
     pub review: String,
     /// What the reviewer says it does.
     pub reviewer_says: String,
+    /// What the reviewer noted, and what it found missing, each in a
+    /// sentence. Nothing of it blocks when it can be merged from here.
+    pub reviewer_notes: Vec<String>,
     /// Why it cannot be merged from here; empty when it can.
     pub not_from_here: String,
     /// The session it was said from, if it is still there.
@@ -275,6 +278,7 @@ impl Shown<'_> {
             reviewer_says: verdict
                 .map(|verdict| verdict.does.clone())
                 .unwrap_or_default(),
+            reviewer_notes: verdict.map(notes).unwrap_or_default(),
             not_from_here: why_not_from_here(worktree, asks).unwrap_or_default(),
             session: session.map(|id| id.as_str().to_owned()),
             since: readiness
@@ -284,6 +288,15 @@ impl Shown<'_> {
             reached: self.is_reached(),
         })
     }
+}
+
+/// What a reviewer leaves to read besides what the change does.
+fn notes(verdict: &gypaete_client::Verdict) -> Vec<String> {
+    let missing = (!verdict.missing.is_empty()).then(|| format!("Missing: {}", verdict.missing));
+    missing
+        .into_iter()
+        .chain(verdict.points.iter().map(|point| point.what.clone()))
+        .collect()
 }
 
 /// Why a worktree that was said to be ready is not merged from a phone. It is
@@ -302,8 +315,9 @@ pub(crate) fn why_not_from_here(worktree: &WorktreeInfo, asks: bool) -> Option<S
     if !readiness.is_up_to_date() {
         return because("The main branch moved on since: merge it on the computer.");
     }
+    const NOT_REVIEWED: &str = "Nobody reviewed it: read it on the computer.";
     let Some(review) = &readiness.review else {
-        return because("Nobody reviewed it: read it on the computer.");
+        return because(NOT_REVIEWED);
     };
     let is_clear = review
         .verdict
@@ -314,6 +328,7 @@ pub(crate) fn why_not_from_here(worktree: &WorktreeInfo, asks: bool) -> Option<S
         gypaete_client::ReviewStep::Running | gypaete_client::ReviewStep::Returned => {
             because("Its review is not over.")
         }
+        gypaete_client::ReviewStep::Void(_) => because(NOT_REVIEWED),
         _ => because("Its review leaves something to read: look at it on the computer."),
     }
 }
