@@ -16,10 +16,11 @@ with the next batch.
 
 - [x] The decision accepted (ADR-0070)
 - [x] Several topics started at once from the page of a project
-- [ ] The files each topic would change foreseen, and the batch made from them
-- [ ] One batch, merged and cleaned up
-- [ ] The most topics of a batch set by the user, up to nine
-- [ ] Batch after batch
+- [x] The files each topic would change foreseen, and the batch made from them
+- [x] One batch, merged and cleaned up
+- [x] The most topics of a batch set by the user, up to nine
+- [x] Batch after batch
+- [ ] "Start several" ticks first what should merge without a conflict
 - [ ] Agents on the other computers too
 
 ## What is decided

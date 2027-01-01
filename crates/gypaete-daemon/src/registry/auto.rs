@@ -23,6 +23,7 @@ use gypaete_proto::{
     MergeTogether, ServerEvent, ServerReply, SessionId, StartSession, Status, WorktreeInfo,
 };
 use gypaete_term::GridSize;
+use gypaete_topics::first_request;
 
 use super::reviews::ForASet;
 use super::updates::Listing;
@@ -981,7 +982,8 @@ impl Registry {
         start: &StartSession,
     ) -> Option<SessionId> {
         let request = self.merges.own_request();
-        let message = topic::asked_by_auto_mode(&topic.name, &topic.title, topic.is_idea);
+        let message =
+            topic::asked_by_auto_mode(&first_request(&topic.name, &topic.title, topic.is_idea));
         let create = CreateSession {
             args: vec![message],
             cwd: root.to_string_lossy().into_owned(),

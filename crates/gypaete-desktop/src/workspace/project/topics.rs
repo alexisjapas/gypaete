@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use gpui::{Context, ScrollHandle, Window, point};
 use gypaete_client::{SessionInfo, TopicFiles};
+use gypaete_topics::first_request;
 use gypaete_topics::layout::{CARD, GUTTER, Layout, Way};
 use gypaete_topics::roadmap::{self, Known, Live, Roadmap, Standing, State};
 use gypaete_topics::{Kind, Stage};
@@ -298,14 +299,6 @@ pub(super) fn folded_in_words(picture: &Picture, shown: &[usize]) -> Option<Stri
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-/// What its agent is asked first. It is shown before it is sent.
-pub(super) fn first_request(name: &str, title: &str) -> String {
-    format!(
-        "Work on the topic \u{201c}{title}\u{201d} of this project. Read \
-         .gypaete/topics/{name}.md first, and keep it up to date in the same commits as the work."
-    )
-}
-
 /// What a topic is for.
 pub(super) fn goal_of(topic: &Standing) -> Vec<Block> {
     prose::readme("goal.md", topic.topic.goal())
@@ -545,7 +538,7 @@ impl Workspace {
         let title = topic
             .map(|topic| topic.title())
             .filter(|title| !title.is_empty());
-        let request = first_request(name, title.unwrap_or(name));
+        let request = first_request(name, title.unwrap_or(name), false);
         let branch = branch.unwrap_or(name).to_owned();
         self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
     }

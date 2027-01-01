@@ -10707,7 +10707,7 @@ fn an_agent_is_started_on_a_message_with_what_the_user_chose() {
 struct Topics {
     client: TestClient,
     app: PathBuf,
-    _daemon: Daemon,
+    daemon: Daemon,
     directory: TestDir,
 }
 
@@ -10740,7 +10740,7 @@ impl Topics {
         Self {
             client,
             app,
-            _daemon: daemon,
+            daemon,
             directory,
         }
     }
@@ -11095,4 +11095,36 @@ fn auto_mode_needs_what_checks_the_work_in_the_place_of_the_user() {
         .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
     let run = topics.wait_for(|run| run.step == AutoStep::Over);
     assert!(run.words.contains("you stopped it"), "{}", run.words);
+}
+
+#[test]
+fn auto_mode_goes_on_with_another_daemon() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    topics.wait_for(|run| run.topics[0].worktree == "one");
+    let Topics {
+        client,
+        app,
+        daemon,
+        directory,
+    } = topics;
+    drop((client, daemon));
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let mut topics = Topics {
+        client,
+        app,
+        daemon,
+        directory,
+    };
+    let run = topics.told().run.expect("it is kept");
+    assert_eq!(Topics::states(&run), [("one", AutoState::Working)]);
+    topics.work("one", &one, "a", true);
+    topics.review("one");
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert_eq!(Topics::states(&run), [("one", AutoState::Merged)]);
+    assert!(topics.is_in_main("a"));
 }

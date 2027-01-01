@@ -10,12 +10,12 @@
 pub(crate) use gypaete_client::names::{Computer, bare, computer_of, number_in};
 use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
-    AgentInfo, AnswerDecision, ChangedLines, CheckLog, Client, ClientError, CommitChanges,
-    Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain, Leaks, LookForLeaks,
-    OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer, QuestionChange,
-    QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
-    VersionPlan, WorktreeChanges, WorktreeInfo,
+    AgentInfo, AnswerDecision, AutoRequest, ChangedLines, CheckLog, Client, ClientError,
+    CommitChanges, Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain,
+    Leaks, LookForLeaks, OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer,
+    QuestionChange, QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent,
+    RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession,
+    VersionMade, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -146,6 +146,18 @@ impl Daemons {
         let mut info = client.start_session(&id, start)?;
         computer.name_session(&mut info);
         Ok(info)
+    }
+
+    /// Asks the computer of a repository for something about its auto-mode
+    /// (ADR 0070).
+    pub(crate) fn auto(&self, repository: &str, mut asked: AutoRequest) -> Result<(), ClientError> {
+        if let AutoRequest::Begin(begin) = &mut asked
+            && !self.computer(computer_of(repository)).is_here()
+        {
+            begin.start.env.clear();
+        }
+        let (client, repository) = self.of_name(repository)?;
+        client.auto(repository, asked)
     }
 
     /// Joins the main branch a paired computer has of a repository into the

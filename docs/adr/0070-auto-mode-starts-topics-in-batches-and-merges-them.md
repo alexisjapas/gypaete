@@ -67,8 +67,9 @@ what needs judgement: foreseeing, writing, reviewing.
    and the code, and says for each which files it would change by more than a
    few lines. It is asked again for each batch, since the code has moved on.
 3. The daemon takes the largest set where no two topics share such a file,
-   nine at most. The owner can set a smaller number for each project. Markdown does not count: its conflicts are small, and agents
-   resolve them. The files that branches already at work have changed are taken.
+   nine at most. The owner can set a smaller number for each project. Markdown
+   does not count: its conflicts are small, and agents resolve them. The files
+   that branches already at work have changed are taken.
 4. A topic whose files could not be foreseen goes alone.
 
 The same grouping is what "Start several", on the page of a project, ticks
