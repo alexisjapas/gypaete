@@ -74,6 +74,7 @@ impl Workspace {
         }
         self.follow_merges(&before, window, cx);
         self.forget_reviews();
+        self.refresh_what_changed(computer.name(), &before, window, cx);
         places::arrange(&mut self.sessions, &self.worktrees);
         // A session that came meanwhile can be in a worktree made since: the
         // next answer tells.
@@ -206,7 +207,7 @@ impl Workspace {
         &mut self,
         repository: String,
         name: String,
-        runs: &Runs,
+        program: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -220,7 +221,7 @@ impl Workspace {
                 branch: name,
                 base: String::new(),
             }),
-            ..session_to_create(&runs.program())
+            ..session_to_create(program)
         };
         self.start_for(create, None, Some(repository), window, cx);
     }

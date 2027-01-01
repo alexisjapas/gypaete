@@ -207,7 +207,7 @@ pub(super) fn now_unix_ms() -> u64 {
 }
 
 /// How long ago something was, as short as it can be said.
-fn age(then: u64, now: u64) -> String {
+pub(super) fn age(then: u64, now: u64) -> String {
     let minutes = now.saturating_sub(then) / 60_000;
     match (minutes, minutes / 60, minutes / 60 / 24) {
         (0, ..) => "now".to_owned(),
@@ -291,8 +291,10 @@ impl Workspace {
             list.questions.extend(theirs.questions);
             list.follow_ups.extend(theirs.follow_ups);
             list.sheets.extend(theirs.sheets);
+            list.decided.extend(theirs.decided);
         }
         self.take_questions(list, window, cx);
+        self.read_what_was_let_go(window, cx);
     }
 
     fn take_questions(&mut self, list: QuestionList, window: &mut Window, cx: &mut Context<Self>) {
@@ -408,7 +410,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some();
-        if is_asking || self.in_settings {
+        if is_asking || self.in_page() {
             return Vec::new();
         }
         self.selected().into_iter().cloned().collect()
@@ -565,7 +567,7 @@ impl Workspace {
 
     /// The agents that cannot go on, and ask nothing: what the list of all
     /// that waits has above the questions.
-    fn blocked(&self) -> impl Iterator<Item = &SessionInfo> {
+    pub(super) fn blocked(&self) -> impl Iterator<Item = &SessionInfo> {
         let sessions = self.sessions.iter();
         sessions.filter(|session| status::mark(session) == Mark::Waiting)
     }
@@ -578,7 +580,7 @@ impl Workspace {
     }
 
     /// The questions that are not over, in the order they were asked.
-    fn pending(&self) -> impl Iterator<Item = &Question> {
+    pub(super) fn pending(&self) -> impl Iterator<Item = &Question> {
         let questions = self.questions.list.questions.iter();
         questions.filter(|question| !question.step.is_over())
     }
@@ -634,7 +636,7 @@ impl Workspace {
         }
         let session = self.selected()?;
         let is_away = questions.dismissed.as_ref() == Some(session)
-            || self.in_settings
+            || self.in_page()
             || self.changes_are_open()
             || self.beside.extent() == Extent::Alone;
         if is_away {
@@ -759,7 +761,7 @@ impl Workspace {
     /// Shows a question in the panel, whatever else is on the side. The
     /// terminal keeps the keys.
     pub(crate) fn show_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.in_settings = false;
+        self.leave_pages();
         self.questions.overview = false;
         self.questions.picked = Some(id);
         self.sheets.give_way();

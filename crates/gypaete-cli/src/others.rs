@@ -44,7 +44,7 @@ impl Reaching for Reached {
             ClientEvent::Disconnected => told(FromComputer::Gone),
             _ => {}
         };
-        let client = self.0.wait(SOFTWARE, on_event).map_err(explain)?;
+        let client = self.0.wait(&SOFTWARE, on_event).map_err(explain)?;
         Ok(Box::new(Connected(client)))
     }
 
@@ -80,7 +80,7 @@ impl OtherComputers for ThroughTheLink {
             .directory
             .computer_socket(computer)
             .ok_or_else(|| format!("{computer:?} cannot name a computer"))?;
-        let waiting = Waiting::on(&socket).map_err(explain)?;
+        let waiting = Waiting::on(&socket, computer).map_err(explain)?;
         Ok(Arc::new(Reached(waiting)))
     }
 

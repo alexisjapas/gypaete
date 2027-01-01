@@ -106,7 +106,7 @@ async fn place(daemon: &Daemon, repository: String) -> Result<(PathBuf, String),
     }
     let socket = daemon.directory.daemon_socket();
     let asked = tokio::task::spawn_blocking(move || {
-        let client = Client::connect(&socket, SOFTWARE, |_| {})?;
+        let client = Client::connect(&socket, &SOFTWARE, |_| {})?;
         client.list_mains(false)
     });
     let mains = asked

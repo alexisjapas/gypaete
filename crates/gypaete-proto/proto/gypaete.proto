@@ -21,7 +21,8 @@
 // Rules for changing these files:
 //
 // - a field number is never reused and never changes meaning; a removed field
-//   is marked `reserved`;
+//   is marked `reserved`, and is removed only in a version of Gypaete whose
+//   minor number changes: `scripts/compatibility` fails until then;
 // - within a protocol version, only add: fields, messages, enum values;
 // - a receiver ignores what it does not know, and answers a request it does
 //   not know with `Error.UNSUPPORTED`;
@@ -46,7 +47,9 @@ message Hello {
   // The versions of that protocol the sender speaks, both included.
   uint32 min_version = 2;
   uint32 max_version = 3;
-  // Name and version of the program, for logs and error messages only.
+  // Name, version and commit of the program, as in `gypaete 0.3.0 (09946d5)`:
+  // for logs, for error messages, and to tell the user which of two computers
+  // is behind. Nothing is refused or decided by it.
   string software = 4;
   // The sender wants the daemon that runs, or the next one, and none started
   // for it. For whoever carries the connection to a daemon elsewhere and

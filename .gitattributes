@@ -1,0 +1,3 @@
+# Which commit an archive is of: git writes it there when it makes one, as GitHub
+# does, and flake.nix reads it.
+scripts/archive-commit export-subst

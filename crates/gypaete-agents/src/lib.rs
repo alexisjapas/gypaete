@@ -12,10 +12,13 @@
 
 mod claude;
 mod codex;
+mod doing;
 mod options;
 mod prompt;
 pub mod pull_request;
 pub mod review;
+
+pub use crate::doing::is_shown;
 
 use std::ffi::OsStr;
 use std::io;
@@ -156,6 +159,14 @@ pub enum PrepareError {
     Path(PathBuf),
 }
 
+/// What an agent is told when its user answered something that waited for them
+/// in the files of the repository, with their answer besides. Always the same
+/// plain words, for Claude Code to take them as typed: what the files say is
+/// quoted in the rest, and never here.
+pub const DECIDED: &str = "I decided something that waited for me in the files of this \
+     repository. Write my answer down where it was asked and go on with what follows from it, \
+     unless you were given it already:";
+
 impl Agent {
     pub const ALL: &[Agent] = &[Agent::Claude, Agent::Codex];
 
@@ -254,6 +265,8 @@ impl Agent {
     /// `in_a_worktree`, how to say that its work there is ready to be
     /// merged; `in_a_worktree` is `None` outside of any repository. Claude
     /// Code is also told how to say which of its commands do not end.
+    /// Where the repository `has_topics`, which is only asked when it
+    /// matters, it is told to keep them up to date (ADR 0066).
     /// `payload` is what it gave the hook. `None` for the hooks that
     /// are not about a conversation that starts, goes on or was compacted:
     /// those are answered nothing.
@@ -264,6 +277,7 @@ impl Agent {
         payload: &[u8],
         program: &Path,
         in_a_worktree: Option<bool>,
+        has_topics: impl FnOnce() -> bool,
     ) -> Option<String> {
         let payload: Value = serde_json::from_slice(payload).ok()?;
         let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
@@ -278,6 +292,9 @@ impl Agent {
             } else {
                 "This session runs in Gypaete.".to_owned()
             });
+            if has_topics() {
+                parts.push(about_topics(program));
+            }
             parts.push(about_other_work(program));
         }
         // It asks no other agent how it takes to it yet.
@@ -705,6 +722,21 @@ fn about_the_worktree(program: &str) -> String {
     )
 }
 
+/// What an agent is told of the topics of its repository, where there are
+/// some (ADR 0066): the page of the project is only as true as they are.
+fn about_topics(program: &str) -> String {
+    let program = shell_word(program);
+    format!(
+        "This repository says what it works on, and how far each topic is, in the small files of \
+         `.gypaete/topics`, which its user follows as a graph. When your work is on one of them, \
+         `{program} topic show <name>` says what is left; tick its steps and move its stage with \
+         `{program} topic`, in the same commits as the work, and only for what is really done. A \
+         decision that is the user's, and that no `{program} ask` is open for, goes there with \
+         `{program} topic decide`, where they see it; take it out with `--undo` when you write \
+         the answer down."
+    )
+}
+
 /// What an agent is told to do with what has nothing to do with its work:
 /// pass it on to who is on that subject (ADR 0038), or propose a session of
 /// its own for it (ADR 0031). How is what the command answers, with who is
@@ -980,7 +1012,7 @@ mod tests {
         let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
         for agent in Agent::ALL {
             let answer = agent
-                .told_at_start(start, Path::new("/bin/gypaete"), Some(false))
+                .told_at_start(start, Path::new("/bin/gypaete"), Some(false), || false)
                 .expect("it is told");
             assert!(answer.contains("`/bin/gypaete propose`"));
             // There is nothing to merge from there.
@@ -991,7 +1023,8 @@ mod tests {
     #[test]
     fn outside_of_a_repository_only_claude_code_is_told_something() {
         let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
-        let told = |agent: Agent| agent.told_at_start(start, Path::new("/bin/gypaete"), None);
+        let told =
+            |agent: Agent| agent.told_at_start(start, Path::new("/bin/gypaete"), None, || false);
         assert_eq!(told(Agent::Codex), None);
         let told = told(Agent::Claude).expect("it is told");
         assert!(told.contains("`Server:`"));
@@ -1002,7 +1035,9 @@ mod tests {
     fn an_agent_is_told_how_to_say_that_its_worktree_is_ready() {
         let program = Path::new("/opt/some where/gypaete");
         for agent in Agent::ALL {
-            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program, Some(true));
+            let told = |payload: &str| {
+                agent.told_at_start(payload.as_bytes(), program, Some(true), || false)
+            };
             for source in ["startup", "resume", "clear", "compact"] {
                 let answer = told(&format!(
                     r#"{{"hook_event_name":"SessionStart","source":"{source}"}}"#
@@ -1031,7 +1066,7 @@ mod tests {
         let program = Path::new("/bin/gypaete");
         for in_a_worktree in [Some(true), Some(false), None] {
             for agent in Agent::ALL {
-                let told = agent.told_at_start(start, program, in_a_worktree);
+                let told = agent.told_at_start(start, program, in_a_worktree, || false);
                 let is_told = |command: &str| {
                     told.as_ref()
                         .is_some_and(|told| told.contains(&format!("`/bin/gypaete {command}")))
@@ -1046,6 +1081,31 @@ mod tests {
         assert!(words.split_whitespace().count() <= 110, "{words}");
         let words = about_sheets("gypaete");
         assert!(words.split_whitespace().count() <= 50, "{words}");
+    }
+
+    #[test]
+    fn an_agent_is_told_of_the_topics_only_where_there_are_some() {
+        let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+        let program = Path::new("/bin/gypaete");
+        for agent in Agent::ALL {
+            for (in_a_worktree, has_topics) in [
+                (Some(true), true),
+                (Some(false), true),
+                (Some(true), false),
+                (None, true),
+            ] {
+                let told = agent.told_at_start(start, program, in_a_worktree, || has_topics);
+                let is_told = told.is_some_and(|told| told.contains("`/bin/gypaete topic`"));
+                assert_eq!(is_told, in_a_worktree.is_some() && has_topics);
+            }
+            // The disk is not looked at for the other hooks, which are many.
+            let other = br#"{"hook_event_name":"PreToolUse"}"#;
+            let told = agent.told_at_start(other, program, Some(true), || unreachable!());
+            assert_eq!(told, None);
+        }
+        // Each conversation there pays for it.
+        let words = about_topics("gypaete");
+        assert!(words.split_whitespace().count() <= 110, "{words}");
     }
 
     #[test]

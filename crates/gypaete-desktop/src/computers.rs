@@ -10,11 +10,12 @@
 pub(crate) use gypaete_client::names::{Computer, bare, computer_of, number_in};
 use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
-    AgentInfo, ChangedLines, CheckLog, Client, ClientError, CommitChanges, Comparison,
-    CreateSession, Discussion, Document, JoinedMain, OpenPullRequest, PullRequest,
-    PullRequestDraft, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadPicture,
-    RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
-    WorktreeChanges, WorktreeInfo,
+    AgentInfo, AnswerDecision, ChangedLines, CheckLog, Client, ClientError, CommitChanges,
+    Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain, Leaks, LookForLeaks,
+    OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer, QuestionChange,
+    QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
+    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
+    VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -264,6 +265,88 @@ impl Daemons {
         client.compare_worktree(repository, name)
     }
 
+    pub(crate) fn read_overview(&self, repository: &str) -> Result<Overview, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_overview(repository)
+    }
+
+    pub(crate) fn read_decisions(
+        &self,
+        repository: &str,
+        other_mains: &[String],
+    ) -> Result<DecisionList, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_decisions(repository, other_mains)
+    }
+
+    /// Gives an answer to the daemon of the session it is for, and returns
+    /// its number.
+    pub(crate) fn decide(&self, answer: AnswerDecision) -> Result<u64, ClientError> {
+        let computer = self.computer(computer_of(answer.to.as_str()));
+        let (client, to) = self.of_session(&answer.to)?;
+        let id = client.decide(AnswerDecision { to, ..answer })?;
+        Ok(computer.number(id))
+    }
+
+    pub(crate) fn take_back_decision(&self, id: u64) -> Result<(), ClientError> {
+        let (client, _, id) = self.of_number(id)?;
+        client.take_back_decision(id)
+    }
+
+    pub(crate) fn read_setup(&self, repository: &str) -> Result<Setup, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_setup(repository)
+    }
+
+    pub(crate) fn skip_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        skipped: bool,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.skip_setup(repository, key, skipped)
+    }
+
+    pub(crate) fn settle_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        seen: &str,
+    ) -> Result<SetupDone, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.settle_setup(repository, key, seen)
+    }
+
+    pub(crate) fn plan_version(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<VersionPlan, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.plan_version(repository, name)
+    }
+
+    pub(crate) fn make_version(
+        &self,
+        repository: &str,
+        made: VersionMade,
+    ) -> Result<SetupDone, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.make_version(repository, made)
+    }
+
+    pub(crate) fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let (client, repository) = self.of_name(&read.repository)?;
+        client.read_decision_document(ReadDecisionDocument {
+            repository: repository.to_owned(),
+            ..read
+        })
+    }
+
     pub(crate) fn list_changes(
         &self,
         repository: &str,
@@ -297,6 +380,17 @@ impl Daemons {
     pub(crate) fn push_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.push_branch(repository, name)
+    }
+
+    /// The same up to a commit: returns how many come after it.
+    pub(crate) fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.push_commit(repository, name, commit)
     }
 
     pub(crate) fn pull_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
@@ -379,6 +473,19 @@ impl Daemons {
     ) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.tell_discussions(repository, name, ids)
+    }
+
+    /// The computer is this one without a name.
+    pub(crate) fn set_leaks(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.set_leaks(repository, on)
+    }
+
+    pub(crate) fn look_for_leaks(&self, mut look: LookForLeaks) -> Result<Leaks, ClientError> {
+        let name = look.repository.clone();
+        let (client, repository) = self.of_name(&name)?;
+        look.repository = repository.to_owned();
+        client.look_for_leaks(look)
     }
 
     pub(crate) fn fetch_remotes(&self, repository: &str) -> Result<(), ClientError> {

@@ -15,14 +15,15 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, MouseButton, MouseDownEvent,
     SharedString, Subscription, Task, Window, div, prelude::*,
 };
+use gypaete_client::software::Release;
 use gypaete_client::{
-    AskedBy, PageShown, Pairing, PairingNews, ask_link, link_is_running, link_program,
-    replace_link, start_link,
+    Anywhere, AskedBy, LinkStatus, PageShown, Pairing, PairingNews, ask_link, link_is_running,
+    link_program, replace_link, start_link,
 };
 
 use super::Said;
 use super::Workspace;
-use super::look::{Look, SECTION_TITLE_SIZE, button, chip, small};
+use super::look::{Look, SECTION_TITLE_SIZE, button, chip, small, tick_box};
 use super::others::Other;
 use super::questions::box_inks;
 use crate::describe;
@@ -36,6 +37,15 @@ use crate::zoom::px;
 /// with the command that types it in a terminal.
 const COMMAND: &str = "gypaete pair with ";
 
+/// What the user agrees to (ADR 0068), said wherever they choose; the
+/// commands of the link say the same.
+const WHAT_A_RELAY_IS: &str = "When your computers are on different networks, they talk through a \
+                               relay: a server on the Internet, run by the company number 0 \
+                               unless you choose your own. This computer stays connected to it \
+                               all the time, at home too. The relay sees the Internet addresses \
+                               of your computers, when they are connected and how much they \
+                               exchange, never what.";
+
 /// A pairing asked for in this window, while it lasts, and what came of
 /// it until the user closes it.
 pub(crate) struct PairingShown {
@@ -46,6 +56,9 @@ pub(crate) struct PairingShown {
     pub(crate) step: Step,
     /// The box in which the line of the other computer is pasted.
     line: Option<(Entity<TextBox>, Subscription)>,
+    /// Whether the computers are to reach each other from anywhere, which
+    /// is asked with the code unless the user said it before.
+    pub(crate) anywhere: bool,
     /// What takes in what the pairing says.
     _news: Option<Task<()>>,
 }
@@ -205,6 +218,7 @@ impl Workspace {
                     answered: false,
                 },
                 line,
+                anywhere: true,
                 _news: None,
             });
         } else if let Some(pairing) = &mut self.others.pairing
@@ -234,6 +248,7 @@ impl Workspace {
             request: None,
             step: Step::ByLine,
             line: Some((text, subscription)),
+            anywhere: true,
             _news: None,
         });
         cx.notify();
@@ -311,6 +326,7 @@ impl Workspace {
             request: None,
             step,
             line: None,
+            anywhere: true,
             _news: Some(news),
         });
         window.focus(&self.focus_handle, cx);
@@ -326,6 +342,12 @@ impl Workspace {
         pairing.step = Step::of(news);
         if matches!(pairing.step, Step::Paired(_) | Step::NotPaired { .. }) {
             pairing.handle = None;
+        }
+        // What the box said is done once there is a computer to reach.
+        let paired = matches!(pairing.step, Step::Paired(_));
+        let anywhere = pairing.anywhere;
+        if paired && self.anywhere_is_to_be_asked() {
+            self.set_anywhere(anywhere, window, cx);
         }
         // The user compares the codes on both screens: this one shows it,
         // whatever was looked at meanwhile.
@@ -412,6 +434,20 @@ impl Workspace {
             ],
         };
         self.ask_the_link(requests, "Nothing was changed", window, cx);
+    }
+
+    /// Whether the user was never asked if this computer is to be reached
+    /// from anywhere, and the link can be told.
+    fn anywhere_is_to_be_asked(&self) -> bool {
+        let link = self.others.link.as_ref();
+        link.is_some_and(|link| link.anywhere == Anywhere::NotSaid)
+    }
+
+    /// Reaches the paired computers from other networks too, through a relay
+    /// when there is no direct way, or not (ADR 0068).
+    pub(crate) fn set_anywhere(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let request = serde_json::json!({"ask": "anywhere", "on": on});
+        self.ask_the_link(vec![request], "Nothing was changed", window, cx);
     }
 
     /// Refuses a paired computer until it is connected again, or connects
@@ -514,7 +550,14 @@ impl Workspace {
     pub(super) fn computers_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
         let link = self.others.link.as_ref();
-        let mut here = Vec::new();
+        let mut here = vec![
+            line(
+                format!("Gypaete {}", Release::here()),
+                "The version of this window, with which those of the other computers are compared.",
+                look,
+            )
+            .into_any_element(),
+        ];
         match link {
             None => here.push(
                 line(
@@ -559,6 +602,7 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
+                here.extend(self.anywhere_line(link, look, cx));
                 // Unless the build of this window cannot be told.
                 if self.others.link_build.is_some() && link.build != self.others.link_build {
                     here.push(
@@ -638,6 +682,50 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Whether the paired computers are reached from anywhere: a question
+    /// until the user says, once a computer is paired. Nothing for a link
+    /// that is too old to know of it.
+    fn anywhere_line(
+        &self,
+        link: &LinkStatus,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = match link.anywhere {
+            Anywhere::Unknown => return None,
+            Anywhere::NotSaid if link.computers.is_empty() => return None,
+            Anywhere::NotSaid => None,
+            Anywhere::Said(on) => Some(on),
+        };
+        let title = match now {
+            None => "Reach each other from anywhere?",
+            Some(_) => "Reach each other from anywhere",
+        };
+        let choices = [true, false].map(|on| {
+            let words = if on { "Yes" } else { "No" };
+            // Yes is chosen beforehand while it is a question.
+            chip(("anywhere", usize::from(on)), now == Some(on), look)
+                .named(&self.drawn, || format!("anywhere:{words}"))
+                .py(px(1.))
+                .when(now.is_none() && on, |chip| {
+                    chip.border_color(look.colors.accent)
+                        .text_color(look.colors.text)
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if now != Some(on) {
+                        this.set_anywhere(on, window, cx);
+                    }
+                }))
+                .child(small(words).ours())
+        });
+        let does = anywhere_in_words(link);
+        Some(
+            line(title, &does, look)
+                .child(chooses().children(choices))
+                .into_any_element(),
+        )
+    }
+
     /// A paired computer: whether it is connected, and its menu.
     fn computer_line(
         &self,
@@ -704,11 +792,22 @@ impl Workspace {
             .child(dot)
             .child(div().flex_shrink_0().child(SharedString::from(name)))
             .child(
-                small(computer_in_words(other, offline))
+                div()
                     .flex_grow(1.)
+                    .flex_basis(px(150.))
                     .min_w_0()
-                    .text_color(colors.dim)
-                    .ours(),
+                    .child(
+                        small(computer_in_words(other, offline))
+                            .text_color(colors.dim)
+                            .ours(),
+                    )
+                    .children(
+                        version_in_words(other, &Release::here()).map(|(words, differs)| {
+                            small(words)
+                                .text_color(if differs { colors.text } else { colors.dim })
+                                .ours()
+                        }),
+                    ),
             )
             .children(connect)
             .child(menu)
@@ -907,6 +1006,32 @@ impl Workspace {
                             .ours(),
                     );
                 } else {
+                    if self.anywhere_is_to_be_asked() {
+                        content = content.child(
+                            div()
+                                .id("pairing-anywhere")
+                                .named(&self.drawn, || "pairing-anywhere".to_owned())
+                                .flex()
+                                .gap(px(10.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if let Some(pairing) = this.others.pairing.as_mut() {
+                                        pairing.anywhere = !pairing.anywhere;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(tick_box(pairing.anywhere, look))
+                                .child(
+                                    div()
+                                        .flex_grow(1.)
+                                        .min_w_0()
+                                        .child(said("Reach each other from anywhere".to_owned()))
+                                        .child(
+                                            small(WHAT_A_RELAY_IS).text_color(colors.dim).ours(),
+                                        ),
+                                ),
+                        );
+                    }
                     let (asks, no) = if pairing.request.is_some() {
                         ("Refuse if you are not pairing it right now.", "Refuse")
                     } else {
@@ -982,7 +1107,7 @@ impl Step {
 /// Whether the others see this computer, in the words of the page; nothing
 /// when the link does not say, or no port could be bound, which is said
 /// above.
-fn how_seen(link: &gypaete_client::LinkStatus) -> Option<String> {
+fn how_seen(link: &LinkStatus) -> Option<String> {
     if !link.wants_to_accept {
         return Some(
             "Closed, this computer is not seen by the others. It can still ask them.".to_owned(),
@@ -1001,6 +1126,29 @@ fn how_seen(link: &gypaete_client::LinkStatus) -> Option<String> {
     })
 }
 
+/// What reaching the others from anywhere does, or why it does not now.
+fn anywhere_in_words(link: &LinkStatus) -> String {
+    match (link.anywhere, &link.relay) {
+        (Anywhere::Said(false), _) => {
+            "Only on the network they share. No relay is contacted.".to_owned()
+        }
+        (Anywhere::Said(true), _) if link.offline => {
+            "Not while this computer is offline: no relay is contacted.".to_owned()
+        }
+        (Anywhere::Said(true), _) if !link.wants_to_accept => {
+            "Not while this computer is closed: no relay is contacted.".to_owned()
+        }
+        (Anywhere::Said(true), Some(relay)) => {
+            format!("Directly when they can, else through a relay. This one is at {relay}.")
+        }
+        // Nothing to say of a relay while no computer is paired.
+        (Anywhere::Said(true), None) if !link.computers.is_empty() => {
+            "Directly when they can, else through a relay. This one is at none for now.".to_owned()
+        }
+        _ => WHAT_A_RELAY_IS.to_owned(),
+    }
+}
+
 /// How a paired computer is, in a few words.
 fn computer_in_words(other: &Other, offline: bool) -> String {
     if other.status.disconnected {
@@ -1010,7 +1158,12 @@ fn computer_in_words(other: &Other, offline: bool) -> String {
         return "Offline".to_owned();
     }
     if other.status.is_connected() {
-        return "Connected".to_owned();
+        return match other.status.through_relay {
+            Some(true) => "Connected through a relay",
+            Some(false) => "Connected directly",
+            None => "Connected",
+        }
+        .to_owned();
     }
     let why = other.status.refused.as_deref().or(other.trouble.as_deref());
     match why {
@@ -1024,6 +1177,24 @@ fn computer_in_words(other: &Other, offline: bool) -> String {
         }
         None => "Not connected".to_owned(),
     }
+}
+
+/// Which Gypaete a paired computer has, or had when it last answered, and
+/// what it means when it is not the version of this one, which is said too.
+/// `None` while it was not reached since the window opened.
+pub(crate) fn version_in_words(other: &Other, here: &Release) -> Option<(String, bool)> {
+    let there = other.release()?;
+    let mut words = if other.answers() {
+        format!("Gypaete {there}")
+    } else {
+        format!("Last seen with Gypaete {there}")
+    };
+    let differs = there.version != here.version;
+    if let Some(beside) = there.beside(here) {
+        words.push_str(", ");
+        words.push_str(&beside);
+    }
+    Some((words, differs))
 }
 
 /// A group of the page: a title, and a box where each thing is a line, as

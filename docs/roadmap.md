@@ -27,6 +27,37 @@ which the owner took off the roadmap on 2026-12-23 to keep to the base of the
 tool first; it is now among the [ideas for later](ideas.md). The other
 milestones kept their numbers, so that what refers to them still does.
 
+## Next, in this order
+
+The owner decided it on 2026-12-31: Gypaete becomes the place where they run
+all their projects, and what follows a project comes before the phone.
+
+1. **The page of a project**: where it stands, at a glance
+   ([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)). It **exists**
+   since 2026-12-31, tried in tests; the owner has yet to use it.
+2. **Topics with their stages**: what a project works on for a while, one small
+   file each in its repository, kept up to date by the agents
+   ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md)).
+   They **exist** since 2026-12-31, with their graph and their board on the
+   page of the project and what each agent is doing
+   ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md)).
+   Tried in tests, and with the topics of this repository; the owner
+   has yet to use them.
+3. **A home for all projects**: every project, its open topics and what waits
+   there. It **exists** since 2026-12-31, tried in tests; the owner has yet to
+   use it.
+4. **The phone** (milestone 4). Still wanted, as a native client that is fast
+   and fluid, to follow the work and drive it when away. The computer stays the
+   main cockpit.
+
+**To be discussed first: distributed work.** Main branches that follow each
+other ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
+step 2 of the two computers in milestone 4) are kept, and wait for a discussion
+of their own on how work is spread over several computers. One thing it has to
+look at is a small computer that is always on, a Raspberry Pi with 8 GB: a peer
+like the others, that keeps the last state known while the others are off and
+can run small checks. Nothing of it is designed.
+
 ## 0. Foundations
 
 **Status: done. The exit criterion was met on 2026-12-22, and the first CI run
@@ -420,7 +451,8 @@ have the command line alone first.
 2. **Main branches that follow each other by git over the link**, and are
    joined on request, by "Join", when both moved while apart.
    Built, and tried with two links and two daemons on one computer, not yet
-   between two real computers.
+   between two real computers. What comes after it waits for the
+   [discussion on distributed work](#next-in-this-order).
 3. **The icon of every computer, and pairing from the window.**
    Built: the page "Computers", opened by the indicator, where this computer
    is open, closed or offline, a computer is disconnected and connected
@@ -431,11 +463,12 @@ have the command line alone first.
    ([ADR-0067](adr/0067-two-computers-see-each-other-while-their-page-computers-is-shown.md)).
    Built too: the icon counts and tells for every computer, tried in tests
    and between two links on one computer, not yet between two real ones.
-4. **Another network**: the choice of a relay, and the QR code of a phone, which
-   names it. Proposed in
-   [ADR-0066](adr/0066-another-network-is-reached-through-a-relay-the-user-chooses.md),
-   not decided; nothing is built.
-
+4. **Another network**: the choice of a relay.
+   Built: the public relays of iroh or one of the user's own, off until the
+   user says yes
+   ([ADR-0068](adr/0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md),
+   [ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)).
+   Not used yet between two real homes, nor on a mobile network.
 5. **Dictation on the computer one is at**, into whatever has the keys, on
    either computer
    ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
@@ -498,13 +531,6 @@ Also expected, but not placed on the roadmap yet:
 - Gemini CLI and OpenCode adapters. They come after Codex; where exactly
   depends on how cheap the second adapter turns out to be in milestone 2.
 - An iOS client, reusing the shared client core built for Android.
-- A simple project tracker, requested by the owner on 2026-12-22: the tasks to
-  do, in progress and done, in the same place as the agents that work on them.
-  The worktree model already makes the task the unit of work
-  ([ADR-0010](adr/0010-worktree-model.md)), so a task would naturally carry
-  its worktree, its session and its pull request. Its scope is not defined
-  yet, in particular whether tasks live only in Gypaete or mirror GitHub
-  issues.
 
 What is small, thought through and put off is in [backlog.md](backlog.md).
 What is neither planned nor expected, and only kept so that it is not lost,

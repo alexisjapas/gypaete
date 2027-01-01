@@ -195,7 +195,7 @@ impl Client {
         if !link_is_running(directory) {
             start_link(program, directory)?;
         }
-        match Client::connect(&socket, software, on_event) {
+        match Client::connect_through(&socket, computer, software, on_event) {
             Err(error) if error.is_not_running() => {
                 Err(ClientError::NoSuchComputer(computer.to_owned()))
             }
@@ -223,9 +223,9 @@ pub fn reach_computer(
         .computer_socket(name)
         .ok_or_else(|| ClientError::NoSuchComputer(name.to_owned()))?;
     let client = if waits {
-        Client::connect_waiting(&socket, software, on_event)
+        Client::connect_waiting(&socket, name, software, on_event)
     } else {
-        Client::connect(&socket, software, on_event)
+        Client::connect_through(&socket, name, software, on_event)
     }?;
     // In this order: a session that appears in between is in both the list
     // and the events, which is harmless; the other way round it would be in
@@ -258,6 +258,11 @@ impl Listing {
         }
         self.busy = true;
         true
+    }
+
+    /// Whether it is being asked.
+    pub fn is_busy(self) -> bool {
+        self.busy
     }
 
     /// The answer is there: whether to ask again.
@@ -307,6 +312,25 @@ pub struct LinkStatus {
     /// They could, until too many requests ended without a yes: they can
     /// again once the page is opened again.
     pub spent: bool,
+    /// Whether the paired computers are reached from other networks too
+    /// (ADR 0068).
+    pub anywhere: Anywhere,
+    /// The relay this computer is at, by its name; `None` while it is at
+    /// none.
+    pub relay: Option<String>,
+}
+
+/// Whether this computer reaches the paired ones, and is reached, from other
+/// networks than the one they share, through a relay when it has to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Anywhere {
+    /// The link is too old to know of it.
+    #[default]
+    Unknown,
+    /// The user was not asked yet: it is as if they had said no.
+    NotSaid,
+    /// What the user said.
+    Said(bool),
 }
 
 /// A computer heard on the local network that can be asked to pair: the
@@ -341,6 +365,9 @@ pub struct ComputerStatus {
     /// The user disconnected it here (ADR 0062): it is refused, both ways,
     /// until it is connected again.
     pub disconnected: bool,
+    /// Whether what is said with it goes through a relay now. `None` when it
+    /// is not connected, or the link does not say.
+    pub through_relay: Option<bool>,
 }
 
 impl ComputerStatus {
@@ -430,6 +457,9 @@ impl LinkStatus {
                         .get("disconnected")
                         .and_then(serde_json::Value::as_bool)
                         == Some(true),
+                    through_relay: computer
+                        .get("through_relay")
+                        .and_then(serde_json::Value::as_bool),
                 })
             })
             .collect();
@@ -466,6 +496,11 @@ impl LinkStatus {
             offline: line.get("offline").and_then(serde_json::Value::as_bool) == Some(true),
             seen: line.get("seen").and_then(serde_json::Value::as_bool) == Some(true),
             spent: line.get("spent").and_then(serde_json::Value::as_bool) == Some(true),
+            anywhere: match line.get("anywhere") {
+                None => Anywhere::Unknown,
+                Some(said) => said.as_bool().map_or(Anywhere::NotSaid, Anywhere::Said),
+            },
+            relay: text(line, "relay"),
         })
     }
 }
@@ -799,7 +834,7 @@ mod tests {
             "addresses": ["192.168.1.2:7393"],
             "computers": [
                 {"name": "desktop", "in": 0, "out": 2, "paired": 1, "connected": 2,
-                 "refused": null, "nearby": true},
+                 "refused": null, "nearby": true, "through_relay": true},
                 {"name": "old", "in": 0, "out": 0, "paired": 1, "connected": null,
                  "refused": "old forgot this computer", "nearby": false},
             ],
@@ -816,6 +851,18 @@ mod tests {
             }
         );
         assert!(status.computers[0].nearby);
+        assert_eq!(status.computers[0].through_relay, Some(true));
+        // A link of an earlier version cannot be asked for it.
+        assert_eq!(status.anywhere, Anywhere::Unknown);
+        for (said, anywhere) in [
+            (serde_json::Value::Null, Anywhere::NotSaid),
+            (false.into(), Anywhere::Said(false)),
+        ] {
+            let mut line = line.clone();
+            line["anywhere"] = said;
+            let status = LinkStatus::from_json(&line).expect("a status");
+            assert_eq!(status.anywhere, anywhere);
+        }
         let refusal = serde_json::json!({"error": "this link speaks another version"});
         assert_eq!(LinkStatus::from_json(&refusal), None);
     }

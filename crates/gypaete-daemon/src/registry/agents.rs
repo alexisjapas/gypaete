@@ -84,9 +84,13 @@ impl Registry {
             _ => None,
         };
         self.review_heard(session, &event);
-        // What its user typed is not the host's to know.
+        let to_tell = self.activities.heard(session, &event);
+        self.tell_activity(to_tell);
+        // What its user typed is not the host's to know, nor what is only
+        // true for a moment.
         let event = AgentEvent {
             prompt: String::new(),
+            doing: String::new(),
             ..event
         };
         self.send_to_host(session, HostRequest::AgentEvent(event));
@@ -104,6 +108,14 @@ impl Registry {
             // Also where no worktree waits for its turn: the agent may have
             // moved the main working tree on, from it or with git.
             self.list_to_update(repository, Listing::Changed);
+        }
+    }
+
+    /// Tells clients that asked what the agents are doing now.
+    pub(super) fn tell_activity(&mut self, requests: Vec<Request>) {
+        for request in requests {
+            let activity = self.activities.told();
+            self.reply(request, ServerReply::Activity(activity));
         }
     }
 

@@ -62,6 +62,10 @@ message Worktree {
   // repository that were closed since, and waits for the user there (ADR
   // 0061). Empty for the others.
   repeated Proposal proposals = 12;
+  // Whether what a merge or a push of its repository would add is looked at
+  // for what should not leave the computer, as its user chose. Nothing from a
+  // daemon that does not know of it.
+  optional bool leaks = 13;
   // The pull request of its branch, as of the last time the forge was asked
   // (`PullRequestRequest`). Absent when it has none, and when the forge was
   // not asked since the daemon started.
@@ -72,7 +76,7 @@ message Worktree {
   // For the main working tree: where the main branch of the same repository
   // is on each paired computer that has something it lacks (ADR 0053).
   // Empty for the others.
-  repeated OtherMain mains = 13;
+  repeated OtherMain mains = 16;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.
@@ -238,6 +242,15 @@ message PushBranch {
   // As in `ListChanges`.
   string repository = 1;
   string name = 2;
+  // Only up to this commit, which was looked at, whatever the branch became
+  // since. Refused when the branch no longer has it. Empty for all of it.
+  string commit = 3;
+}
+
+// The answer to `PushBranch` with a commit.
+message Pushed {
+  // How many commits the branch has since that one, which stay here.
+  uint64 left = 1;
 }
 
 // Brings a worktree forward to the branch of the same name on its remote, as

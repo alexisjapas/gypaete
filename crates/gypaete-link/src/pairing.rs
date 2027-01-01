@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use gypaete_proto::local::is_computer_name;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{EndpointAddr, PublicKey, TransportAddr};
+use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -38,7 +38,7 @@ use tokio::time::Instant;
 use crate::book::{Computer, now};
 use crate::code::{self, Code, Line, Nonce, Secret};
 use crate::lines::{self, text};
-use crate::link::{Link, PAGE_ALPN, PAIR_ALPN, close, code as close_code};
+use crate::link::{Link, PAGE_ALPN, PAIR_ALPN, close, code as close_code, relays_said};
 use crate::nearby;
 use crate::page::{Turn, hear_user};
 
@@ -157,6 +157,23 @@ fn bytes<const N: usize>(message: &Value, field: &str) -> Option<[u8; N]> {
     code::unhex(text(message, field)?)?.try_into().ok()
 }
 
+/// What an end tells of itself for the other to find it: where it accepts,
+/// and its relays when it uses some (ADR 0068), which an earlier version does
+/// not read.
+struct Found {
+    addresses: Vec<SocketAddr>,
+    relays: Vec<RelayUrl>,
+}
+
+impl Found {
+    fn of(message: &Value) -> Self {
+        Self {
+            addresses: addresses(message),
+            relays: relays_said(message),
+        }
+    }
+}
+
 /// The stream two ends pair on.
 pub(crate) struct Peer {
     send: SendStream,
@@ -203,13 +220,14 @@ impl Peer {
     /// What is sent but not yet read there is dropped when the connection
     /// closes, a "no" included: each end finishes what it says only once it
     /// has heard what it needs, so its end of the stream comes after that.
+    /// The wait covers a few packets sent again on a computer that is busy.
     pub(crate) async fn end(mut self) {
         let _ = self.send.finish();
         let drained = async {
             let mut buffer = [0; 1024];
             while matches!(self.recv.read(&mut buffer).await, Ok(1..)) {}
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), drained).await;
+        let _ = tokio::time::timeout(KEPT_PATIENCE, drained).await;
         self.connection.close(close_code(close::DONE), b"done");
     }
 }
@@ -261,7 +279,7 @@ async fn keep(
     peer: &mut Peer,
     offered: String,
     wanted: Option<String>,
-    addresses: Vec<SocketAddr>,
+    found: Found,
 ) -> Result<Paired, String> {
     let key = peer.connection.remote_id();
     let files = link.files.clone();
@@ -269,7 +287,8 @@ async fn keep(
         files.change(|book| {
             if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
                 // Paired again: it keeps the name it had.
-                known.addresses = addresses;
+                known.addresses = found.addresses;
+                known.relays = found.relays;
                 known.paired = now();
                 // Paired again on purpose: it is let in again.
                 known.disconnected = false;
@@ -281,8 +300,9 @@ async fn keep(
                 key,
                 paired: now(),
                 connected: now(),
-                addresses,
+                addresses: found.addresses,
                 disconnected: false,
+                relays: found.relays,
             });
             Ok(name)
         })
@@ -295,6 +315,9 @@ async fn keep(
         crate::link::lock(&link.nearby).insert(key, near.addresses);
     }
     link.reload();
+    // What it said when it refused this one is over.
+    link.is_let_in_by(&key);
+    link.wait_until_reachable(&name).await;
     log::info!("paired with {name}");
     let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
     peer.say(&json!({"kept": true})).await?;
@@ -452,6 +475,7 @@ async fn exchange(link: &Arc<Link>, peer: &mut Peer, hello: &Value) -> Result<Co
         "name": link.host_name,
         "nonce": code::hex(&nonce),
         "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "relays": link.whereabouts(),
     }))
     .await?;
     let said = tokio::time::timeout(NUMBER_PATIENCE, peer.hear())
@@ -483,7 +507,7 @@ pub(crate) async fn as_asked<W: AsyncWrite + Unpin>(
     let shown = json!({"code": code.to_string(), "from": from, "request": request});
     tell(to_user, shown).await;
     agree(peer, user).await?;
-    keep(link, peer, from, wanted, addresses(hello)).await
+    keep(link, peer, from, wanted, Found::of(hello)).await
 }
 
 /// Another computer that comes to be paired with this one, which asked for
@@ -564,7 +588,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
             &mut peer,
             offered_name(&hello),
             wanted,
-            addresses(&hello),
+            Found::of(&hello),
         )
         .await
     })
@@ -630,6 +654,7 @@ async fn reach(
         "name": link.host_name,
         "commit": code::hex(&code::commitment(&nonce)),
         "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "relays": link.whereabouts(),
     });
     if let Some(secret) = secret {
         hello["secret"] = json!(code::hex(secret));
@@ -662,11 +687,11 @@ async fn as_joining<W: AsyncWrite + Unpin>(
     tell(to_user, json!({"code": code.to_string(), "from": from})).await;
     let kept = async {
         agree(&mut peer, user).await?;
-        let mut addresses = addresses(&answer);
-        if addresses.is_empty() {
-            addresses = known;
+        let mut found = Found::of(&answer);
+        if found.addresses.is_empty() {
+            found.addresses = known;
         }
-        keep(link, &mut peer, from, wanted, addresses).await
+        keep(link, &mut peer, from, wanted, found).await
     }
     .await;
     peer.end().await;

@@ -18,6 +18,7 @@ use crate::comments::Comment;
 use crate::drafts::{self, Drafts};
 use crate::pages::Pages;
 use crate::places::Place;
+use crate::replies::{self, Replies};
 use crate::split::{Axis, Layout, Part, Split};
 
 /// The least a window that is opened has, whatever was kept.
@@ -41,6 +42,12 @@ pub(crate) struct Left {
     /// The size it has when it is neither maximized nor full screen.
     size: Option<Size<Pixels>>,
     pub(crate) place: Place,
+    /// The page of its project was shown, rather than the place.
+    pub(crate) project: bool,
+    /// The page of all projects was shown, over either of them.
+    pub(crate) home: bool,
+    /// The topics of a project are shown as a board.
+    pub(crate) board: bool,
     /// The tab that was shown. None in a place without one.
     pub(crate) session: Option<SessionId>,
     /// The tabs that were looked at, the last one at the end.
@@ -60,6 +67,9 @@ pub(crate) struct Left {
     /// What was chosen and written for the questions of agents, and was not
     /// sent.
     pub(crate) answers: Drafts,
+    /// What was answered to what is written in the files of a project, and
+    /// was not written down there yet.
+    pub(crate) replies: Replies,
     /// What the changes, or the questions, were given of the room, beside the
     /// terminals.
     pub(crate) side_share: Option<f32>,
@@ -136,6 +146,9 @@ impl Left {
             },
             "size": self.size.map(|size| [size.width.as_f32(), size.height.as_f32()]),
             "place": place_to_json(&self.place),
+            "project": self.project,
+            "home": self.home,
+            "board": self.board,
             "session": self.session.as_ref().map(ToString::to_string),
             "looked_at": ids(&self.looked_at),
             "read": read,
@@ -145,6 +158,7 @@ impl Left {
             "in_words": in_words,
             "waved": waved,
             "answers": drafts::to_json(&self.answers),
+            "decisions": replies::to_json(&self.replies),
             "review_share": self.side_share,
         })
     }
@@ -207,6 +221,9 @@ impl Left {
                 .zip(length(1))
                 .map(|(width, height)| size(width, height)),
             place: place_from_json(&kept["place"]),
+            project: kept["project"].as_bool().unwrap_or_default(),
+            home: kept["home"].as_bool().unwrap_or_default(),
+            board: kept["board"].as_bool().unwrap_or_default(),
             session: id(&kept["session"]),
             looked_at: list(&kept["looked_at"]).iter().filter_map(id).collect(),
             read: kept["read"]
@@ -230,6 +247,7 @@ impl Left {
                 .collect(),
             waved: list(&kept["waved"]).iter().filter_map(waved).collect(),
             answers: drafts::from_json(&kept["answers"]),
+            replies: replies::from_json(&kept["decisions"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
     }
@@ -375,6 +393,9 @@ mod tests {
             extent: Extent::Maximized,
             size: Some(size(px(1240.), px(660.))),
             place: Place::new("app", "fix"),
+            project: true,
+            home: true,
+            board: true,
             session: Some(id("2")),
             looked_at: vec![id("1"), id("2")],
             read: HashMap::from([(id("2"), 1_798_000_000_000)]),
@@ -406,6 +427,13 @@ mod tests {
                     choice: Some(1),
                     note: "Not yet.".to_owned(),
                 }],
+            )]),
+            replies: Replies::from([(
+                replies::About {
+                    project: "app".to_owned(),
+                    key: "docs/adr/0002-two.md".to_owned(),
+                },
+                "Not yet.".to_owned(),
             )]),
             side_share: Some(0.375),
         };

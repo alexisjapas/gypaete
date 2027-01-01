@@ -1,6 +1,6 @@
 # ADR-0066: Another network is reached through a relay the user chooses, and a phone is paired by a QR code that names it
 
-- Status: Proposed
+- Status: Superseded by [ADR-0068](0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md)
 - Date: 2026-12-26
 - Refines: [ADR-0007](0007-iroh-for-remote-transport-and-pairing.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md),

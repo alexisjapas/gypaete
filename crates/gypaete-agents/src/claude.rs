@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel, Usage, UsageLimit};
 use serde_json::{Map, Value, json};
 
+use crate::doing::doing;
 use crate::options::{Takes, kept};
 use crate::{Agent, EnvironmentEvent, PrepareError, Start, first_line, shell_word};
 
@@ -489,7 +490,14 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
         "UserPromptSubmit" if own => {
             event(AgentEventKind::TurnStarted).prompt(typed(text("prompt")))
         }
-        "PreToolUse" if own => event(AgentEventKind::Active),
+        "PreToolUse" if own => {
+            let input = payload.get("tool_input");
+            let field = |name: &str| {
+                let field = input.and_then(|input| input.get(name));
+                field.and_then(Value::as_str).unwrap_or("")
+            };
+            event(AgentEventKind::Active).doing(doing(text("tool_name"), field))
+        }
         // A permission to give, a question to answer, a plan to approve:
         // sent as soon as the dialog is shown.
         "PermissionRequest" => event(AgentEventKind::Blocked).detail(asked(&payload)),
@@ -1168,7 +1176,11 @@ mod tests {
             said(
                 r#"{"permission_mode":"default","effort":{"level":"medium"},"model":"claude-haiku-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/work/a.txt","content":"hi"},"tool_use_id":"toolu_011K"}"#
             ),
-            Some(AgentEvent::new(AgentEventKind::Active).model("claude-haiku-5-5"))
+            Some(
+                AgentEvent::new(AgentEventKind::Active)
+                    .model("claude-haiku-5-5")
+                    .doing("Writes a.txt")
+            )
         );
         assert_eq!(
             said(
@@ -1396,6 +1408,8 @@ mod tests {
                 r#"{{"session_id":"bd1928a8","agent_id":"a96863dc4d3825ccb","agent_type":"Explore","hook_event_name":"{event}","tool_name":"Bash","tool_input":{{"command":"ls"}}}}"#
             ))
         };
+        // Nor is it what the agent of the session is doing.
+        assert_eq!(within("PreToolUse"), None);
         assert_eq!(
             within("PermissionRequest"),
             Some(

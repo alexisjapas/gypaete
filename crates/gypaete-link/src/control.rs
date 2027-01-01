@@ -87,6 +87,7 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
         },
         Some("reload") => {
             link.reload();
+            link.port_asked.notify_one();
             let _ = lines::write(&mut write, &json!({"ok": true})).await;
         }
         Some("pair" | "join" | "request") if link.book.borrow().offline => {
@@ -144,6 +145,19 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
                     .await
                 }
                 None => json!({"error": "say whether to be offline, with on"}),
+            };
+            let _ = lines::write(&mut write, &answer).await;
+        }
+        Some("anywhere") => {
+            let answer = match request.get("on").and_then(Value::as_bool) {
+                Some(on) => {
+                    change(&link, move |book| {
+                        book.anywhere = Some(on);
+                        Ok(())
+                    })
+                    .await
+                }
+                None => json!({"error": "say whether to be reached from anywhere, with on"}),
             };
             let _ = lines::write(&mut write, &answer).await;
         }

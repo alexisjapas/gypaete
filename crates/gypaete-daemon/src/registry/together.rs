@@ -18,7 +18,7 @@ use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::{
     Candidate, Combination, Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest,
-    InWorktree, MergeTogether, MergedTogether, PointAnswer, Question, ReadLines, Review,
+    InWorktree, Leaks, MergeTogether, MergedTogether, PointAnswer, Question, ReadLines, Review,
     ReviewStep, ServerEvent, ServerReply, SessionId, StartSession, Status, TogetherRequest,
     WorktreeInfo,
 };
@@ -121,6 +121,8 @@ pub(crate) enum Done {
     Forward {
         outcome: Outcome,
         agreed: bool,
+        /// What was found in it that the user was not told of.
+        leaks: Leaks,
     },
     BuiltAgain(Result<Box<Merge>, ErrorReply>),
     /// The worktrees went, but for those that are `left`.
@@ -275,7 +277,7 @@ impl Registry {
             TogetherRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
-                format!("{} does not know this request", crate::SOFTWARE),
+                format!("{} does not know this request", *crate::SOFTWARE),
             ),
             _ if self.quitting.is_some() => self.fail(
                 request,
@@ -363,6 +365,7 @@ impl Registry {
                 })
                 .collect(),
             unanswered: std::mem::take(&mut asked.unanswered),
+            seen: std::mem::take(&mut asked.seen),
             ..Carry::default()
         };
         if let Err(why) = self.put_together(request, repository, asked, carry) {
@@ -520,6 +523,9 @@ impl Registry {
         {
             kept.review.step = ReviewStep::Void("you did not wait for it".to_owned());
         }
+        // Put together again, it holds them again: they are not asked twice.
+        one.merge.carry.seen.push(head.to_owned());
+        one.merge.forget_leaks();
         self.leave_the_repair(&folder);
         self.reply(request, ServerReply::Ok);
         self.bring_forward(repository, true);
@@ -764,7 +770,20 @@ impl Registry {
         one.busy = false;
         match done {
             Done::Begun { .. } => {}
-            Done::Forward { outcome, agreed } => self.take_outcome(repository, outcome, agreed),
+            Done::Forward {
+                outcome,
+                agreed,
+                leaks,
+            } => {
+                // What the user agreed to was looked at before.
+                if !agreed {
+                    one.merge.leaks = leaks.found;
+                    one.merge.more_leaks = leaks.more;
+                    one.merge.looked = leaks.looked;
+                    one.merge.trouble = leaks.trouble;
+                }
+                self.take_outcome(repository, outcome, agreed);
+            }
             Done::BuiltAgain(Ok(merge)) => {
                 one.merge = Merge {
                     was_built_again: true,
@@ -791,6 +810,8 @@ impl Registry {
                     round: one.merge.carry.round,
                     resolved: one.merge.carry.resolved.clone(),
                     would_go,
+                    looked: one.merge.looked,
+                    trouble: one.merge.trouble.clone(),
                 };
                 // Those that conflicted go next, once their agents resolved
                 // it, if the user agreed to it (ADR 0056).
@@ -803,6 +824,7 @@ impl Registry {
                         resolved: Vec::new(),
                         asked_to_fix: carry.asked_to_fix.clone(),
                         unanswered: carry.unanswered.clone(),
+                        seen: carry.seen.clone(),
                     },
                     close: one.merge.close.clone(),
                     delete_branches: one.merge.delete_branches,
@@ -1005,12 +1027,21 @@ impl Registry {
     }
 
     fn bring_forward(&mut self, repository: &str, agreed: bool) {
+        let known = self.merges.of(repository);
+        let env = known.map_or_else(Vec::new, |one| one.start.env.clone());
         self.go_on(repository, move |all, _, merge| {
-            // Nothing moves that the user did not have in front of them.
-            let only_look = !agreed && (merge.repairs > 0 || !merge.ask.is_empty());
+            // Nothing moves that the user did not have in front of them, nor
+            // what they would perhaps not have leave this computer.
+            let leaks = if agreed {
+                Leaks::default()
+            } else {
+                all.leaks_of_merge(merge, &env)
+            };
+            let is_to_ask = merge.repairs > 0 || !merge.ask.is_empty() || !leaks.found.is_empty();
             Done::Forward {
-                outcome: all.bring_forward(merge, only_look),
+                outcome: all.bring_forward(merge, !agreed && is_to_ask),
                 agreed,
+                leaks,
             }
         });
     }
@@ -1106,6 +1137,7 @@ impl Registry {
         };
         one.merge.step = Step::Testing;
         one.merge.failure.clear();
+        one.merge.forget_leaks();
         let before = one.merge.tests.take();
         let (folder, root) = (one.merge.folder.clone(), one.merge.root.clone());
         let start = one.start.clone();
@@ -1114,7 +1146,8 @@ impl Registry {
         }
         // Everything was asked to stop: the next daemon runs them.
         if self.quitting.is_none() {
-            let started = self.start_the_tests(request, &folder, &root, start, set_up);
+            let started =
+                self.start_the_tests(request, repository, [&folder, &root], start, set_up);
             if let Some(one) = self.merges.of(repository) {
                 match started {
                     Ok(id) => one.merge.tests = Some(id),
@@ -1131,8 +1164,8 @@ impl Registry {
     fn start_the_tests(
         &mut self,
         request: Request,
-        folder: &Path,
-        root: &Path,
+        repository: &str,
+        [folder, root]: [&Path; 2],
         start: StartSession,
         set_up: bool,
     ) -> Result<SessionId, String> {
@@ -1144,7 +1177,8 @@ impl Registry {
             return Err("the tests have nowhere to run".to_owned());
         };
         self.records.forget_terminal(&id);
-        let setup = root.join(SETUP_SCRIPT);
+        let setup = self.repositories.file_of(repository, root, SETUP_SCRIPT);
+        let check = self.repositories.file_of(repository, root, CHECK_SCRIPT);
         let starting = Starting {
             launch: Launch {
                 config: HostConfig {
@@ -1156,7 +1190,7 @@ impl Registry {
                     repository: String::new(),
                     worktree: String::new(),
                     command: Command {
-                        program: Some(root.join(CHECK_SCRIPT).into_os_string()),
+                        program: Some(check.into_os_string()),
                         args: Vec::new(),
                         cwd: Some(folder.to_owned()),
                         env: self.session_env(&id),
@@ -1404,7 +1438,7 @@ impl Registry {
         let message = Agent::asked_to_repair(
             &merge.branch,
             &members,
-            &merge.root.join(CHECK_SCRIPT),
+            &(self.repositories).file_of(repository, &merge.root, CHECK_SCRIPT),
             &merge.failure,
             printed,
             &program,
@@ -1473,7 +1507,7 @@ impl Registry {
         let message = Agent::asked_to_fix_the_check(
             &member.about.branch,
             &merge.branch,
-            &merge.root.join(CHECK_SCRIPT),
+            &(self.repositories).file_of(repository, &merge.root, CHECK_SCRIPT),
             &merge.failure,
             printed,
             &self.program,
@@ -1778,6 +1812,7 @@ impl Registry {
             start,
             then: Vec::new(),
             unanswered: Vec::new(),
+            seen: Vec::new(),
         };
         let carry = Carry {
             then,
@@ -1785,6 +1820,7 @@ impl Registry {
             resolved,
             asked_to_fix: carried.carry.asked_to_fix.clone(),
             unanswered: carried.carry.unanswered.clone(),
+            seen: carried.carry.seen.clone(),
         };
         let request = self.merges.own_request();
         if let Err(why) = self.put_together(request, repository, asked, carry) {

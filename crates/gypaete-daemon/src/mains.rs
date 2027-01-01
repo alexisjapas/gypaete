@@ -450,6 +450,7 @@ mod tests {
             order: Vec::new(),
             review: true,
             pull_requests: false,
+            leaks: true,
             first_commits: first.iter().map(|&commit| commit.to_owned()).collect(),
         }
     }

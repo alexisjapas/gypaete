@@ -11,12 +11,12 @@ use gypaete_client::CommitChanges;
 use super::super::super::Workspace;
 use super::super::super::look::{Tip, button, small};
 use super::{ReviewView, Row};
-use crate::describe;
 use crate::drawn::Named as _;
 use crate::places;
 use crate::status;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::zoom::px;
+use crate::{describe, too_old};
 
 const HINT: &str = "What these changes do";
 
@@ -153,9 +153,10 @@ impl ReviewView {
                         this.refresh(cx);
                     }
                     Err(error) if error.is_unsupported() => {
-                        this.commit.refused = Some(
-                            "the daemon that runs is older than this window: restart it".to_owned(),
-                        );
+                        this.commit.refused = Some(too_old(
+                            &error,
+                            "the daemon that runs is older than this window: restart it",
+                        ));
                     }
                     Err(error) => this.commit.refused = Some(describe(&error)),
                 }

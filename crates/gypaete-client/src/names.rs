@@ -172,6 +172,11 @@ impl Computer {
             session(&mut sheet.session);
             sheet.repository = self.named(&sheet.repository);
         }
+        for answer in &mut list.decided {
+            answer.id = self.number(answer.id);
+            answer.to = self.session(&answer.to);
+            answer.repository = self.named(&answer.repository);
+        }
     }
 }
 

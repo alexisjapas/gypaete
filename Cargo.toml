@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,7 @@ gypaete-host = { path = "crates/gypaete-host" }
 gypaete-marble = { path = "crates/gypaete-marble" }
 gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }
+gypaete-topics = { path = "crates/gypaete-topics" }
 
 # Wire format (ADR 0014). The two crates must be upgraded together.
 prost = "0.14"
@@ -48,6 +49,7 @@ rustix = "1"
 anyhow = "1"
 async-channel = "2"
 bitflags = "2"
+jiff = "0.2"
 log = "0.4"
 parking_lot = "0.12"
 serde_json = "1"

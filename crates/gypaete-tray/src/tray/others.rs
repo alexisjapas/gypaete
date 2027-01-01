@@ -194,7 +194,7 @@ impl Tray {
         let reaching = thread::Builder::new()
             .name("gypaete-tray-reach".to_owned())
             .spawn(move || {
-                let reached = reach_computer(&directory, &computer, SOFTWARE, true, on_event);
+                let reached = reach_computer(&directory, &computer, &SOFTWARE, true, on_event);
                 let reached = reached.map(|(client, sessions)| Reached {
                     questions: open_questions(&client, &computer),
                     client,
@@ -275,6 +275,7 @@ impl Tray {
             | ClientEvent::AgentsChanged
             | ClientEvent::UsageChanged
             | ClientEvent::MainsChanged(_)
+            | ClientEvent::Activity(_)
             | ClientEvent::MergedTogether(_)
             // That computer stops everything, and this one goes on.
             | ClientEvent::Quitting => {}

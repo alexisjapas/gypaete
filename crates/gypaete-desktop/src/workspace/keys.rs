@@ -45,8 +45,10 @@ impl Workspace {
             return;
         }
         // What the window said or asked is answered by the next key: Enter
-        // for what was asked to be done, any key for the rest to go away.
-        if self.said.is_some() {
+        // for what was asked to be done, any key for the rest to go away. One
+        // that came by itself while something else was typed leaves the keys
+        // to that.
+        if self.said.is_some() && !self.leaves_the_keys() {
             let held = event.keystroke.modifiers;
             // The arrows are for the boxes, where there are several.
             if let (Some(Said::Together(picks)), "up" | "down") =
@@ -63,7 +65,11 @@ impl Workspace {
                 return;
             }
             let agreed = event.keystroke.key == "enter" && !held.modified();
-            self.answer(agreed, window, cx);
+            // It is not what it was when the user agreed: they agree again
+            // with a click, and not with a key that was for before.
+            if !agreed || !self.takes_a_click() {
+                self.answer(agreed, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -134,6 +140,51 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // What is written for a decision is written in its box, which the
+        // plain keys are for.
+        if self.decision_shown() && !held.modified() && self.writes_an_answer(window, cx) {
+            return;
+        }
+        // So it does for the page of all projects, which has keys of its
+        // own, and for that of a project, and so does the key that
+        // closes a tab: none is seen.
+        let closes = (event.keystroke.key == "escape" && !held.modified())
+            || (event.keystroke.key == "w" && held.control && held.shift);
+        if closes && self.decision_shown() {
+            self.close_decision(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !held.modified()
+            && self.decision_shown()
+            && self.decision_key(&event.keystroke.key, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if closes && self.home_shown() {
+            self.close_home(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !held.modified() && self.home_shown() && self.home_key(&event.keystroke.key, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if closes && self.project_shown().is_some() {
+            self.close_project(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // The arrows are for its topics.
+        if !held.modified()
+            && self.project_shown().is_some()
+            && self.topics_key(&event.keystroke.key, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         // A stopped session that is looked at is started by Enter, as by
         // a click on its tab.
         if event.keystroke.key == "enter"
@@ -184,6 +235,7 @@ impl Workspace {
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
             ("q", true) => self.toggle_questions(window, cx),
+            ("h", true) => self.toggle_home(window, cx),
             ("f", true) if self.side().is_some() => self.spread_side(window, cx),
             // The side is what has the keys, and not the tab next to it.
             ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),

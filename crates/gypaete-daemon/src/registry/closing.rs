@@ -144,6 +144,7 @@ impl Registry {
             return;
         };
         client.link.close();
+        self.activities.client_gone(id);
         for (session, subscription) in client.attached {
             self.unsubscribe(&session, subscription);
         }
@@ -158,6 +159,8 @@ impl Registry {
         };
         session.host.close();
         self.usages.forget(id);
+        let to_tell = self.activities.forget(id);
+        self.tell_activity(to_tell);
         let attached = session.attached();
         let closed = session.closing;
         self.review_session_gone(id, closed);

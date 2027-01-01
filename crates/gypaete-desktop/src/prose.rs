@@ -13,8 +13,10 @@ use gpui::{
 use crate::theme::{Colors, TITLE_FONT};
 use crate::zoom::{Px, px};
 
+mod readme;
 mod selection;
 
+pub(crate) use readme::readme;
 pub(crate) use selection::Selectable;
 use selection::{BETWEEN_BLOCKS, BETWEEN_CELLS, BETWEEN_LINES};
 

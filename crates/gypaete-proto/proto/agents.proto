@@ -89,6 +89,10 @@ message AgentEvent {
   // it. Empty when something else started the turn, and in what the daemon
   // tells a host.
   string prompt = 8;
+  // For an agent at work: what it is doing, in a few words that hold nothing
+  // of what it is given (ADR 0067). Empty when it does not tell, and in what
+  // the daemon tells a host.
+  string doing = 9;
 }
 
 enum AgentEventKind {
@@ -153,3 +157,23 @@ message Note {
 // one that is preferred, changed. Whoever shows them asks again
 // (`list_agents`). A program that is installed or removed is not told.
 message AgentsChanged {}
+
+// What the agents that run are doing at the moment (ADR 0067). As for the
+// frames of a terminal, a client asks for the next state when it can show it:
+// the answer comes at once when there is something it has not seen, and
+// otherwise once there is. What happened in between is not told.
+message NextActivity {
+  // The number of the last answer; 0 for a client that had none.
+  uint64 seen = 1;
+}
+
+message Activity {
+  uint64 number = 1;
+  // The agents that told something in the turn they are in.
+  repeated Doing doing = 2;
+}
+
+message Doing {
+  string session = 1;
+  string what = 2;
+}

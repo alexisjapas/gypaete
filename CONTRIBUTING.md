@@ -76,6 +76,7 @@ Run these inside the development shell.
 | `cargo test --workspace -- --ignored` | Runs the window tests on your graphics adapter (see below) |
 | `cargo fmt --all` | Formats the code |
 | `cargo clippy --workspace --all-targets -- --deny warnings` | Lints, as CI does |
+| `scripts/compatibility [<commit>]` | Whether the checkout works with the last tag, or with another commit (see [Versions](#versions)) |
 | `cargo deny check` | Licenses, banned crates, sources and security advisories |
 | `nixfmt flake.nix` | Formats the flake |
 | `nix flake check path:.` | Formatting, clippy, all the tests, window tests included, licenses and the package build |
@@ -249,25 +250,76 @@ merges several worktrees at once.
 
 A tag is created when a roadmap milestone is finished, at an intermediate
 state that matters enough to be checked and kept as a reference, or when the
-owner asks for one. Tags are annotated and named `vMAJOR.MINOR.PATCH`. While
-the project is pre-alpha, the major number stays 0, the minor number is the
-last finished milestone of the [roadmap](docs/roadmap.md), and the patch
-number counts the tags made since. The tagged commit carries the same version
-in `Cargo.toml`.
+owner asks for one. Tags are annotated and named `vMAJOR.MINOR.PATCH`. The
+tagged commit carries the same version in `Cargo.toml`.
 
-```sh
-git tag -a v0.1.0 -m "Milestone 1: daemon and sessions"
-git push origin v0.1.0
-```
+### Versions
+
+Gypaete runs on several devices that are not updated at the same moment, and
+the number of a version says whether two of them work together. While the
+major number is 0:
+
+- the **patch** number goes up for a version that works with the devices that
+  are not updated yet, less what is new;
+- the **minor** number goes up when every device has to be updated.
+
+So all the versions of one minor number work together, less what is new in the
+later ones: 0.3.5 with 0.3.0 as well as with 0.3.4. Until the minor number
+changes, nothing is taken out of the protocols and nothing in them changes its
+type or its number. It is not the number of a milestone. The number changes when the
+owner decides to make a version, on `main`, never on a branch of work.
+
+Each program says its version and its commit with `--version`, and to the
+others when they connect. The commit is the one that was checked out: the same
+from cargo, from Nix in a clone and from an archive of GitHub. What was not
+committed is not told. It is `unknown` for a package that Nix builds in a
+worktree, whose `.git` only names a directory Nix does not copy, and for a
+build by cargo outside a checkout. After a commit, cargo compiles the four
+programs again and nothing else: 6 s on 2026-12-31, other builds running. Nix
+compiles nothing again for a commit that leaves the sources as they were, and
+the result is still the same build: nothing offers to restart the daemon.
+
+To make a version, in the development shell, on `main`:
+
+1. Run `scripts/compatibility`. It compares the schemas of the protocols, with
+   `buf`, with those of every tag that has the minor number of the last one.
+   Then it has the programs of the first and of the last of these tags work
+   together with those of the checkout: a client of each with a daemon of the
+   other, a session kept by the daemon of the other, the data directory of one
+   read by the other, two links that pair. `scripts/compatibility <commit>`
+   does it with the version at any commit. It ends with 1 when the versions do
+   not work together, and with 2 when it could not tell, as when one does not
+   build.
+2. Raise the patch number, or the minor number if it failed and what it found
+   is meant: `version` in `Cargo.toml`, then `cargo update --workspace
+   --offline` for `Cargo.lock`.
+3. Run `nix flake check path:.`, commit, tag and push the tag:
+
+   ```sh
+   git tag -a v0.3.1 -m "What is new, in a line"
+   git push origin v0.3.1
+   ```
+
+The first tag is an exception: there is no version before it to try, and
+`Cargo.toml` says 0.3.0 already. Only the third step is left, with `v0.3.0`.
+
+It is not part of `nix flake check` because of its cost, and because Nix cannot
+read the history of the repository. On 2026-12-31, other builds running, Nix
+took 13 minutes to build a version from six days before, dependencies
+included; that is done once for each version. The rest took 14 to 19 s for one
+version, once cargo had built the checkout. A command or a request that only
+the later version has is not a failure, as long as the earlier one is said to
+be older. One that a version refuses though its own schema has it is one.
 
 ### Architecture decisions
 
-Every structuring decision gets an
+A decision that is expensive to reverse gets an
 [architecture decision record](docs/adr/README.md): a choice of dependency that
 is hard to swap, a process boundary, a protocol, a data model, a security
-property. If a change contradicts an accepted ADR, write a new ADR that
-supersedes it in the same pull request. Do not edit the old one beyond marking
-it superseded.
+property. How the window looks and behaves does not need one. If a change
+contradicts an accepted ADR on one of those subjects, write a new ADR that
+supersedes it in the same pull request. Do not edit the old one beyond its
+status line.
 
 ### Code
 
@@ -290,7 +342,7 @@ it superseded.
 
 ### Tests
 
-There are six kinds, from the cheapest to the most complete:
+There are seven kinds, from the cheapest to the most complete:
 
 - **Unit tests**, next to the code: escape sequences in, grid out; keys in,
   bytes out.
@@ -320,6 +372,10 @@ There are six kinds, from the cheapest to the most complete:
   of your desktop, read and clicked as the panel of a desktop would. They
   need `dbus-daemon` on the `PATH`, which the development shell provides,
   and run in `nix flake check` and in CI.
+- **Compatibility tests** (`crates/gypaete-cli/tests/compatibility.rs`): the
+  programs of an earlier version with those of the checkout, when
+  `scripts/compatibility` names them. In any other run the programs of the
+  checkout meet themselves.
 
 Rules:
 

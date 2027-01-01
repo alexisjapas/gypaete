@@ -184,6 +184,17 @@ pub(crate) enum Action {
         repository: String,
         on: bool,
     },
+    /// Shows what marking a version of a repository would do. Nothing is
+    /// marked before the user agrees to it.
+    NewVersion {
+        repository: String,
+    },
+    /// Has what a merge or a push of a repository would add looked at for
+    /// what should not leave the computer, or not.
+    SetLeaks {
+        repository: String,
+        on: bool,
+    },
 }
 
 impl Action {
@@ -251,8 +262,11 @@ impl Action {
             Self::ShowPullRequest(_) => "Show pull request".to_owned(),
             Self::SetPullRequests { on: true, .. } => "Merge by pull request".to_owned(),
             Self::SetPullRequests { on: false, .. } => "Merge without a pull request".to_owned(),
+            Self::NewVersion { .. } => "New version".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
+            Self::SetLeaks { on: true, .. } => "Look for leaks before a merge or a push".to_owned(),
+            Self::SetLeaks { on: false, .. } => "Stop looking for leaks".to_owned(),
         }
     }
 
@@ -328,7 +342,9 @@ impl Action {
             | Self::DisconnectComputer { .. }
             | Self::ShowPullRequest(_)
             | Self::SetPullRequests { .. }
-            | Self::SetReview { .. } => false,
+            | Self::SetReview { .. }
+            | Self::NewVersion { .. }
+            | Self::SetLeaks { .. } => false,
             Self::CloseSession(_)
             | Self::ClosePage(_)
             | Self::RemoveWorktree { .. }
@@ -399,6 +415,8 @@ pub(crate) fn of_repository(
     missing: bool,
     reviewed: bool,
     by_pull_request: Option<bool>,
+    // `None` where the daemon does not know of it.
+    looks_for_leaks: Option<bool>,
     agents: &[AgentInfo],
 ) -> Vec<Action> {
     let repository = repository.to_owned();
@@ -425,6 +443,9 @@ pub(crate) fn of_repository(
             repository: repository.clone(),
         });
     }
+    actions.push(Action::NewVersion {
+        repository: repository.clone(),
+    });
     actions.push(Action::SetReview {
         repository: repository.clone(),
         on: !reviewed,
@@ -435,6 +456,10 @@ pub(crate) fn of_repository(
             on: !on,
         });
     }
+    actions.extend(looks_for_leaks.map(|on| Action::SetLeaks {
+        repository: repository.clone(),
+        on: !on,
+    }));
     actions.push(Action::ForgetRepository { repository });
     actions
 }
@@ -710,8 +735,15 @@ mod tests {
         );
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
-            lines(&of_repository("app", false, true, None, &agents())),
-            ["Stop reviewing the work that is ready"]
+            lines(&of_repository(
+                "app",
+                false,
+                true,
+                None,
+                Some(true),
+                &agents()
+            )),
+            ["Stop looking for leaks"]
         );
     }
 
@@ -757,27 +789,48 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", false, true, Some(false), &agents)),
+            labels(&of_repository(
+                "app",
+                false,
+                true,
+                Some(false),
+                Some(true),
+                &agents
+            )),
             [
                 "New worktree with Claude Code",
                 "New worktree with Mistral Vibe",
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "New version",
                 "Stop reviewing the work that is ready",
                 "Merge by pull request",
+                "Stop looking for leaks",
                 "Forget repository"
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", false, false, Some(true), &[])),
+            labels(&of_repository(
+                "app",
+                false,
+                false,
+                Some(true),
+                Some(true),
+                &[]
+            )),
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "New version",
                 "Review the work that is ready",
                 "Merge without a pull request",
+                "Stop looking for leaks",
                 "Forget repository"
             ]
         );
+        // An older daemon, which would refuse it, is not asked for it.
+        let older = of_repository("app", false, true, None, None, &[]);
+        assert!(!labels(&older).iter().any(|label| label.contains("leaks")));
         // The main working tree is neither renamed nor removed.
         assert_eq!(
             labels(&of_worktree(&main, &agents)),
@@ -918,7 +971,14 @@ mod tests {
             ..main.clone()
         };
         assert_eq!(
-            labels(&of_repository("app", true, true, Some(true), &agents())),
+            labels(&of_repository(
+                "app",
+                true,
+                true,
+                Some(true),
+                Some(true),
+                &agents()
+            )),
             ["Find its new location", "Forget repository"]
         );
         assert_eq!(

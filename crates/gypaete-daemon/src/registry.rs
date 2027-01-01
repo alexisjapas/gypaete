@@ -24,10 +24,12 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{
-    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, MainBranch,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, WorktreeInfo,
+    AgentEvent, ClientMessage, DecisionList, ErrorCode, ErrorReply, HostMessage, HostRequest,
+    MainBranch, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession,
+    WorktreeInfo,
 };
 
+use crate::activity::Activities;
 use crate::agents::Agents;
 use crate::asked::Asked;
 use crate::combine::Joining;
@@ -38,7 +40,7 @@ use crate::launcher::HostLauncher;
 use crate::messages::Messages;
 use crate::others::{OtherComputers, PairedComputer};
 use crate::proposals::Proposals;
-use crate::questions::Questions;
+use crate::questions::{Questions, ToRead};
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Repositories, Running};
 use crate::updates::Updates;
@@ -155,6 +157,12 @@ pub(crate) enum Event {
     /// What agents ask was written to disk, or could not be: what came of it
     /// is there to be taken.
     QuestionsWritten,
+    /// A thread read what is to be decided in a repository again, for an
+    /// answer that is about to be given.
+    ReadAgain {
+        read: ToRead,
+        found: Result<DecisionList, ErrorReply>,
+    },
     HostMessage {
         link: u64,
         session: SessionId,
@@ -292,6 +300,8 @@ pub(crate) struct Registry {
     questions: Questions,
     /// What the agents said of the limits of their accounts.
     usages: Usages,
+    /// What they are doing, and who waits to be told.
+    activities: Activities,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
@@ -390,6 +400,7 @@ impl Registry {
             handovers,
             questions,
             usages: Usages::default(),
+            activities: Activities::default(),
             accepted: Vec::new(),
             messages,
             updates: Updates::default(),
@@ -615,6 +626,7 @@ impl Registry {
                 Event::Relocated(relocated) => self.follow(&relocated),
                 // Looked at after each event: see `answer_what_is_written`.
                 Event::QuestionsWritten => {}
+                Event::ReadAgain { read, found } => self.take_what_is_written(&read, &found),
                 Event::HostMessage {
                     link,
                     session,

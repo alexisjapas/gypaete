@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# Which commit it is built from, which it says with its version.
+build = "../gypaete-proto/commit.rs"
 
 [lints]
 workspace = true
@@ -22,6 +24,7 @@ gypaete-daemon.workspace = true
 gypaete-host.workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
+gypaete-topics.workspace = true
 
 log.workspace = true
 # What `direnv` tells of an environment.

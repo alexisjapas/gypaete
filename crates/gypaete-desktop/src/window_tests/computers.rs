@@ -5,11 +5,16 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use gypaete_client::{Ask, Client, Query, RuntimeDir};
-use gypaete_daemon::{Daemon, DaemonConfig};
+use gypaete_client::{
+    AnswerDecision, Anywhere, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query,
+    RuntimeDir, SessionId,
+};
+use gypaete_daemon::{Daemon, DaemonConfig, LeakTools};
 
 use super::{Harness, git, repository};
 use crate::menu::{Action, Runs};
@@ -107,6 +112,8 @@ fn start_daemon(runtime_dir: &RuntimeDir, data_dir: &Path) -> Daemon {
     };
     Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
+        programs: None,
+        leaks: LeakTools::default(),
         ..super::daemon_config(&connector)
     })
     .expect("the other daemon starts")
@@ -311,6 +318,38 @@ fn the_other_computer_is_in_the_window() {
         })
     });
 
+    // The page of the project has its worktrees and what waits there too,
+    // and that of a repository only the other computer has is asked of it.
+    harness.resize(1160., 720.);
+    harness.click_on("name:app");
+    harness.wait_for_window("the page is shown", |window| {
+        window.project_shown() == Some("app") && window.project_told().is_some()
+    });
+    harness.picture("project_on_two_computers");
+    harness.part("project-waiting");
+    harness.part("project-place:desktop/app/fix");
+    harness.click_on("name:desktop/lib");
+    harness.wait_for_window("the page of the other is shown", |window| {
+        window.project_shown() == Some("desktop/lib")
+            && window.project_told().is_some_and(|told| told.commits == 1)
+    });
+    harness.press("escape");
+    harness.wait_for_window("the terminal is back", |window| {
+        window.project_shown().is_none() && window.place.is_loose()
+    });
+    // The page of all projects has one line for what both have, and one for
+    // what only the other computer has, which is asked of it.
+    harness.press("ctrl-shift-h");
+    harness.wait_for_window("both are read", |window| {
+        window.home_told() == ["app", "desktop/lib"]
+    });
+    harness.part("home-line:app");
+    harness.part("home-line:desktop/lib");
+    harness.picture("home-two-computers");
+    harness.press("escape");
+    harness.wait_for_window("it is closed", |window| !window.home_shown());
+    harness.resize(900., 190.);
+
     // The arrow beside the "+" starts a worktree there.
     harness.act(|window, w, cx| {
         let action = Action::NewWorktree {
@@ -391,6 +430,17 @@ fn the_other_computer_is_in_the_window() {
         "{rows:?}"
     );
     harness.picture("other_computer_away");
+    // So does what was read of a project that only it has.
+    harness.resize(1160., 720.);
+    harness.press("ctrl-shift-h");
+    harness.wait_for_window("its project is there", |window| {
+        window.home_shown() && window.home_told() == ["app", "desktop/lib"]
+    });
+    harness.part("home-line:desktop/lib");
+    harness.picture("home-computer-away");
+    harness.press("escape");
+    harness.wait_for_window("it is closed", |window| !window.home_shown());
+    harness.resize(900., 190.);
     desktop.say(false, 0, false);
     harness.wait_for_window("the indicator says it", |window| {
         window
@@ -492,14 +542,19 @@ fn a_session_of_another_computer_is_shown_once_it_answers_and_the_others_are_tol
 
 /// A real link, with directories of its own and a port of the loopback
 /// interface: it uses nothing of the user, and sends nothing beyond this
-/// computer.
+/// computer. It is stopped when the test ends, and so is the daemon it
+/// started for a computer that reached it.
 struct RealLink {
     root: std::path::PathBuf,
     runtime: std::path::PathBuf,
     program: std::path::PathBuf,
+    /// Waits for its process to end.
+    running: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RealLink {
+    /// Its only relay is one of this computer where nothing listens: a test
+    /// never contacts another one.
     fn start(root: &Path, runtime: &Path, port: u16) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let data = root.join("data");
@@ -512,7 +567,8 @@ impl RealLink {
         std::fs::write(
             &book,
             format!(
-                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": []}}"#
             ),
         )
         .expect("write its list");
@@ -527,10 +583,11 @@ impl RealLink {
                     .find(|program| program.is_file())
             })
             .expect("gypaete-link is built: `cargo test --workspace` builds it");
-        let link = Self {
+        let mut link = Self {
             root: root.to_path_buf(),
             runtime: runtime.to_path_buf(),
             program,
+            running: None,
         };
         let mut running = link
             .command(&["run"])
@@ -543,7 +600,9 @@ impl RealLink {
         BufReader::new(running.stdout.take().expect("its output"))
             .read_line(&mut ready)
             .expect("ready");
-        std::thread::spawn(move || running.wait());
+        link.running = Some(std::thread::spawn(move || {
+            let _ = running.wait();
+        }));
         assert_eq!(ready.trim(), "ready", "{}", link.log());
         link
     }
@@ -563,12 +622,53 @@ impl RealLink {
         command
     }
 
+    /// Writes its list with one computer in it, or none: its name, its key,
+    /// whether it is disconnected and its port.
+    fn lists(&self, port: u16, computer: Option<(&str, &str, bool, u16)>) {
+        let computers = computer.map_or(String::new(), |(name, key, disconnected, at)| {
+            format!(
+                r#"{{"name": "{name}", "key": "{key}", "paired": 1, "connected": 1,
+                     "disconnected": {disconnected}, "addresses": ["127.0.0.1:{at}"]}}"#
+            )
+        });
+        let new = self.root.join("data/new");
+        std::fs::write(
+            &new,
+            format!(
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": [{computers}]}}"#
+            ),
+        )
+        .expect("write its list");
+        for_the_user_alone(&new, 0o600);
+        std::fs::rename(new, self.root.join("data/computers.json")).expect("in its place");
+    }
+
     fn book(&self) -> String {
         std::fs::read_to_string(self.root.join("data/computers.json")).unwrap_or_default()
     }
 
     fn log(&self) -> String {
         std::fs::read_to_string(self.root.join("link.err")).unwrap_or_default()
+    }
+
+    /// Stops the daemon the link started, which outlives it as the daemon
+    /// of a user does, and says whether none is left. A daemon that runs in
+    /// the test process is the one of the window: it is left alone.
+    fn stop_daemon(&self) -> bool {
+        let runtime_dir = RuntimeDir::new(self.runtime.clone());
+        if runtime_dir
+            .daemon_pid()
+            .is_none_or(|pid| pid == std::process::id())
+        {
+            return true;
+        }
+        if let Ok(client) = Client::connect(&runtime_dir.daemon_socket(), "test cleanup", |_| {}) {
+            let _ = client.stop_daemon();
+        }
+        // It holds its lock for as long as it runs.
+        std::fs::File::open(runtime_dir.daemon_lock())
+            .is_ok_and(|lock| wait_for(|| lock.try_lock().is_ok()))
     }
 }
 
@@ -578,12 +678,115 @@ impl Drop for RealLink {
             .command(&["stop"])
             .stdin(std::process::Stdio::null())
             .output();
+        // Its process ends once a daemon it was starting is ready: none
+        // comes after that.
+        let ended = self
+            .running
+            .as_ref()
+            .is_none_or(|running| wait_for(|| running.is_finished()));
+        let stopped = self.stop_daemon();
+        assert!(
+            (ended && stopped) || std::thread::panicking(),
+            "the link or the daemon it started still runs in {}",
+            self.runtime.display()
+        );
     }
 }
 
-/// Two ports of the loopback interface for the links of a test.
+/// A computer that forgot this one, or disconnected it, is dialed once: that
+/// it was connected to for the instant it took to refuse is no news of it.
+/// The user can still have it dialed, and it is shown once it lets this one
+/// in.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_refuses_this_one_is_dialed_once() {
+    // The keys of a computer whose secret is 32 times the same byte: 7 for
+    // this one, 8 for the other, 9 for one that is not there.
+    const HERE: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+    const THERE: &str = "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca";
+    const ELSE: &str = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618";
+
+    let mut harness = Harness::start("cat");
+    let root = harness.connector.runtime_dir.path().to_path_buf();
+    let (laptop_port, desktop_port) = ports();
+    for (name, byte) in [("laptop", 7), ("desktop", 8)] {
+        let data = root.join(name).join("data");
+        std::fs::create_dir_all(&data).expect("its directory");
+        for_the_user_alone(&data, 0o700);
+        std::fs::write(data.join("computer.key"), [byte; 32]).expect("its key");
+        for_the_user_alone(&data.join("computer.key"), 0o600);
+    }
+    let laptop = RealLink::start(&root.join("laptop"), &root, laptop_port);
+    let desktop = RealLink::start(&root.join("desktop"), &root.join("other"), desktop_port);
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    let dials = || laptop.log().matches("connected to desktop").count();
+    let settle = |harness: &mut Harness| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            harness.draw();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for (known, disconnected, why) in [
+        (ELSE, false, "does not know this computer"),
+        (HERE, true, "disconnected this computer"),
+    ] {
+        desktop.lists(
+            desktop_port,
+            Some(("laptop", known, disconnected, laptop_port)),
+        );
+        settle(&mut harness);
+        let before = dials();
+        laptop.lists(laptop_port, Some(("desktop", THERE, false, desktop_port)));
+        harness.wait_for_window("it is refused", |window| {
+            window.others.of("desktop").is_some_and(|other| {
+                other
+                    .status
+                    .refused
+                    .as_deref()
+                    .is_some_and(|it| it.contains(why))
+            })
+        });
+        settle(&mut harness);
+        // On a busy computer the news of the refused connection can come after
+        // the dial has failed, and count once: never more.
+        let dialed = dials() - before;
+        assert!((1..=2).contains(&dialed), "{why}: {dialed}");
+        harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+        settle(&mut harness);
+        assert_eq!(dials() - before, dialed + 1, "{why}");
+        if disconnected {
+            desktop.lists(desktop_port, Some(("laptop", HERE, false, laptop_port)));
+            settle(&mut harness);
+            harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+            harness.wait_for_window("it is let in", |window| {
+                window
+                    .others
+                    .of("desktop")
+                    .is_some_and(|other| other.answers() && other.status.refused.is_none())
+            });
+        }
+        laptop.lists(laptop_port, None);
+        harness.wait_for_window("none is listed", |window| {
+            window.others.computers.is_empty()
+        });
+    }
+}
+
+fn for_the_user_alone(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("for the user alone");
+}
+
+/// Two ports of the loopback interface for the links of a test: others for
+/// each, in this process and in one that runs at the same time.
 fn ports() -> (u16, u16) {
-    let base = 46_000 + (std::process::id() % 1000) as u16 * 2;
+    static TESTS: AtomicU16 = AtomicU16::new(0);
+    let test = TESTS.fetch_add(1, Ordering::Relaxed);
+    let base = 46_000 + (std::process::id() % 1000) as u16 * 4 + test * 2;
     (base, base + 1)
 }
 
@@ -672,6 +875,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             },
         );
     harness.picture("computers-code");
+    // Asked with the code, and yes unless the box is unticked.
+    let ticked = |window: &Workspace| window.others.pairing.as_ref().map(|it| it.anywhere);
+    assert_eq!(harness.act_for(|window| ticked(window)), Some(true));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is unticked", |window| ticked(window) == Some(false));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is ticked again", |window| ticked(window) == Some(true));
     assert_eq!(code_here, code_there.trim(), "both show the same code");
     harness.click_on("code-same");
     writeln!(joining.stdin.as_mut().expect("its terminal"), "yes").expect("yes there");
@@ -685,6 +895,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     harness.wait_for_window("the computer is listed", |window| {
         window.others.computers.len() == 1
     });
+    let anywhere = |window: &Workspace| window.others.link.as_ref().map(|link| link.anywhere);
+    harness.wait_for_window("what the box said is done", |window| {
+        anywhere(window) == Some(Anywhere::Said(true))
+    });
+    harness.wait_for_window("and the other computer answers", |window| {
+        window.others.computers[0].answers()
+    });
     harness.picture("computers-paired");
     harness.click_on("pairing-cancel");
     let name = harness.act_for(|window| {
@@ -694,6 +911,16 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             .unwrap_or_default()
             .to_owned()
     });
+
+    harness.click_on("anywhere:No");
+    harness.wait_for_window("on the same network only", |window| {
+        anywhere(window) == Some(Anywhere::Said(false))
+    });
+    assert!(
+        laptop.book().contains("\"anywhere\": false"),
+        "{}",
+        laptop.book()
+    );
 
     // Closed, then open again.
     harness.click_on("presence:Closed");
@@ -971,5 +1198,451 @@ fn a_computer_that_is_seen_is_asked_with_a_click() {
     assert_eq!(
         has("request").expect("it was asked")["key"],
         "the key of tower"
+    );
+}
+
+/// Computers paired before there were relays: the page asks once whether to
+/// reach them from anywhere, and says how each one is reached.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_page_asks_once_to_reach_the_computers_from_anywhere_and_says_how_they_are() {
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let _others = ["tower", "attic"].map(|name| {
+        let runtime_dir = RuntimeDir::new(here.join("computers").join(name));
+        std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
+        start_daemon(&runtime_dir, &here.join(format!("{name}-data")))
+    });
+    let link = serve_link(&here.join("link.sock"));
+    let status = |anywhere: serde_json::Value, relay: Option<&str>, accepting: bool| {
+        let paired = |name: &str, out: u64, through: Option<bool>| {
+            serde_json::json!({
+                "name": name, "in": 0, "out": out, "nearby": false, "through_relay": through,
+            })
+        };
+        serde_json::json!({
+            "accepting": accepting,
+            "wants_to_accept": accepting,
+            "name": "laptop",
+            "build": gypaete_client::build_of(&gypaete_client::link_program()),
+            "anywhere": anywhere,
+            "relay": relay,
+            "computers": [
+                paired("tower", 1, Some(false)),
+                paired("attic", u64::from(relay.is_some()), relay.map(|_| true)),
+            ],
+        })
+        .to_string()
+    };
+    let is_asked = |window: &Workspace| window.drawn.at("anywhere:Yes").is_some();
+    link.send(status(serde_json::Value::Null, None, true))
+        .expect("the link is there");
+    harness.wait_for_window("the two are listed", |window| {
+        window.others.computers.len() == 2
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("it is asked", is_asked);
+    harness.picture("computers-anywhere-asked");
+
+    link.send(status(true.into(), Some("relay.example.org"), true))
+        .expect("the link is there");
+    harness.wait_for_window("one is reached through a relay", |window| {
+        window.others.computers[1].status.through_relay == Some(true)
+    });
+    harness.picture("computers-anywhere");
+
+    link.send(status(true.into(), None, false))
+        .expect("the link is there");
+    harness.wait_for_window("this computer is closed", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.wants_to_accept)
+    });
+    harness.picture("computers-anywhere-closed");
+}
+
+/// Has both computers have the repository `app`: a client of this one, the
+/// other one, and the folder on each.
+fn both_have_app(harness: &mut Harness) -> (Client, Desktop, PathBuf, PathBuf) {
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let place = harness.connector.runtime_dir.path().to_path_buf();
+    let mine = place.join("app");
+    make_repository(&mine, None);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let here = Client::connect(&socket, "test", |_| {}).expect("connect");
+    here.add_repository(&mine.to_string_lossy(), "")
+        .expect("added");
+    let desktop = Desktop::start(harness);
+    let theirs = place.join("desktop-app");
+    make_repository(&theirs, Some(&mine));
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    harness.wait_for_window("both are one project", |window| {
+        window.answers("desktop/app") && window.others.same.contains_key("desktop/app")
+    });
+    (here, desktop, mine, theirs)
+}
+
+fn topic(top: &Path, name: &str, lines: &str) {
+    std::fs::create_dir_all(top.join(".gypaete/topics")).expect("a folder");
+    let text = format!("# Fix\n\n- Stage: idea\n{lines}\nWords.\n");
+    std::fs::write(top.join(format!(".gypaete/topics/{name}.md")), text).expect("written");
+}
+
+/// The user comes back to the window, long after.
+fn look_again(harness: &mut Harness) {
+    harness.cx.advance_clock(Duration::from_secs(61));
+    harness.act(|window, w, cx| window.read_old_decisions(w, cx));
+}
+
+/// Both computers have the repository, and each decision is there once,
+/// whichever of them has it.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_waits_on_both_computers_is_there_once() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    // The same on both, one on each, and one in a worktree of the other.
+    let both = "- Decide: Both?\n";
+    topic(&mine, "all", &format!("{both}- Decide: Here?\n"));
+    topic(&theirs, "all", &format!("{both}- Decide: There?\n"));
+    let create = gypaete_client::CreateSession {
+        worktree: Some(gypaete_client::InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    desktop
+        .client
+        .create_session(create)
+        .expect("it starts there");
+    let worktrees = desktop.client.list_worktrees("app").expect("listed");
+    let fix = worktrees.iter().find(|known| known.name == "fix");
+    let fix = std::path::PathBuf::from(&fix.expect("it is there").path);
+    topic(&fix, "fix", "- Decide: On a branch there?\n");
+    let told = |harness: &mut Harness, expected: &'static [&'static str]| {
+        harness.wait_for_window("what waits is as expected", move |window| {
+            window.decisions_are_read() && window.decisions_told(Some("app")) == expected
+        });
+    };
+    harness.wait_for_window("its worktree is listed", |window| {
+        let mut known = window.worktrees.iter();
+        known.any(|known| known.repository == "desktop/app" && known.name == "fix")
+    });
+    look_again(&mut harness);
+    told(
+        &mut harness,
+        &["Both?", "Here?", "There?", "On a branch there?"],
+    );
+
+    // Decided on this one, on the branch that works on it, it is not asked
+    // for the other, which has not heard of it.
+    let branches = "- Branch: all\n";
+    topic(&mine, "all", &format!("{branches}{both}- Decide: Here?\n"));
+    git(&mine, &["add", "--all"]);
+    git(&mine, &["commit", "--quiet", "--message", "Ask"]);
+    let tree = mine.with_file_name("app-all");
+    let add = ["worktree", "add", "--quiet", "-b", "all"];
+    let path = tree.to_string_lossy().into_owned();
+    assert!(git_succeeds(&mine, &[&add[..], &[&path]].concat()));
+    topic(&tree, "all", &format!("{branches}- Decide: Here?\n"));
+    look_again(&mut harness);
+    told(&mut harness, &["Here?", "There?", "On a branch there?"]);
+}
+
+/// Starts an agent for `app` on a computer, and has it take the answer to
+/// what is written there.
+fn answered_by_an_agent(on: &Client) -> SessionId {
+    let create = CreateSession {
+        worktree: Some(InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    let session = on.create_session(create).expect("it starts").id;
+    let mut written = on.read_decisions("app", &[]).expect("read").decisions;
+    let answer = AnswerDecision {
+        decision: written.remove(0),
+        elsewhere: false,
+        choice: DecisionChoice::Words,
+        words: "Yes".to_owned(),
+        to: session.clone(),
+        told: "Yes".to_owned(),
+        given: true,
+    };
+    on.decide(answer).expect("it is taken");
+    session
+}
+
+/// Draws for a while, for what does not end to be seen.
+fn go_on(harness: &mut Harness) {
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(20));
+        harness.draw();
+    }
+}
+
+/// An answer comes back on one of two computers while the other one takes
+/// long to say what is written there.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_answers_late_holds_nothing_up() {
+    const LATE: Duration = Duration::from_secs(1000);
+    let mut harness = Harness::start("printf one; cat");
+    let (here, desktop, mine, _) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&here);
+    let is_out = |window: &Workspace| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    };
+    harness.wait_for_window("an agent has it", is_out);
+    go_on(&mut harness);
+
+    // The agent was at work here: what is written here is enough.
+    let readings = |harness: &mut Harness| {
+        harness.act_for(|window| (window.readings_of("app"), window.readings_of("desktop/app")))
+    };
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", LATE));
+    let before = readings(&mut harness);
+    here.close_session(&session).expect("closed");
+    harness.wait_for_window("it waits again", waits);
+    go_on(&mut harness);
+    let after = readings(&mut harness);
+    assert!(!harness.act_for(|window| window.decisions_are_read()));
+    // Once for the answer, and once for the session that is gone.
+    assert!(after.0 - before.0 <= 2, "{before:?}, then {after:?}");
+    assert_eq!(after.1 - before.1, 1, "{before:?}, then {after:?}");
+    assert!(harness.act_for(|window| waits(window)));
+
+    // Nor is it asked again and again once it has answered.
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(LATE);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    go_on(&mut harness);
+    let last = readings(&mut harness);
+    assert!(last.0 - after.0 <= 2, "{after:?}, then {last:?}");
+    assert!(last.1 - after.1 <= 2, "{after:?}, then {last:?}");
+    drop(desktop);
+}
+
+/// The agent was at work on the computer that is late: only that one knows
+/// whether the answer was written down, and it is waited for a moment.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_had_the_answer_is_not_waited_for_without_end() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    topic(&mine, "all", "- Decide: Here?\n");
+    topic(&theirs, "all", "- Decide: Here?\n");
+    look_again(&mut harness);
+    let waits = |window: &Workspace| window.decisions_told(Some("app")) == ["Here?"];
+    harness.wait_for_window("it waits", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+    let session = answered_by_an_agent(&desktop.client);
+    harness.wait_for_window("an agent has it", |window| {
+        window.decisions_are_read() && window.decisions_told(Some("app")).is_empty()
+    });
+    go_on(&mut harness);
+
+    let late = Duration::from_secs(1000);
+    harness.act(move |window, _, _| window.delay_decisions("desktop/app", late));
+    desktop.client.close_session(&session).expect("closed");
+    harness.wait_for_window("its answer came back", |window| {
+        let given = window.answers_given();
+        matches!(given[..], [gypaete_client::AnswerStep::Back(_)])
+    });
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(9));
+    go_on(&mut harness);
+    assert!(!harness.act_for(|window| waits(window)));
+    harness.cx.advance_clock(Duration::from_secs(2));
+    harness.wait_for_window("it waits again", waits);
+    harness.act(|window, _, _| window.delay_decisions("desktop/app", Duration::ZERO));
+    harness.cx.advance_clock(late);
+    harness.wait_for_window("both have answered", move |window| {
+        window.decisions_are_read() && waits(window)
+    });
+}
+
+/// A stand-in for the daemon of the paired computer `name`, which says that
+/// it is `software`, has one repository, and knows of nothing that came
+/// after the worktrees.
+fn serve_daemon(harness: &Harness, name: &str, software: &str) {
+    use gypaete_proto::handshake::{self, Protocol, Told};
+    use gypaete_proto::{ClientMessage, ClientRequest, ServerMessage, ServerReply};
+    use gypaete_proto::{ErrorCode, ErrorReply, Receiver, Sender};
+
+    let there = harness.connector.runtime_dir.path().join("computers");
+    let directory = there.join(name);
+    std::fs::create_dir_all(&directory).expect("create its directory");
+    let listener = UnixListener::bind(directory.join("daemon.sock")).expect("listen");
+    let (repository, software) = (format!("{name}-tools"), software.to_owned());
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if handshake::accept(&mut stream, Protocol::Client, Told::software(&software)).is_err()
+            {
+                continue;
+            }
+            let writing = stream.try_clone().expect("the same stream");
+            let mut requests = Receiver::<_, ClientMessage>::new(BufReader::new(stream));
+            let mut replies = Sender::<_, ServerMessage>::new(writing);
+            while let Ok(message) = requests.receive() {
+                let reply = match message.request {
+                    ClientRequest::Subscribe => ServerReply::Ok,
+                    ClientRequest::ListSessions => ServerReply::Sessions(Vec::new()),
+                    ClientRequest::ListWorktrees { .. } => {
+                        ServerReply::Worktrees(vec![gypaete_client::WorktreeInfo {
+                            repository: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            branch: "main".to_owned(),
+                            ..Default::default()
+                        }])
+                    }
+                    ClientRequest::ListRepositories => {
+                        ServerReply::Repositories(vec![gypaete_client::RepositoryInfo {
+                            name: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            review: false,
+                            pull_requests: false,
+                            first_commits: Vec::new(),
+                        }])
+                    }
+                    _ => ServerReply::Error(ErrorReply::new(
+                        ErrorCode::Unsupported,
+                        "it does not know this request",
+                    )),
+                };
+                let reply = ServerMessage::Reply {
+                    to: message.id,
+                    reply,
+                };
+                if replies.send(&reply).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Each paired computer says its version on the page of the computers, and
+/// one that is behind or ahead says so. What it is too old for is said
+/// where the user meets it, with its version.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
+    use crate::workspace::version_in_words;
+    use gypaete_client::software::{Release, Version};
+
+    // As the program of the window does, for the picture: another test can
+    // have asked for the commit before.
+    gypaete_client::software::built_from(Some("09946d5"));
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = Version::HERE;
+    let release = Release::of(&format!("gypaete {here} (09946d5)")).expect("a release");
+    let ahead = format!("{}.{}.{}", here.major, here.minor, here.patch + 1);
+    serve_daemon(&harness, "tower", &format!("gypaete {here} (09946d5)"));
+    serve_daemon(&harness, "attic", "gypaete 0.0.0");
+    serve_daemon(&harness, "cabin", &format!("gypaete {ahead} (1a2b3c4)"));
+    // Built from another commit of the version of this window, whose tests
+    // are given a commit for that. One that says none has nothing to compare.
+    serve_daemon(&harness, "cellar", &format!("gypaete {here} (5e6f7a8)"));
+    let link = serve_link(&harness.connector.runtime_dir.path().join("link.sock"));
+    let paired = |name: &str| serde_json::json!({"name": name, "in": 0, "out": 1, "nearby": true});
+    let status = serde_json::json!({
+        "accepting": true,
+        "name": "laptop",
+        "build": gypaete_client::build_of(&gypaete_client::link_program()),
+        "computers": [paired("tower"), paired("attic"), paired("cabin"), paired("cellar")],
+    });
+    link.send(status.to_string()).expect("the link is there");
+    harness.wait_for_window("the four are reached", |window| {
+        window.others.computers.len() == 4 && window.others.computers.iter().all(|it| it.answers())
+    });
+
+    let said = harness.act_for(|window| {
+        let computers = window.others.computers.iter();
+        computers
+            .map(|other| version_in_words(other, &release))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        said,
+        [
+            Some((format!("Gypaete {release}"), false)),
+            Some((
+                format!(
+                    "Gypaete 0.0.0, behind this computer, which has {here}: update it, the two \
+                     may not understand each other"
+                ),
+                true
+            )),
+            Some((
+                format!(
+                    "Gypaete {ahead} (1a2b3c4), ahead of this computer, which has {here}: it \
+                     works, less what is new there"
+                ),
+                true
+            )),
+            Some((
+                format!(
+                    "Gypaete {here} (5e6f7a8), the same version as this computer, from another \
+                     commit"
+                ),
+                false
+            )),
+        ]
+    );
+    harness.click_on("indicator");
+    harness.wait_for_window("the page is shown", Workspace::computers_are_shown);
+    harness.picture("computers-versions");
+
+    // Its page of a project says which computer is too old for it.
+    harness.click_on("name:attic/attic-tools");
+    harness.wait_for_window("its daemon does not know of projects", |window| {
+        window.project_has_trouble()
+    });
+    harness.picture("project-of-an-older-computer");
+    let why = harness.act_for(|window| window.older_gypaete(Some("attic")));
+    assert_eq!(
+        why,
+        format!(
+            "attic has Gypaete 0.0.0, older than this window, which is {}: update it there.",
+            Release::here()
+        )
+    );
+    // One that is newer is not the one to update.
+    let why = harness.act_for(|window| window.older_gypaete(Some("cabin")));
+    assert!(why.contains(", newer than this window"), "{why}");
+    assert!(why.ends_with(": update this computer."), "{why}");
+    // So does what any other request answers.
+    let error = harness.act_for(|window| {
+        let daemons = window.daemons();
+        let refused = daemons.compare_worktree("attic/attic-tools", "fix");
+        crate::describe(&refused.expect_err("it is too old"))
+    });
+    assert!(
+        error.starts_with("attic has Gypaete 0.0.0, which does not know"),
+        "{error}"
     );
 }

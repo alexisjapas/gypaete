@@ -1,8 +1,14 @@
 //! What agents ask the user, and what the user follows.
 
-use gypaete_proto::{ErrorCode, ErrorReply, QuestionRequest, ServerEvent, ServerReply, SessionId};
+use std::sync::Arc;
+use std::thread;
 
-use super::{Registry, Request, now_ms};
+use gypaete_proto::{
+    DecisionList, ErrorCode, ErrorReply, QuestionRequest, ServerEvent, ServerReply, SessionId,
+};
+
+use super::{Event, Registry, Request, now_ms};
+use crate::questions::ToRead;
 
 impl Registry {
     /// Does what is asked about what waits for the user. What changes it is
@@ -66,6 +72,12 @@ impl Registry {
                 let from = named(&session, not_a_session)?;
                 self.questions.tell(request, &from, tell, now)
             }
+            QuestionRequest::Decide(given) => {
+                let gone = "the session that was to be given the answer is closed";
+                let to = named(&given.to, gone)?;
+                self.questions.decide(request, *given, &to, now)
+            }
+            QuestionRequest::TakeBackDecision(id) => self.questions.take_back_decision(request, id),
             QuestionRequest::Seen(ids) => {
                 self.questions.seen(request, &ids, now);
                 Ok(())
@@ -75,6 +87,44 @@ impl Registry {
                 id,
                 reason,
             } => self.questions.withdraw(request, &session, id, &reason, now),
+        }
+    }
+
+    /// Reads what is written in a repository again, on a thread, before an
+    /// answer to it is given.
+    pub(super) fn read_before_it_is_given(&mut self, read: ToRead) {
+        let events = self.events.clone();
+        let repositories = Arc::clone(&self.repositories);
+        let asked = read.clone();
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                let found = repositories.decisions(&asked.repository, &[]);
+                let _ = events.send(Event::ReadAgain { read: asked, found });
+            });
+        if let Err(error) = spawned {
+            let why = format!("failed to start a thread to read them: {error}");
+            self.take_what_is_written(&read, &Err(ErrorReply::new(ErrorCode::Failed, why)));
+        }
+    }
+
+    pub(super) fn take_what_is_written(
+        &mut self,
+        read: &ToRead,
+        found: &Result<DecisionList, ErrorReply>,
+    ) {
+        if self.questions.read_again(read, found, now_ms()) {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+        }
+    }
+
+    /// Takes note of the agents that have an answer of the user and are no
+    /// longer at work.
+    pub(super) fn look_at_those_who_have_an_answer(&mut self) {
+        let sessions = &self.sessions;
+        let runs = |id: &SessionId| sessions.get(id).map(|session| &session.info);
+        if self.questions.look_at_those_who_have_one(runs, now_ms()) {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
         }
     }
 

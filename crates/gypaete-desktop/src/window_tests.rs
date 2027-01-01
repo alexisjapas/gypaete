@@ -9,13 +9,18 @@
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod computers;
+mod decisions;
 mod folds;
+mod home;
+mod project;
 mod pulls;
 mod questions;
 mod review;
 mod reviewer;
+mod setup;
 mod sizes;
 mod together;
+mod topics;
 mod updates;
 
 use std::cell::RefCell;
@@ -32,10 +37,12 @@ use gpui::{
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
     AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, HandoverStep, InWorktree,
-    Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
-    WindowWord, window_sockets,
+    Proposal, QuestionChange, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest,
+    WindowSocket, WindowWord, window_sockets,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, HostLauncher, Launch, ThreadLauncher};
+use gypaete_daemon::{
+    Daemon, DaemonConfig, GhCli, GitCli, HostLauncher, Launch, LeakTools, ThreadLauncher,
+};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
@@ -461,6 +468,27 @@ impl Harness {
             assert!(Instant::now() < deadline, "never reached: {what}");
             // A real window is woken by what its sessions report; this loop
             // drives the frames itself and has nothing to wait on.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Draws frames until the daemon has the size of each terminal that
+    /// shares the screen: a size is given to the program first, and comes
+    /// back from there.
+    fn wait_for_sizes(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.draw();
+            let settled = self
+                .window
+                .update(&mut self.cx, |window, _, cx| {
+                    window.panes_have_their_size(cx)
+                })
+                .expect("window is open");
+            if settled {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the sizes never settled");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -898,6 +926,9 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
         forge: Arc::new(GhCli::new(fake_gh(connector))),
         data_dir: connector.runtime_dir.path().join("data"),
         others: None,
+        // Those a test put there, and never those of whoever runs it.
+        programs: Some(connector.runtime_dir.path().join("programs").into()),
+        leaks: LeakTools::default(),
     }
 }
 
@@ -910,6 +941,13 @@ fn open_window(
     cx.update(|cx| {
         theme::install(None, cx);
         settings::install(None, cx);
+        // The daemon of a test has no scanner, and only one test is about that.
+        settings::change(
+            |settings| {
+                settings.knows_no_scanner.insert(String::new());
+            },
+            cx,
+        );
     });
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
@@ -2717,6 +2755,8 @@ fn a_task_is_pasted_corrected_and_given_an_argument_with_blanks() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn repositories_and_worktrees_are_managed_from_the_window() {
     let mut harness = Harness::start("printf one; cat");
+    // Its worktrees are clicked on: they are seen without scrolling.
+    harness.resize(900., 260.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });
@@ -2780,7 +2820,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, true, None, &window.agents)
+            menu::of_repository("app", false, true, None, Some(true), &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {
@@ -2794,7 +2834,14 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
                 runs: Runs::Terminal,
             },
             task.clone(),
+            Action::NewVersion {
+                repository: "app".to_owned(),
+            },
             Action::SetReview {
+                repository: "app".to_owned(),
+                on: false,
+            },
+            Action::SetLeaks {
                 repository: "app".to_owned(),
                 on: false,
             },
@@ -3845,6 +3892,7 @@ fn what_an_agent_proposes_is_in_its_own_terminal() {
         harness.act_for(|window| window.drawn.at(name).is_some())
     };
     // As the daemon has them, once the terminals have told it.
+    harness.wait_for_sizes();
     let (agent_rows, terminal_rows) = (rows(&mut harness, &agent), rows(&mut harness, &terminal));
 
     let socket = harness.connector.runtime_dir.daemon_socket();

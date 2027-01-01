@@ -37,6 +37,8 @@ pub(super) const SECTION_TITLE_SIZE: Px = Px(19.);
 
 /// What the place of what is in no repository is called.
 pub(super) const TERMINALS: &str = "Terminals";
+/// The page of all projects, above them in the list.
+pub(super) const ALL_PROJECTS: &str = "All projects";
 /// What leads to the changes of a worktree that is ready, and to the last
 /// words of its agent.
 pub(super) const REVIEW: &str = "Review";
@@ -501,7 +503,7 @@ impl Workspace {
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
             folded: self.panel.is_folded(),
-            around: Around::of(window, settings, cx),
+            around: Around::of(window, settings.frame, cx),
             moves: settings.animations,
             turn: if settings.animations {
                 self.turn(cx)
@@ -524,6 +526,9 @@ impl Render for Workspace {
         self.be_seen_on_the_page(window, cx);
         self.try_groups(cx);
         self.look_at_folds();
+        if let Some(project) = self.project_shown().map(str::to_owned) {
+            self.ask_what_is_done(&project);
+        }
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
@@ -660,7 +665,10 @@ impl Render for Workspace {
         );
 
         // Over everything else.
-        let asked = if let Some(said) = &self.said {
+        let said = self.said.as_ref();
+        // What leaves the keys alone leaves its place to what takes them.
+        let said = said.filter(|_| self.prompt.is_none() || !self.leaves_the_keys());
+        let asked = if let Some(said) = said {
             Some(match said {
                 Said::Together(picks) => self.together_dialog(picks, look, cx),
                 said => self.said_dialog(said, look, cx),
@@ -668,7 +676,7 @@ impl Render for Workspace {
         } else if let Some(prompt) = &self.prompt {
             Some(self.task_dialog(prompt, look, cx))
         } else if let Some(prompt) = &self.naming {
-            Some(self.worktree_dialog(prompt, look, cx))
+            Some(self.worktree_dialog(prompt, room.height, look, window, cx))
         } else {
             let renaming = self.renaming.as_ref();
             renaming.map(|prompt| self.rename_dialog(prompt, look, cx))

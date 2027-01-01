@@ -123,8 +123,9 @@ impl std::str::FromStr for Line {
         let addresses = addresses
             .split(',')
             .filter(|address| !address.is_empty())
-            .map(|address| address.parse().map_err(|_| not()))
-            .collect::<Result<Vec<_>, _>>()?;
+            // One of a kind that a later version adds is left out.
+            .filter_map(|address| address.parse().ok())
+            .collect();
         let secret = unhex(secret)
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(not)?;

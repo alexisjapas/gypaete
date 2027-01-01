@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use gypaete_git::{Against, Checkout, Combined, Git, GitError, MergeCommit, Worktree};
 use gypaete_proto::local::MERGING_FOLDER;
 use gypaete_proto::{
-    Candidate, Combination, CombinedMember, Comparison, Conflict, ErrorReply, SessionId,
+    Candidate, Combination, CombinedMember, Comparison, Conflict, ErrorReply, Looked, SessionId,
     TogetherMember,
 };
 
@@ -284,7 +284,7 @@ impl Repositories {
         let main = usable(&listed[0])?;
         let mut combination = Combination {
             base: main.branch.clone().unwrap_or_default(),
-            has_check: has_check(&known.path).is_ok(),
+            has_check: has_check(&self.file_of(&known.name, &known.path, CHECK_SCRIPT)).is_ok(),
             members: Vec::new(),
         };
         if main.head.is_empty() {
@@ -346,7 +346,7 @@ impl Repositories {
         by_pull_request(&known)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
-        has_check(&known.path)?;
+        has_check(&self.file_of(&known.name, &known.path, CHECK_SCRIPT))?;
         let Some(branch) = &main.branch else {
             return Err(failed(format!(
                 "{} is on no branch: there is none to merge into",
@@ -361,7 +361,7 @@ impl Repositories {
         for candidate in candidates {
             let worktree = called(&listed, &known.name, &candidate.name)?;
             let ready = self
-                .readiness(main, worktree, &marks)
+                .readiness(&known.name, main, worktree, &marks)
                 .filter(|readiness| worktree.head == candidate.head && !readiness.is_merged());
             let (Some(ready), Some(branch)) = (ready, &worktree.branch) else {
                 return Err(failed(format!(
@@ -434,6 +434,10 @@ impl Repositories {
             carry: Carry::default(),
             review: None,
             asked_from: None,
+            leaks: Vec::new(),
+            more_leaks: 0,
+            looked: Looked::Unknown,
+            trouble: String::new(),
         })
     }
 
@@ -868,8 +872,9 @@ impl Repositories {
             computer: computer.to_owned(),
         };
         // A script that is there and cannot be run is said, not left out.
-        if known.path.join(CHECK_SCRIPT).exists() {
-            has_check(&known.path)?;
+        let script = self.file_of(&known.name, &known.path, CHECK_SCRIPT);
+        if script.exists() {
+            has_check(&script)?;
             let _changing = self.changing();
             return self
                 .set_apart(&known, main, branch, vec![member], Vec::new(), false)
@@ -1012,10 +1017,9 @@ pub(crate) fn by_pull_request(known: &Known) -> Result<(), ErrorReply> {
     Ok(())
 }
 
-/// Whether the repository whose main working tree is at `main` has the script
-/// that runs its tests, or what is wrong with it.
-pub(crate) fn has_check(main: &Path) -> Result<(), ErrorReply> {
-    let script = main.join(CHECK_SCRIPT);
+/// Whether the script that runs the tests of a repository is there, or what is
+/// wrong with it.
+pub(crate) fn has_check(script: &Path) -> Result<(), ErrorReply> {
     let about = script.metadata();
     let about = about.ok().filter(std::fs::Metadata::is_file);
     let Some(about) = about else {

@@ -115,6 +115,11 @@ impl Workspace {
                 window.activate_window();
                 return;
             }
+            Some(About::Push(repository)) => {
+                self.select_place(Place::new(&repository, ""), window, cx);
+                window.activate_window();
+                return;
+            }
             None => return,
         };
         let asks = |question: &Question| question.session.as_ref() == Some(&session);

@@ -7,6 +7,7 @@ use std::thread;
 
 use gypaete_proto::{
     ClientRequest, ErrorCode, ErrorReply, HostRequest, Input, ServerEvent, ServerReply, SessionId,
+    SetupAbout,
 };
 
 use crate::repositories::{Closing, Removal, Repositories, Running};
@@ -361,11 +362,20 @@ impl Registry {
                         .map(|()| ServerReply::Ok)
                 });
             }
-            ClientRequest::PushBranch { repository, name } => {
+            ClientRequest::PushBranch {
+                repository,
+                name,
+                commit,
+            } => {
                 self.work(request, Work::Changes, move |all| {
-                    all.push(&repository, &name)?;
+                    let left = if commit.is_empty() {
+                        all.push(&repository, &name)?;
+                        None
+                    } else {
+                        Some(all.push_up_to(&repository, &name, &commit)?)
+                    };
                     all.refresh_pull_request(&repository, &name);
-                    Ok(ServerReply::Ok)
+                    Ok(left.map_or(ServerReply::Ok, |left| ServerReply::Pushed { left }))
                 });
             }
             ClientRequest::PullBranch { repository, name } => {
@@ -393,6 +403,54 @@ impl Registry {
             ClientRequest::ReadPicture(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_picture(&read).map(ServerReply::Picture)
+                });
+            }
+            ClientRequest::LookForLeaks(look) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.look_for_leaks(&look).map(ServerReply::Leaks)
+                });
+            }
+            ClientRequest::SetLeaks { repository, on } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.set_leaks(&repository, on).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ReadLeakSettings => {
+                self.work(request, Work::Reads, |all| {
+                    Ok(ServerReply::LeakSettings(all.leak_settings()))
+                });
+            }
+            ClientRequest::NextActivity { seen } => {
+                let to_tell = self.activities.asked(request, seen);
+                self.tell_activity(to_tell);
+            }
+            ClientRequest::ReadOverview { repository } => {
+                self.work(request, Work::Reads, move |all| {
+                    let overview = all.overview(&repository)?;
+                    Ok(ServerReply::Overview(Box::new(overview)))
+                });
+            }
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.decisions(&repository, &other_mains)
+                        .map(ServerReply::Decisions)
+                });
+            }
+            ClientRequest::Setup(setup) => {
+                let work = match setup.about {
+                    SetupAbout::Read | SetupAbout::Skip { .. } | SetupAbout::PlanVersion { .. } => {
+                        Work::Reads
+                    }
+                    SetupAbout::Settle { .. } | SetupAbout::MakeVersion(_) => Work::Changes,
+                };
+                self.work(request, work, move |all| all.about_setup(setup));
+            }
+            ClientRequest::ReadDecisionDocument(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.decision_document(&read).map(ServerReply::Document)
                 });
             }
             ClientRequest::MarkReady {
@@ -517,7 +575,7 @@ impl Registry {
             ClientRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
-                format!("{} does not know this request", crate::SOFTWARE),
+                format!("{} does not know this request", *crate::SOFTWARE),
             ),
         }
     }

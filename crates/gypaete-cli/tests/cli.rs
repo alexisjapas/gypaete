@@ -662,10 +662,11 @@ fn mistakes_are_reported_without_side_effects() {
     );
 
     let run = sandbox.run(&["--version"]);
-    assert_eq!(
-        run,
-        Run::ok(&format!("gypaete {}\n", env!("CARGO_PKG_VERSION")), "")
-    );
+    // With the commit it was built from, which is not known everywhere.
+    let version = format!("gypaete {} (", env!("CARGO_PKG_VERSION"));
+    assert_eq!(run.code, Some(0));
+    assert!(run.stdout.starts_with(&version), "{run:?}");
+    assert!(run.stdout.ends_with(")\n"), "{run:?}");
     assert!(
         sandbox
             .run(&["--help"])
@@ -1940,6 +1941,18 @@ fn what_cannot_be_done_with_a_repository_is_said() {
     assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
     assert_eq!(git(&app, &["branch", "--list"]), "* main");
 
+    // At a glance, by its name or from inside it.
+    let project = sandbox.run(&["project", "site"]);
+    assert_eq!(project.code, Some(0), "{project:?}");
+    let lines: Vec<&str> = project.stdout.lines().collect();
+    assert_eq!(lines[0], "site, on main: 1 commit");
+    assert!(lines[1].starts_with("Last commit "), "{project:?}");
+    assert_eq!(sandbox.run_in(&app, &["project"]).stdout, project.stdout);
+    assert_eq!(
+        sandbox.run(&["project", "nothing"]),
+        Run::failed("gypaete: no repository is called nothing\n")
+    );
+
     // Where a new branch starts can be said.
     let first = git(&app, &["rev-parse", "HEAD"]);
     git(
@@ -1959,6 +1972,231 @@ fn what_cannot_be_done_with_a_repository_is_said() {
     assert_eq!(
         git(&sandbox.worktree("site", "earlier"), &["rev-parse", "HEAD"]),
         first
+    );
+}
+
+#[test]
+fn the_topics_of_a_project_are_kept_in_its_files() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |directory: &Path, words: &[&str]| {
+        sandbox.run_in(directory, &[&["topic"][..], words].concat())
+    };
+    let none = "No topic. `gypaete topic --help` says what they are and how one is written.\n";
+    assert_eq!(topic(&app, &["list"]), Run::ok("", none));
+    assert_eq!(
+        topic(
+            &app,
+            &[
+                "new",
+                "La page d'accueil",
+                "--name",
+                "home",
+                "--kind",
+                "look",
+                "--stage",
+                "design",
+                "--lasting",
+                "--goal",
+                "Voir tous les projets.",
+                "--step",
+                "Dessiner",
+                "--step",
+                "Choisir",
+            ]
+        ),
+        Run::ok(".gypaete/topics/home.md\n", "")
+    );
+    let file = app.join(".gypaete/topics/home.md");
+    let text = "# La page d'accueil\n\n- Kind: look\n- Stage: design\n- Meant to last: yes\n\n\
+                Voir tous les projets.\n\n## Steps\n\n- [ ] Dessiner\n- [ ] Choisir\n";
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+    assert_eq!(
+        topic(&app, &["new", "Home"]),
+        Run::failed("gypaete: there is a topic \"home\" already\n")
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+
+    // In a folder of a worktree, on the files of that worktree and no other.
+    let worktree = sandbox.programs().join("wt");
+    let path = worktree.to_string_lossy();
+    git(&app, &["worktree", "add", "--quiet", "-b", "home", &path]);
+    let deep = worktree.join("src/deep");
+    std::fs::create_dir_all(&deep).expect("a directory");
+    assert_eq!(
+        topic(&deep, &["step", "home", "1"]),
+        Run::ok("home: design, 1 of 2 steps\n", "")
+    );
+    assert_eq!(
+        topic(&deep, &["stage", "home", "prototype"]),
+        Run::ok("home: prototype, 1 of 2 steps\n", "")
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+    assert_eq!(
+        topic(&deep, &["list"]),
+        Run::ok(
+            "TOPIC   STAGE      STEPS   MISSING  THEME  KIND  LASTS  TITLE\n\
+             home *  prototype  1 of 2  -        -      look  yes    La page d'accueil\n",
+            "* the branch checked out here works on it\n"
+        )
+    );
+    // The one of the branch, without its name.
+    let shown = topic(&deep, &["show"]);
+    assert_eq!(shown.code, Some(0), "{shown:?}");
+    assert!(
+        shown
+            .stdout
+            .ends_with("\n1. [x] Dessiner\n2. [ ] Choisir\n"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        topic(&app, &["show"]).stderr,
+        "gypaete: no topic is tied to the branch main: `gypaete topic list` has those there are, \
+         and `gypaete topic branch <topic>` ties one\n"
+    );
+
+    // Finished, it is folded; and a mistake is said with its line.
+    assert_eq!(topic(&deep, &["step", "home", "2"]).code, Some(0));
+    assert_eq!(topic(&deep, &["stage", "home", "shipped"]).code, Some(0));
+    assert_eq!(
+        topic(&deep, &["list"]),
+        Run::ok(
+            "",
+            "1 finished: `gypaete topic list --all` shows them too\n"
+        )
+    );
+    assert_eq!(
+        topic(&deep, &["check"]),
+        Run::ok("", "1 topic, nothing to correct.\n")
+    );
+    std::fs::write(&file, text.replace("look", "big")).expect("write the file");
+    assert_eq!(
+        topic(&app, &["check"]),
+        Run {
+            code: Some(1),
+            stdout: ".gypaete/topics/home.md: line 3: \"big\" is not a kind: it is one of \
+                     feature, look, fix, study, maintenance\n"
+                .to_owned(),
+            stderr: String::new(),
+        }
+    );
+    // No daemon was started for any of it.
+    assert!(!sandbox.0.daemon_lock().exists());
+
+    let outside = sandbox.programs().join("outside");
+    std::fs::create_dir_all(&outside).expect("a directory");
+    assert_eq!(topic(&outside, &["list"]).code, Some(1));
+}
+
+#[test]
+fn what_a_topic_needs_is_said_and_checked() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |words: &[&str]| sandbox.run_in(&app, &[&["topic"][..], words].concat());
+    for (title, stage) in [("Link", "shipped"), ("Page", "design"), ("Graph", "idea")] {
+        let made = topic(&["new", title, "--stage", stage, "--goal", "It is wanted."]);
+        assert_eq!(made.code, Some(0), "{made:?}");
+    }
+    let home = [
+        "new", "Home", "-g", "All.", "-t", "Projects", "--needs", "graph",
+    ];
+    assert_eq!(topic(&home), Run::ok(".gypaete/topics/home.md\n", ""));
+    let graph = Run::ok("graph: idea\n", "");
+    assert_eq!(topic(&["needs", "graph", "page", "link"]), graph);
+    assert_eq!(topic(&["theme", "graph", "Projects"]), graph);
+    assert_eq!(
+        topic(&["needs", "graph", "pages"]).stderr,
+        "gypaete: there is no topic \"pages\" here: `gypaete topic list --all` has those there \
+         are\n"
+    );
+    let shown = topic(&["show", "graph"]).stdout;
+    assert_eq!(
+        shown,
+        ".gypaete/topics/graph.md\nto finish first, in this order: page\n\
+         opens the way to: home\n\n# Graph\n\n- Stage: idea\n- Needs: page, link\n\
+         - Theme: Projects\n\nIt is wanted.\n"
+    );
+    assert!(
+        topic(&["show", "home"])
+            .stdout
+            .contains("\nto finish first, in this order: page, graph\n")
+    );
+    assert!(
+        topic(&["list"])
+            .stdout
+            .contains("home   idea    -      2        Projects")
+    );
+    assert_eq!(topic(&["check"]).code, Some(0));
+
+    // The file of what is finished goes with its milestone: nothing is said
+    // to be missing, and the line that still names it is.
+    std::fs::remove_file(app.join(".gypaete/topics/link.md")).expect("it was there");
+    let shown = topic(&["show", "graph"]);
+    assert!(
+        shown
+            .stdout
+            .contains("in this order: page\ntaken as done, without a file: link\n"),
+        "{shown:?}"
+    );
+    assert!(shown.stderr.contains("needs link, which has no file here"));
+    assert_eq!(topic(&["check"]).code, Some(1));
+    assert_eq!(topic(&["needs", "graph", "link", "--undo"]), graph);
+    assert_eq!(topic(&["check"]).code, Some(0));
+
+    // Two agents can say something of one topic at the same moment.
+    std::thread::scope(|scope| {
+        for step in 0..12 {
+            let text = format!("Step {step}");
+            scope.spawn(move || topic(&["step", "page", "--add", &text]));
+        }
+    });
+    assert!(
+        topic(&["show", "page"])
+            .stdout
+            .contains("\n0 of 12 steps\n")
+    );
+
+    // Those that wait for each other are read all the same.
+    let round = topic(&["needs", "page", "home"]);
+    assert_eq!(round.code, Some(0), "{round:?}");
+    assert_eq!(
+        topic(&["check"]),
+        Run {
+            code: Some(1),
+            stdout: ".gypaete/topics/graph.md: line 4: it needs page, which needs home, which \
+                     needs graph: they wait for each other, and none can be first\n"
+                .to_owned(),
+            stderr: String::new(),
+        }
+    );
+    assert_eq!(topic(&["list"]).code, Some(0));
+    assert_eq!(topic(&["needs", "page", "page"]).code, Some(1));
+}
+
+#[test]
+fn an_agent_is_told_of_the_topics_of_its_repository() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    assert_eq!(sandbox.run_in(&app, &["repo", "add"]).code, Some(0));
+    let new = ["topic", "new", "Phone app", "--kind", "feature"];
+    let run = sandbox.run_in(&app, &new);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+    let start = r#"'{"hook_event_name":"SessionStart","source":"startup"}'"#;
+    let script = format!("printf '%s' {start} | '{GYPAETE}' hook claude > told; exec cat");
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let args = ["new", "--detached", "-w", "fix", "--", "sh", "-c", &script];
+    let run = sandbox.run_in(&app, &args);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    wait_for_status(&client, &events, "1", Status::Idle);
+    let told = sandbox.worktree("app", "fix").join("told");
+    let words = std::fs::read_to_string(told).expect("read it");
+    assert!(
+        words.contains(&format!("{GYPAETE} topic show <name>")),
+        "{words}"
     );
 }
 
@@ -1994,6 +2232,8 @@ fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
     let words = told("2", &fix);
     assert!(words.contains("additionalContext"), "{words}");
     assert!(words.contains(&format!("{GYPAETE} ready")), "{words}");
+    // This repository has no topics: nothing is said of them.
+    assert!(!words.contains(&format!("{GYPAETE} topic")), "{words}");
     std::fs::remove_file(fix.join("told")).expect("delete it");
 
     // The window is told where it was said.
@@ -2666,4 +2906,77 @@ fn an_agent_asks_and_a_daemon_that_is_killed_loses_nothing() {
     let list = client.list_questions().expect("list");
     let step = QuestionStep::InTerminal("Yes, for now".to_owned());
     assert_eq!(list.questions[0].step, step);
+}
+
+#[test]
+fn what_the_owner_has_to_decide_is_said_in_a_topic() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |words: &[&str]| sandbox.run_in(&app, &[&["topic"][..], words].concat());
+    let made = topic(&["new", "Phone", "--goal", "Answer from a phone."]);
+    assert_eq!(made.code, Some(0), "{made:?}");
+    std::fs::create_dir_all(app.join("docs")).expect("create a directory");
+    std::fs::write(app.join("docs/study.md"), "# Study\n").expect("write a file");
+    let phone = Run::ok("phone: idea\n", "");
+    let first = [
+        "decide",
+        "phone",
+        "Which first?",
+        "--read",
+        "docs/study.md",
+        "--recommended",
+        "Android",
+    ];
+    assert_eq!(topic(&first), phone);
+    assert_eq!(topic(&["decide", "phone", "Now", "or", "later?"]), phone);
+    let shown = topic(&["show", "phone"]).stdout;
+    assert_eq!(
+        shown,
+        ".gypaete/topics/phone.md\nto decide, 1: Which first?\nto decide, 2: Now or later?\n\n\
+         # Phone\n\n- Stage: idea\n- Decide: [Which first?](../../docs/study.md)\n  \
+         Recommended: Android\n- Decide: Now or later?\n\nAnswer from a phone.\n"
+    );
+    assert_eq!(topic(&["check"]).code, Some(0));
+    let outside = topic(&["decide", "phone", "This?", "--read", "/etc/hostname"]);
+    assert_eq!(outside.code, Some(1), "{outside:?}");
+
+    std::fs::remove_file(app.join("docs/study.md")).expect("it was there");
+    let checked = topic(&["check"]);
+    assert_eq!(checked.code, Some(1));
+    assert_eq!(
+        checked.stdout,
+        ".gypaete/topics/phone.md: line 4: the document of this decision, docs/study.md, is not \
+         there\n"
+    );
+    let several = topic(&["decide", "phone", "--undo"]);
+    assert!(several.stderr.contains("2 decisions"), "{several:?}");
+    assert_eq!(topic(&["decide", "phone", "--undo", "1"]), phone);
+    assert_eq!(topic(&["decide", "phone", "--undo"]), phone);
+    assert_eq!(topic(&["check"]).code, Some(0));
+    assert_eq!(topic(&["decide", "phone", "--undo"]).code, Some(1));
+
+    // What the owner will not see is said.
+    for number in 1..=20 {
+        assert_eq!(topic(&["decide", "phone", &format!("{number}?")]), phone);
+    }
+    let many = topic(&["decide", "phone", "21?"]);
+    assert!(
+        many.stderr
+            .contains("has 21 decisions, and the first 20 are shown"),
+        "{many:?}"
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+    let other = app.with_file_name("other");
+    let path = other.to_string_lossy().into_owned();
+    git(&app, &["worktree", "add", "--quiet", "--detach", &path]);
+    let decide = ["topic", "decide", "phone", "1?"];
+    let detached = sandbox.run_in(&other, &decide);
+    assert!(
+        detached.stderr.contains("no branch is checked out here"),
+        "{detached:?}"
+    );
+    git(&other, &["checkout", "--quiet", "-b", "other"]);
+    let untied = sandbox.run_in(&other, &decide);
+    assert!(untied.stderr.contains("is not tied to phone"), "{untied:?}");
 }

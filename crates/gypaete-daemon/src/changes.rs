@@ -13,6 +13,8 @@ use gypaete_proto::{
     LineChange, ReadChange, SessionInfo, Status, WorktreeChanges,
 };
 
+use crate::areas::AREAS_FILE;
+use crate::combine::CHECK_SCRIPT;
 use crate::repositories::{Repositories, called, failed, git_error, invalid, usable};
 use crate::{areas, combine};
 
@@ -93,7 +95,10 @@ impl Repositories {
         // be touched.
         let committed = files.iter().filter(|file| !file.uncommitted);
         let paths = committed.flat_map(|file| [file.path.as_str(), file.old_path.as_str()]);
-        let touched = areas::touched(&main.path, paths.filter(|path| !path.is_empty()));
+        let touched = areas::touched(
+            &self.file_of(&known.name, &main.path, AREAS_FILE),
+            paths.filter(|path| !path.is_empty()),
+        );
         let since_reviewed = self.since_reviewed(&worktree.path, &head);
         Ok(WorktreeChanges {
             branch: worktree.branch.clone().unwrap_or_default(),
@@ -106,7 +111,8 @@ impl Repositories {
             touches: touched.touches,
             untouched: touched.untouched,
             areas_named: touched.named,
-            checked: combine::has_check(&main.path).is_ok(),
+            checked: combine::has_check(&self.file_of(&known.name, &main.path, CHECK_SCRIPT))
+                .is_ok(),
             since_reviewed,
         })
     }

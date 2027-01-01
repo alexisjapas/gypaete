@@ -15,7 +15,12 @@ without new information.
 Write an ADR when a decision is expensive to reverse or shapes other work: a
 dependency that is hard to swap, a process boundary, a protocol or data format,
 a data model, a security property, a licensing choice. A decision that can be
-changed in an afternoon does not need one.
+changed in an afternoon does not need one. When in doubt, write none.
+
+How the window looks and behaves does not need one: the drawing or the
+sentence the owner chose on is enough, [the guide](../guide.md) says what it
+does, and the commit message says why. The records written before 2027 were
+less strict about this, and stay as they are.
 
 ## How to add one
 
@@ -32,7 +37,9 @@ changed in an afternoon does not need one.
 - An accepted ADR is not rewritten. If the decision changes, write a new ADR
   that supersedes it, and change only the status line of the old one to
   `Superseded by ADR-NNNN`. The history of why the project changed its mind is
-  part of the record.
+  part of the record. When what is replaced would need no record today, there
+  is no new one: the status line of the old one says `Deprecated`, the date,
+  and what replaced it in a few words.
 - Statuses: `Proposed`, `Accepted`, `Superseded by ADR-NNNN`, `Deprecated`.
 - Facts about other projects are dated and linked, because they go stale.
 

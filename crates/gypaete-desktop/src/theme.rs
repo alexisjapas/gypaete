@@ -114,6 +114,15 @@ pub(crate) struct Colors {
     pub(crate) title_on_stone: Hsla,
     pub(crate) dim_on_stone: Hsla,
     pub(crate) line_on_stone: Hsla,
+    /// The topics of a project: what is under the one that is looked at, the
+    /// edge of what leads to it, the links between those that are there and
+    /// those that are missing, and the edges of the other cards.
+    pub(crate) chosen: Hsla,
+    pub(crate) lit: Hsla,
+    pub(crate) link: Hsla,
+    pub(crate) open_link: Hsla,
+    pub(crate) working_line: Hsla,
+    pub(crate) quiet_line: Hsla,
     /// What works, is done or failed, on the tint of an agent.
     working_on_tint: Hsla,
     done_on_tint: Hsla,
@@ -253,6 +262,12 @@ impl Theme {
                 title_on_stone: hex(0x7a_1e_40),
                 dim_on_stone: hex(0x4a_38_41),
                 line_on_stone: hex(0xcf_c2_bd),
+                chosen: hex(0xf6_e3_e8),
+                lit: hex(0x7a_1e_40),
+                link: hex(0xb0_74_89),
+                open_link: hex(0xb3_9a_a3),
+                working_line: hex(0x7f_9a_ba),
+                quiet_line: hex(0xc9_b9_be),
                 working_on_tint: hex(0x2b_4d_76),
                 done_on_tint: hex(0x26_5a_48),
                 failed_on_tint: hex(0x8f_25_22),
@@ -284,6 +299,12 @@ impl Theme {
                 title_on_stone: hex(0xe3_a3_b6),
                 dim_on_stone: hex(0xd9_cb_d0),
                 line_on_stone: hex(0x4a_34_3f),
+                chosen: hex(0x4a_22_35),
+                lit: hex(0xff_d9_e3),
+                link: hex(0xa5_64_7c),
+                open_link: hex(0x7a_57_68),
+                working_line: hex(0x5d_7d_a3),
+                quiet_line: hex(0x4d_37_42),
                 working_on_tint: hex(0x8f_b2_dc),
                 done_on_tint: hex(0x82_bf_a8),
                 failed_on_tint: hex(0xe5_8a_80),
@@ -421,6 +442,13 @@ mod tests {
                 ("removed below", colors.removed, colors.background),
                 ("removed on its wash", colors.removed, colors.removed_wash),
                 ("text that went", colors.text, colors.removed_wash),
+                ("text chosen", colors.text, colors.chosen),
+                ("dim chosen", colors.dim, colors.chosen),
+                ("working chosen", colors.working, colors.chosen),
+                ("done chosen", colors.done, colors.chosen),
+                ("gold chosen", colors.gold_text, colors.chosen),
+                ("what leads", colors.title_on_stone, colors.background),
+                ("what leads raised", colors.title_on_stone, colors.raised),
             ] {
                 let contrast = contrast(text, under);
                 assert!(contrast >= 4.5, "{what} in {theme:?}: {contrast}");

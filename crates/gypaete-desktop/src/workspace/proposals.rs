@@ -85,7 +85,7 @@ impl Workspace {
     /// Whether what is proposed in the place that is shown is drawn: not
     /// over the settings, nor where its computer does not answer.
     fn shows_proposals(&self) -> bool {
-        !self.in_settings && self.answers(&self.place.repository)
+        !self.in_page() && self.answers(&self.place.repository)
     }
 
     /// Proposals one under the other, with half of what they are drawn in

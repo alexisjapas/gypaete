@@ -15,6 +15,7 @@ use super::list::{can_be_dragged, name_of_line, name_of_part};
 use super::look::{
     Ground, HEADER_HEIGHT, Look, PLUS, SMALL_TEXT_SIZE, TERMINALS, TEXT_SIZE, Tip, small, touched,
 };
+use super::project::HOME_CELL;
 use super::{DaemonBuild, Workspace, order, remotes, together};
 use crate::drawn::Named as _;
 use crate::places::{self, Line, Place, Row, Stack};
@@ -55,12 +56,22 @@ pub(super) const FOLDED_FOOTER_GAP: Px = Px(6.);
 
 /// The color of the name of a repository in a folded list: the one that has
 /// the place that is shown stands out.
-fn spine_color(holds_shown: bool, colors: &Colors) -> Hsla {
-    if holds_shown {
-        colors.title_on_stone
-    } else {
-        colors.dim_on_stone
+fn spine_color(shown: SpineOf, colors: &Colors) -> Hsla {
+    match shown {
+        SpineOf::ProjectShown => colors.on_accent,
+        SpineOf::PlaceShown => colors.title_on_stone,
+        SpineOf::Other => colors.dim_on_stone,
     }
+}
+
+/// What the name of a repository in a folded list is beside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpineOf {
+    /// The page of the project is shown.
+    ProjectShown,
+    /// One of its places is.
+    PlaceShown,
+    Other,
 }
 
 impl Workspace {
@@ -129,7 +140,9 @@ impl Workspace {
         let spines: Vec<Pixels> = groups
             .iter()
             .zip(&stacks)
-            .map(|((name, ..), stack)| self.spine_length(name, stack.open, look))
+            .map(|((name, ..), stack)| {
+                self.spine_length(name, self.spine_of(name, stack.open), look)
+            })
             .collect();
         let height = |at: usize, lines: usize| {
             let rows = lines.saturating_sub(1).div_ceil(places::ACROSS);
@@ -137,14 +150,20 @@ impl Workspace {
             let border = if at > 0 { px(1.) } else { px(0.) };
             spines[at].max(cells) + AROUND_CELLS * 2. + border
         };
-        let room = self.room_when_folded(look, window);
+        // The page of all projects is above the first of them.
+        let first_project = groups.iter().position(|(_, listed, _)| *listed);
+        let home = first_project.map_or(px(0.), |_| HOME_CELL.on_screen());
+        let room = self.room_when_folded(look, window) - home;
         let shared = places::share_the_room(&stacks, room, height);
 
         let mut drawn = Vec::new();
         let mut cells = 0;
         for (index, ((name, listed, lines), shown)) in groups.into_iter().zip(shared).enumerate() {
+            if first_project == Some(index) {
+                drawn.push(self.home_in_the_folded_list(look, cx).into_any_element());
+            }
             let first = lines.first().map(|line| line.place.clone());
-            let holds_shown = stacks[index].open;
+            let shown_there = self.spine_of(&name, stacks[index].open);
             let mut main = None;
             let mut attached = Vec::new();
             for line in shown.iter().filter_map(|at| lines.get(*at)) {
@@ -197,19 +216,25 @@ impl Workspace {
                     rows.children(attached)
                 }));
             let loose = first.as_ref().is_some_and(Place::is_loose);
-            let spine = self.spine(index, &name, listed, loose, holds_shown, look);
+            let spine = self.spine(index, &name, listed, loose, shown_there, look);
             let spine = spine.when_some(first, |spine, first| {
                 spine.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.visit(first.clone(), window, cx);
+                    if listed {
+                        this.reach_again(&first.repository, window, cx);
+                        this.open_project(&first.repository, window, cx);
+                    } else {
+                        this.visit(first.clone(), window, cx);
+                    }
                 }))
             });
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
                 let reviewed = self.is_reviewed(&name);
                 let by_pull_request = self.pull_requests_in_menu(&name);
+                let leaks = self.looks_for_leaks(&name);
                 let agents = self.agents_of(&name);
                 let actions =
-                    menu::of_repository(&name, missing, reviewed, by_pull_request, agents);
+                    menu::of_repository(&name, missing, reviewed, by_pull_request, leaks, agents);
                 order::dragged_by(spine, Place::new(&name, ""), &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -257,9 +282,20 @@ impl Workspace {
         (self.room_when_folded(look, window), drawn)
     }
 
+    fn spine_of(&self, name: &str, holds_shown: bool) -> SpineOf {
+        let project = self.project_open();
+        if project.is_some_and(|project| self.others.shown_as(project) == name) {
+            SpineOf::ProjectShown
+        } else if holds_shown {
+            SpineOf::PlaceShown
+        } else {
+            SpineOf::Other
+        }
+    }
+
     /// How high the name of a repository is there, with what is around it.
-    fn spine_length(&self, name: &str, holds_shown: bool, look: Look) -> Pixels {
-        let drawn = self.spines.of(name, spine_color(holds_shown, &look.colors));
+    fn spine_length(&self, name: &str, shown: SpineOf, look: Look) -> Pixels {
+        let drawn = self.spines.of(name, spine_color(shown, &look.colors));
         // Letters that are not written upwards have the height of a line.
         let length = drawn.map_or(SMALL_TEXT_SIZE * 1.3, |drawn| drawn.length.on_screen());
         length + AROUND_SPINE * 2.
@@ -273,11 +309,11 @@ impl Workspace {
         name: &str,
         listed: bool,
         loose: bool,
-        holds_shown: bool,
+        shown: SpineOf,
         look: Look,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let color = spine_color(holds_shown, &colors);
+        let color = spine_color(shown, &colors);
         let spine = div()
             .id(("spine", index))
             .named(&self.drawn, || {
@@ -296,7 +332,10 @@ impl Workspace {
             .justify_center()
             .rounded(px(5.))
             .cursor_pointer()
-            .hover(move |style| style.bg(touched(&colors)))
+            .map(|spine| match shown {
+                SpineOf::ProjectShown => spine.bg(colors.accent),
+                _ => spine.hover(move |style| style.bg(touched(&colors))),
+            })
             .when(listed, |spine| {
                 spine.tooltip(Tip::of(name.to_owned(), look))
             });
@@ -326,7 +365,7 @@ impl Workspace {
         let name = name_of_line(place, worktree);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         let mark = self.mark_of(place, &tabs);
-        let selected = self.place == *place;
+        let selected = self.shows_place(place);
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
         let noted = self.note_line(place, &name, None, mark);
         let label = name.clone();

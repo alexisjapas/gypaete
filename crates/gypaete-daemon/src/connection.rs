@@ -147,7 +147,7 @@ pub(crate) fn accept_clients(
 
 fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, identity: &Identity) {
     let told = Told {
-        software: SOFTWARE,
+        software: &SOFTWARE,
         build: &identity.build,
         replaced: &identity.replaced,
     };
@@ -289,7 +289,7 @@ pub(crate) fn connect_host(
     stream
         .set_read_timeout(Some(HOST_HANDSHAKE))
         .map_err(connect)?;
-    let host = handshake::connect(&mut stream, Protocol::Host, SOFTWARE)?;
+    let host = handshake::connect(&mut stream, Protocol::Host, &SOFTWARE)?;
 
     // A host introduces its session before anything else.
     let mut messages =

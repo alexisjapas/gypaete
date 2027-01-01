@@ -7,14 +7,18 @@ package gypaete;
 import "agents.proto";
 import "changes.proto";
 import "forge.proto";
+import "decisions.proto";
 import "handovers.proto";
+import "leaks.proto";
 import "merging.proto";
+import "overview.proto";
 import "pictures.proto";
 import "proposals.proto";
 import "review.proto";
 import "questions.proto";
 import "repositories.proto";
 import "sessions.proto";
+import "setup.proto";
 import "terminal.proto";
 import "together.proto";
 import "usage.proto";
@@ -115,7 +119,8 @@ message ClientMessage {
     UpdateWorktree update_worktree = 45;
     // Reply: `Ok`, also when it is in no line.
     LeaveWorktree leave_worktree = 46;
-    // Reply: `Ok`, once the remote has it.
+    // Reply: `Ok`, once the remote has it, or `Pushed` when it was for a
+    // commit.
     PushBranch push_branch = 47;
     // Reply: `Ok`, once the worktree has it.
     PullBranch pull_branch = 48;
@@ -141,9 +146,26 @@ message ClientMessage {
     CommitChanges commit_changes = 56;
     // Reply: `Picture`.
     ReadPicture read_picture = 57;
+    // Reply: `Overview`.
+    ReadOverview read_overview = 58;
+    // Reply: `Activity`, once it is not the one the client has seen.
+    NextActivity next_activity = 59;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
+    // Reply: `DecisionList`.
+    ReadDecisions read_decisions = 61;
+    // Reply: `Document`.
+    ReadDecisionDocument read_decision_document = 62;
+    // What is set up in a repository, and what could be. The reply is that of
+    // what is asked.
+    SetupRequest setup = 65;
+    // Reply: `Leaks`.
+    LookForLeaks look_for_leaks = 63;
+    // Reply: `Ok`.
+    SetLeaks set_leaks = 64;
+    // Reply: `LeakSettings`.
+    ReadLeakSettings read_leak_settings = 66;
     // About what waits for the user. Those of a session, `ask`, `answered`
     // and `follow`, are about this one.
     QuestionRequest questions = 70;
@@ -198,12 +220,21 @@ message ServerMessage {
     WorktreeChanges changes = 26;
     ChangedLines changed_lines = 27;
     Picture picture = 28;
+    Overview overview = 29;
     Lines lines = 60;
+    DecisionList decisions = 61;
+    Setup setup = 65;
+    SetupDone setup_done = 66;
+    VersionPlan version_plan = 67;
+    Leaks leaks = 63;
+    Pushed pushed = 64;
+    LeakSettings leak_settings = 68;
     QuestionList questions = 70;
     uint64 number = 71;
     Document document = 72;
     Combination combination = 80;
     Note note = 82;
+    Activity activity = 83;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;

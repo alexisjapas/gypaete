@@ -21,7 +21,7 @@ use gypaete_client::{
     AgentEvent, AgentEventKind, Ask, Client, CreateSession, Proposal, Query, QuestionChange,
     RuntimeDir, SessionId, Status, Subject, WindowRequest, WindowSocket,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, LeakTools, ThreadLauncher};
 use gypaete_term::GridSize;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -465,6 +465,8 @@ impl Desktop {
             forge: Arc::new(GhCli::new("/nowhere/gh")),
             data_dir: self.root.join("data"),
             others: None,
+            programs: None,
+            leaks: LeakTools::default(),
         })
         .expect("the daemon starts")
     }
@@ -802,6 +804,8 @@ impl Tower {
                 forge: Arc::new(GhCli::new("/nowhere/gh")),
                 data_dir: self.data_dir.clone(),
                 others: None,
+                programs: None,
+                leaks: LeakTools::default(),
             })
             .expect("the daemon of the other computer starts"),
         );

@@ -145,7 +145,7 @@ impl Workspace {
     /// is over it.
     pub(crate) fn sheet_shown(&self) -> Option<u64> {
         let open = self.sheets.open.filter(|id| self.sheet(*id).is_some());
-        open.filter(|_| !self.in_settings && self.questions.panel.is_none())
+        open.filter(|_| !self.in_page() && self.questions.panel.is_none())
     }
 
     /// Brings the open sheet in line with what is looked at and with the
@@ -178,7 +178,7 @@ impl Workspace {
             return;
         }
         let is_away =
-            self.in_settings || self.changes_are_open() || self.beside.extent() == Extent::Alone;
+            self.in_page() || self.changes_are_open() || self.beside.extent() == Extent::Alone;
         let new = self.last_sheet().filter(|sheet| self.is_new(sheet));
         if let Some(new) = new.filter(|_| !is_away) {
             self.sheets.open = Some(new.id);
@@ -257,7 +257,7 @@ impl Workspace {
 
     /// Shows a sheet, over the question of its agent if it asks something.
     fn show_sheet(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.in_settings = false;
+        self.leave_pages();
         self.questions.overview = false;
         self.questions.picked_away();
         self.sheets.open = Some(id);

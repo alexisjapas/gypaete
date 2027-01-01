@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use gypaete_client::names::{Computer, computer_of};
 use gypaete_client::{
     Client, ClientError, ClientEvent, LinkStatus, Notice, OwnProgram, Question, QuestionList,
     RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest,
-    WindowWord, animations_in, daemon_program, is_window_socket, settings_file,
+    WindowWord, animations_in, daemon_program, is_window_socket, settings_file, software,
     wait_for_starting_daemon, waits_for_an_answer, watch_link, window_program, window_sockets,
 };
 
@@ -37,7 +38,7 @@ use crate::shown::{self, Action, Build, Daemon, Shown};
 use crate::{describe, eye, watch};
 
 /// How the icon names itself to the daemon.
-const SOFTWARE: &str = concat!("gypaete-tray ", env!("CARGO_PKG_VERSION"));
+pub(crate) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-tray"));
 
 /// What the program is given to replace the daemon by the one of its build
 /// before it shows the icon: how "Restart Gypaete" goes on in the build
@@ -443,7 +444,7 @@ impl Tray {
         let on_event = move |event| {
             let _ = events.send(Event::Daemon(connection, Box::new(event)));
         };
-        let connected = Client::connect(&self.directory.daemon_socket(), SOFTWARE, on_event)
+        let connected = Client::connect(&self.directory.daemon_socket(), &SOFTWARE, on_event)
             .and_then(|client| {
                 // In this order: a session that appears in between is in
                 // both the list and the events, which is harmless; the
@@ -697,6 +698,8 @@ impl Tray {
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
                 self.session_reported(&here, info);
             }
+            // Never asked for: the icon does not show it.
+            ClientEvent::Activity(_) => {}
             ClientEvent::SessionRemoved(session) => self.session_removed(&here, &session),
             ClientEvent::QuestionsChanged => {
                 let client = self.daemon.as_ref().map(|daemon| &daemon.client);

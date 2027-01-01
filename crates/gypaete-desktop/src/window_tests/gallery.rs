@@ -829,7 +829,7 @@ pub(super) fn zoom_to(harness: &mut Harness, percent: u16) {
 /// Draws the window at several zooms, and checks that a window twice as
 /// large at 200% has every part where the one at 100% has it, twice as
 /// large: what does not follow the zoom is found by it, whatever it is.
-fn show_zoomed(harness: &mut Harness, name: &str) {
+pub(super) fn show_zoomed(harness: &mut Harness, name: &str) {
     /// The lines stay as thin as they are, and a line of words is a whole
     /// number of pixels high: under many of them it adds up.
     const APART: f32 = 24.;

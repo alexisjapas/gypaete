@@ -11,7 +11,9 @@ mod bones;
 mod company;
 mod computers_page;
 mod connection;
+mod decisions;
 mod dialogs;
+mod doing;
 mod ending;
 mod folded;
 mod folds;
@@ -19,6 +21,7 @@ mod frame;
 mod handovers;
 mod in_the_way;
 mod keys;
+mod leaks;
 mod list;
 mod look;
 mod mains;
@@ -28,6 +31,7 @@ mod order;
 mod others;
 mod page;
 mod panes;
+mod project;
 mod prompts;
 mod proposals;
 mod pulls;
@@ -59,7 +63,7 @@ use gpui::{
 };
 use gypaete_client::{
     AgentChoice, AgentInfo, Client, ClientEvent, CreateSession, Known, SessionId, SessionInfo,
-    Usage, WindowSocket, WorktreeInfo, notices, place_label,
+    Status, Usage, WindowSocket, WorktreeInfo, notices, place_label,
 };
 
 use crate::cli::Options;
@@ -90,14 +94,21 @@ pub(crate) use self::beside::Side;
 use self::bones::Bones;
 #[cfg(test)]
 pub(crate) use self::computers_page::Step as PairingStep;
+#[cfg(test)]
+pub(crate) use self::computers_page::version_in_words;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
+use self::decisions::Decisions;
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
 use self::folds::Folds;
+use self::leaks::Looks;
 use self::order::Landing;
 use self::others::Others;
 use self::panes::Dropping;
+use self::project::Projects;
 use self::questions::Questions;
+#[cfg(test)]
+pub(crate) use self::remotes::Exchange;
 use self::remotes::Remotes;
 #[cfg(test)]
 pub(crate) use self::review::Face;
@@ -194,11 +205,16 @@ pub(crate) struct Workspace {
     /// A page is shown in the place of a terminal: the settings, or the
     /// other computers when `others.shown` says so.
     pub(crate) in_settings: bool,
+    /// The page of a project, which is shown there too.
+    projects: Projects,
     /// The changes of a worktree, which are shown in the place of a
     /// terminal too.
     reviews: Reviews,
     /// What waits for the user, which is shown there as well.
     questions: Questions,
+    /// What waits for them in the files of the projects, and what they
+    /// answer to it.
+    decisions: Decisions,
     /// What agents write for the user to read, which is shown there too.
     sheets: Sheets,
     /// How either shares the window with the terminals.
@@ -206,6 +222,8 @@ pub(crate) struct Workspace {
     /// Which worktrees can be merged at once.
     groups: Groups,
     folds: Folds,
+    /// What was found that should perhaps not leave this computer.
+    looks: Looks,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The places whose main branch is being joined with another one.
@@ -246,6 +264,8 @@ pub(crate) struct Workspace {
     removed: HashSet<SessionId>,
     /// When the window opened: what turns is as far as the time since.
     opened: Instant,
+    /// What the agents said they are doing.
+    doing: doing::Doing,
     /// Something that turns was drawn in the last frame.
     turns: Cell<bool>,
     /// What draws the next step of it.
@@ -388,12 +408,15 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
+            projects: Projects::shown_as(left.board),
             reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
+            decisions: Decisions::new(left.replies.clone()),
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
             folds: Folds::default(),
+            looks: Looks::default(),
             remotes: Remotes::default(),
             joining: Vec::new(),
             others: Others::default(),
@@ -412,6 +435,7 @@ impl Workspace {
             spines: Spines::default(),
             removed: HashSet::new(),
             opened: cx.background_executor().now(),
+            doing: doing::Doing::default(),
             turns: Cell::new(false),
             turning: None,
             prompt: None,
@@ -451,6 +475,7 @@ impl Workspace {
                 // The user comes back to this window.
                 if window.is_window_active() {
                     this.take_shown(cx);
+                    this.refresh_on_return(window, cx);
                 }
             }),
             socket: Weak::new(),
@@ -480,6 +505,9 @@ impl Workspace {
             .clone()
             .filter(|asked| computer_of(asked.as_str()).is_some());
         let asked = asked.filter(is_there);
+        let project = (asked.is_none() && left.project).then(|| left.place.repository.clone());
+        let project = project.filter(|name| workspace.worktree(&Place::new(name, "")).is_some());
+        let home = asked.is_none() && left.home && !workspace.worktrees.is_empty();
         let without_a_tab = asked.is_none()
             && left.session.is_none()
             && !left.place.is_loose()
@@ -491,6 +519,10 @@ impl Workspace {
         {
             let create = session_to_create(&options.program);
             workspace.start(create, options.bench_typing, window, cx);
+            return workspace;
+        }
+        if let Some(project) = project {
+            workspace.open_project(&project, window, cx);
         } else if let Some(asked) = asked {
             workspace.select(asked, window, cx);
         } else if without_a_tab {
@@ -501,6 +533,10 @@ impl Workspace {
         }
         if let Some(elsewhere) = elsewhere {
             workspace.await_session(elsewhere, window, cx);
+        }
+        // What is under it is what it goes back to.
+        if home {
+            workspace.open_home(window, cx);
         }
         workspace
     }
@@ -609,6 +645,7 @@ impl Workspace {
         } else {
             Place::default()
         };
+        self.leave_the_page_of_what_is_gone();
         // What is being started is still what is shown.
         if !matches!(self.selection, Selection::Starting(..)) {
             self.selection = self.tab_to_show(&self.place);
@@ -617,13 +654,25 @@ impl Workspace {
     }
 
     /// Whether the marble of what is shown is drawn. Tabs that share the screen
-    /// have none, even those that are stopped.
+    /// have none, even those that are stopped, and neither has a page.
     #[cfg(test)]
     pub(crate) fn has_its_marble(&self, cx: &App) -> bool {
         self.list_surface.read(cx).is_complete()
-            && (self.shown_view().is_some()
+            && (self.in_page()
+                || self.shown_view().is_some()
                 || self.panes().len() > 1
                 || self.page_surface.read(cx).is_complete())
+    }
+
+    /// Whether the daemon said of each terminal that shares the screen that
+    /// it has the size it was last drawn with.
+    #[cfg(test)]
+    pub(crate) fn panes_have_their_size(&self, cx: &App) -> bool {
+        self.panes().iter().all(|session| {
+            let shown = self.views.get(&session.id);
+            let drawn = shown.and_then(|shown| shown.view.read(cx).layout.as_ref());
+            drawn.is_some_and(|drawn| drawn.size == session.size)
+        })
     }
 
     /// Whether something that turns was drawn, and will be again.
@@ -652,6 +701,12 @@ impl Workspace {
             }
             ClientEvent::AgentsChanged => self.list_agents_of(computer.clone(), window, cx),
             ClientEvent::QuestionsChanged => self.list_questions_of(computer.clone(), window, cx),
+            ClientEvent::Activity(activity) => {
+                self.were_told_what_is_done(computer, activity);
+                if self.project_shown().is_some() {
+                    cx.notify();
+                }
+            }
             // The limits of the accounts are those of this computer.
             ClientEvent::UsageChanged if here => self.list_usage(window, cx),
             ClientEvent::UsageChanged => {}
@@ -682,6 +737,14 @@ impl Workspace {
                     _ => Vec::new(),
                 };
                 let place = Place::of(&info);
+                // What it did may be committed.
+                let turned = before.is_some_and(|before| {
+                    before.status == Status::Working && info.status != Status::Working
+                });
+                self.note_who_has_the_answer(&info, window, cx);
+                if turned {
+                    self.refresh_where_it_worked(&info.repository, window, cx);
+                }
                 // A session that was stopped under its terminal has none
                 // left to show: what is shown instead says so. A view that
                 // is starting the session, or says why it could not, stays.
@@ -743,13 +806,15 @@ impl Workspace {
                 self.quitting = true;
                 cx.quit();
             }
-            ClientEvent::Disconnected if !here => self.lost(computer, cx),
+            ClientEvent::Disconnected if !here => self.lost(computer, window, cx),
             ClientEvent::Disconnected => {
                 self.client = None;
+                self.doing.forget(computer);
                 self.prompt = None;
                 self.naming = None;
                 self.renaming = None;
                 self.said = None;
+                self.forget_pushes(cx);
                 self.menu = None;
                 self.listing_again = false;
                 self.daemon = DaemonBuild::Same;
@@ -851,7 +916,7 @@ impl Workspace {
         if daemons.client(&computer).is_err() {
             return;
         }
-        self.in_settings = false;
+        self.leave_pages();
         // A worktree that is being made has no changes to be beside.
         if making.is_some() {
             self.leave_side();
@@ -1037,6 +1102,7 @@ impl Workspace {
                 if !self.sessions.iter().any(|known| known.id == info.id) {
                     self.remember(SessionInfo::clone(info));
                 }
+                self.note_who_has_the_answer(info, window, cx);
                 // Unless the user has moved on to something else meanwhile.
                 let starting = std::mem::replace(&mut self.selection, Selection::Nothing);
                 self.selection = match starting {
@@ -1095,7 +1161,10 @@ impl Workspace {
         if !matches!(self.selection, Selection::Starting(..)) {
             self.left.session = self.selected().cloned();
             self.left.place = self.place.clone();
+            self.left.project = self.project_beneath().is_some();
+            self.left.home = self.home_open();
         }
+        self.left.board = self.projects.board;
         // The sessions of a daemon that is away are still there.
         if self.client.is_some() {
             let sessions = &self.sessions;
@@ -1111,6 +1180,7 @@ impl Workspace {
         self.left.in_words = self.reviews.in_words.clone();
         self.left.waved = self.reviews.waved.clone();
         self.left.answers = self.questions.drafts();
+        self.left.replies = self.decisions.replies();
         self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {

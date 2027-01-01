@@ -207,6 +207,12 @@ Code runs two such hooks for a tool call that needs no permission. What
 Claude Code itself spends around a hook was not measured, and there is no
 budget for a hook yet.
 
+Saying what the agent is doing
+([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md))
+is done in the first of these hooks. Measured on 2026-12-31, by turns with the
+build before it, four times 500 runs each: 1.63 to 1.66 ms with it, 1.62 to
+1.65 ms without. No difference can be told from the noise.
+
 **What git costs.** Measured on 2026-12-23 on the same machine, with the
 release build of `gypaete` and git 2.56.1, on a repository of three files.
 The daemon runs git to place a session and to list or change worktrees
@@ -620,6 +626,42 @@ a pair that do not running at the same time, four times: p50 of 0.44, 0.50,
 0.50 and 0.52 ms compressed, and of 0.44, 0.50, 0.50 and 0.53 ms not. The p99
 were between 0.58 and 1.13 ms, on either side. That key took 357 bytes of the
 network, and 1,434 without.
+
+## Through a relay
+
+`gypaete-link` with the relays of
+[ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md),
+on 2026-12-31: release builds, two links with directories and throwaway keys
+of their own, in network namespaces of one computer, each behind a simulated
+NAT, and the public European relay, some 25 ms away. **Other programs were
+compiling** (load average between 15 and 60): the figures compare the paths
+with each other, and are not to be read against the budgets.
+
+| A key echoed by `cat`, three runs of 300 keys 40 ms apart | p50 | p99 |
+|---|---|---|
+| Straight to the daemon | 0.41 to 0.76 ms | 1.0 to 2.8 ms |
+| Through both links, directly, on loopback | 1.3 to 2.8 ms | 4.0 to 6.5 ms |
+| Straight to the daemon, in the same minute as the line above | 1.3 to 2.4 ms | 3.2 to 4.5 ms |
+| Through both links and the European relay | 51 to 56 ms | 116 to 152 ms |
+
+| A link that does nothing, over 5 to 6 minutes | Processor | Wakeups | Received and sent |
+|---|---|---|---|
+| "From anywhere" off, not connected | 0.5 ms a minute | 0.3 a second | nothing |
+| On, at the relay, not connected | 19 ms a minute | 1.8 a second | 73 MB a day |
+| On, connected through the relay | 28 and 29 ms a minute | 4 a second | 108 and 112 MB a day |
+
+The traffic of a day is computed from these minutes. It is that of iroh, which
+looks for its address every 20 to 26 seconds and keeps its connection to the
+relay alive. The local network was off for these. Resident memory was 13 to
+23 MB.
+
+**Finding each other again.**
+
+| What happened | Until the other computer answers |
+|---|---|
+| The other computer went to another network, both at the relay | 1.4 s for a command, of which the first second looks for a direct way |
+| No network for 40 s | 4.9 s after it was back |
+| The relay stopped, a second one in the list (in a test, on loopback) | 5.3 s |
 
 ## Not measured yet
 

@@ -1,5 +1,6 @@
 //! Worktrees that are merged at once (ADR 0044).
 
+use crate::leaks::{Leak, Looked, leak_from_wire, leak_to_wire, looked_from_wire, looked_to_wire};
 use crate::message::{SessionId, StartSession, start_from_wire, start_to_wire};
 use crate::review::{Review, review_from_wire, review_to_wire};
 use crate::{ProtocolError, wire};
@@ -58,6 +59,10 @@ pub struct MergeTogether {
     /// Those that conflict, at the commits the user saw: they are merged
     /// after, once their agents resolved it, within the bounds of ADR 0056.
     pub then: Vec<Candidate>,
+    /// The commits whose leaks the user was told of
+    /// ([`crate::ClientRequest::LookForLeaks`]): what they hold is not a
+    /// reason to ask again.
+    pub seen: Vec<String>,
     /// The questions asked from any of these that the user knows they have
     /// not answered: they agreed to merge all the same. Another one stops
     /// the merge.
@@ -108,6 +113,11 @@ pub struct Together {
     pub agent: Option<SessionId>,
     /// How many commits that agent made.
     pub repairs: u64,
+    /// What was found in it that should perhaps not leave the computer, which
+    /// the user was not told of: they are asked before it goes on.
+    pub leaks: Vec<Leak>,
+    /// How many more there are.
+    pub more_leaks: u32,
     /// Where the review of them is, when they are reviewed (ADR 0058).
     pub review: Option<Review>,
 }
@@ -159,6 +169,11 @@ pub struct MergedTogether {
     /// For each whose agent resolved a conflict, a sentence that names the
     /// files.
     pub resolved: Vec<String>,
+    /// Who looked at it for what should not leave the computer, and why not
+    /// all of it could be: nobody was asked before it went. Unknown from a
+    /// daemon that does not look.
+    pub looked: Looked,
+    pub trouble: String,
     /// The names of those that would have been merged without the user, by
     /// the rule that is tried without being followed (ADR 0058).
     pub would_go: Vec<String>,
@@ -195,6 +210,7 @@ pub(crate) fn request_to_wire(
             delete_branches: merge.delete_branches,
             start: Some(start_to_wire(&merge.start)),
             then: candidates_to_wire(&merge.then),
+            seen: merge.seen.clone(),
             unanswered: merge.unanswered.clone(),
         })),
         TogetherRequest::Cancel => Some(Body::Cancel(wire::CancelTogether {})),
@@ -236,6 +252,7 @@ pub(crate) fn request_from_wire(
             delete_branches: merge.delete_branches,
             start: start_from_wire(merge.start.unwrap_or_default())?,
             then: candidates_from_wire(merge.then),
+            seen: merge.seen,
             unanswered: merge.unanswered,
         }),
         Some(Body::Cancel(_)) => TogetherRequest::Cancel,
@@ -323,6 +340,8 @@ pub(crate) fn together_to_wire(together: &Together) -> wire::Together {
         tests: session(&together.tests),
         agent: session(&together.agent),
         repairs: together.repairs,
+        leaks: together.leaks.iter().map(leak_to_wire).collect(),
+        more_leaks: together.more_leaks,
         review: together.review.as_ref().map(review_to_wire),
     }
 }
@@ -354,6 +373,8 @@ pub(crate) fn together_from_wire(together: wire::Together) -> Together {
         tests: session(together.tests),
         agent: session(together.agent),
         repairs: together.repairs,
+        leaks: together.leaks.into_iter().map(leak_from_wire).collect(),
+        more_leaks: together.more_leaks,
         review: together.review.map(review_from_wire),
     }
 }
@@ -366,6 +387,8 @@ pub(crate) fn merged_to_wire(merged: &MergedTogether) -> wire::MergedTogether {
         left: merged.left.clone(),
         round: merged.round,
         resolved: merged.resolved.clone(),
+        looked: looked_to_wire(merged.looked),
+        trouble: merged.trouble.clone(),
         would_go: merged.would_go.clone(),
     }
 }
@@ -378,6 +401,8 @@ pub(crate) fn merged_from_wire(merged: wire::MergedTogether) -> MergedTogether {
         left: merged.left,
         round: merged.round,
         resolved: merged.resolved,
+        looked: looked_from_wire(merged.looked),
+        trouble: merged.trouble,
         would_go: merged.would_go,
     }
 }

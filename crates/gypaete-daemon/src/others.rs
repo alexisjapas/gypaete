@@ -488,7 +488,12 @@ mod tests {
             // No repository is known there: git is never run.
             let nowhere = Path::new("/nowhere").to_owned();
             let git = Arc::new(GitCli::default());
-            let repositories = Repositories::new(git, Arc::new(GhCli::new("/nowhere/gh")), nowhere);
+            let repositories = Repositories::new(
+                git,
+                Arc::new(GhCli::new("/nowhere/gh")),
+                nowhere,
+                crate::LeakTools::default(),
+            );
             let others = Arc::new(Stopped(Mutex::new(tell)));
             let words = start("desktop".to_owned(), others, Arc::new(repositories), events);
             Self {

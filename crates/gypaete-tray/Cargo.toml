@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# Which commit it is built from, which it says with its version.
+build = "../gypaete-proto/commit.rs"
 
 [lints]
 workspace = true

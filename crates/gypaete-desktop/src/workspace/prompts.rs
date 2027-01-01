@@ -1,7 +1,7 @@
 //! What the user types in the window itself: the task an agent starts
 //! with, the name of a new worktree and the new name of a branch.
 
-use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
+use gpui::{ClickEvent, Context, Div, Pixels, SharedString, Window, div, prelude::*};
 use gypaete_client::CreateSession;
 
 use super::look::{Look, asked, button, chip, main_button, small};
@@ -13,10 +13,14 @@ use crate::task_prompt::{
     self, Named, RenamePrompt, Task as AskedTask, TaskPrompt, Unfinished, WorktreePrompt,
 };
 use crate::theme::Words;
-use crate::zoom::px;
+use crate::zoom::{Px, px};
 
 /// How many characters of what is typed for a task fit there.
 const PROMPT_CHARACTERS: usize = 44;
+
+/// How high all the rest of the prompt for a worktree is, around what its
+/// agent is asked.
+const AROUND_A_REQUEST: Px = Px(270.);
 
 impl Workspace {
     /// Opens the prompt for a task: a branch, in whose worktree a program
@@ -85,8 +89,17 @@ impl Workspace {
             Named::Cancelled => None,
             Named::Asked(name) => Some(name),
         };
-        if let (Some(prompt), Some(name)) = (self.naming.take(), asked) {
-            self.new_worktree(prompt.repository, name, &prompt.runs, window, cx);
+        // Not before the user could read all that its agent is asked.
+        let prompt = self.naming.as_ref();
+        if asked.is_some() && prompt.is_some_and(|prompt| prompt.shows_more()) {
+            cx.notify();
+            return;
+        }
+        if let (Some(prompt), Some(name)) = (self.naming.take(), asked)
+            && self.can_start_for(&prompt.request, window, cx)
+        {
+            let program = prompt.program();
+            self.new_worktree(prompt.repository, name, &program, window, cx);
         }
         self.show_selection(window, cx);
     }
@@ -213,13 +226,22 @@ impl Workspace {
     pub(super) fn worktree_dialog(
         &self,
         prompt: &WorktreePrompt,
+        height: Pixels,
         look: Look,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let cancel = button("cancel", "Cancel", false, look)
             .named(&self.drawn, || "cancel".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
-        let create = button("create", "Create", true, look)
+        let is_drawn = prompt.request_shown().bounds().size.height > px(0.);
+        let is_all_shown = prompt.is_all_shown() || !is_drawn;
+        if !is_drawn && !prompt.request.is_empty() {
+            // Whether it has more than its box is known once it was drawn.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let words = if is_all_shown { "Create" } else { "Read on" };
+        let create = button("create", words, true, look)
             .named(&self.drawn, || "create".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let name = this.naming.as_ref().map(|prompt| prompt.text().to_owned());
@@ -250,11 +272,50 @@ impl Workspace {
                     prompt.is_untouched(),
                     look,
                 ))
-                .child(small(format!("{hint} {opens}")).text_color(look.colors.dim)),
-            "Enter creates it, Esc cancels",
+                .child(small(format!("{hint} {opens}")).text_color(look.colors.dim))
+                .children(
+                    (!prompt.request.is_empty()).then(|| self.request_box(prompt, height, look)),
+                ),
+            if is_all_shown {
+                "Enter creates it, Esc cancels"
+            } else {
+                "Enter shows the rest, Esc cancels"
+            },
             [Some(cancel), Some(create)],
             look,
         )
+    }
+
+    /// What an agent is asked as it starts: what is sent for the user is
+    /// read by them first. It turns in its own box, so that the name and the
+    /// buttons stay in sight.
+    fn request_box(&self, prompt: &WorktreePrompt, height: Pixels, look: Look) -> Div {
+        let colors = look.colors;
+        let room = height - AROUND_A_REQUEST;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(small("It is asked first:").text_color(colors.dim))
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(colors.line)
+                    // Apart from what is around the text, which would count as
+                    // something that is left to show.
+                    .child(
+                        div()
+                            .id("request")
+                            .named(&self.drawn, || "request".to_owned())
+                            .max_h(room.clamp(px(40.), px(320.)))
+                            .overflow_y_scroll()
+                            .track_scroll(prompt.request_shown())
+                            .child(small(prompt.request.clone())),
+                    ),
+            )
     }
 
     /// Another name that is asked for the branch of a worktree.

@@ -3,18 +3,20 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::{
-    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION, Made,
-    MergeCommit, Part, Published, Source, Worktree, porcelain,
+    Added, Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
+    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Source, Tag, Tagging, TreeFile,
+    Version, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
 /// is given, not at theirs.
-pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
+pub const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -29,14 +31,14 @@ pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
 const SAID_CHARACTERS: usize = 600;
 
 /// The user's `git` program.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GitCli {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
-    /// Whether the version was found recent enough. Only a success is
+    /// The version that was found recent enough. Only a success is
     /// remembered: a git that is installed or upgraded later is found
     /// without restarting anything.
-    checked: AtomicBool,
+    version: OnceLock<Version>,
 }
 
 impl Default for GitCli {
@@ -51,7 +53,7 @@ impl GitCli {
         Self {
             program: program.into(),
             env: Vec::new(),
-            checked: AtomicBool::new(false),
+            version: OnceLock::new(),
         }
     }
 
@@ -84,10 +86,11 @@ impl GitCli {
     }
 
     pub(crate) fn run(&self, mut command: Command) -> Result<Output, GitError> {
-        command.output().map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => GitError::Missing,
-            _ => GitError::Run(error),
-        })
+        command.output().map_err(not_run)
+    }
+
+    pub(crate) fn spawn(&self, mut command: Command) -> Result<Child, GitError> {
+        command.spawn().map_err(not_run)
     }
 
     /// Runs git in `directory`, once its version is known to be one this
@@ -103,20 +106,27 @@ impl GitCli {
         self.run(command)
     }
 
-    /// Refuses a git this crate cannot read.
-    pub(crate) fn check_version(&self) -> Result<(), GitError> {
-        if !self.checked.load(Ordering::Relaxed) {
-            let mut command = self.command(None);
-            command.arg("--version");
-            let output = self.run(command)?;
-            let found = porcelain::version(&output.stdout)
-                .ok_or_else(|| unexpected("--version", &output))?;
-            if found < MINIMUM_VERSION {
-                return Err(GitError::TooOld { found });
-            }
-            self.checked.store(true, Ordering::Relaxed);
+    /// Refuses a git this crate cannot read. Returns its version.
+    pub(crate) fn check_version(&self) -> Result<Version, GitError> {
+        if let Some(version) = self.version.get() {
+            return Ok(*version);
         }
-        Ok(())
+        let mut command = self.command(None);
+        command.arg("--version");
+        let output = self.run(command)?;
+        let found =
+            porcelain::version(&output.stdout).ok_or_else(|| unexpected("--version", &output))?;
+        if found < MINIMUM_VERSION {
+            return Err(GitError::TooOld { found });
+        }
+        Ok(*self.version.get_or_init(|| found))
+    }
+}
+
+fn not_run(error: io::Error) -> GitError {
+    match error.kind() {
+        io::ErrorKind::NotFound => GitError::Missing,
+        _ => GitError::Run(error),
     }
 }
 
@@ -357,8 +367,13 @@ impl Git for GitCli {
         self.list_published(directory)
     }
 
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
-        self.push_branch(directory, branch)
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError> {
+        self.push_branch(directory, branch, commit)
     }
 
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
@@ -383,8 +398,39 @@ impl Git for GitCli {
         self.write_reference(directory, name, commit)
     }
 
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        self.list_not_on(directory, commit, remote)
+    }
+
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        self.read_added(directory, commits, within, each)
+    }
+
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {
         self.commit_paths(path, paths, message)
+    }
+
+    fn branches(&self, directory: &Path, base: &str, most: usize) -> Result<Branches, GitError> {
+        self.list_branches(directory, base, most)
+    }
+
+    fn count_commits(&self, directory: &Path, commit: &str) -> Result<u64, GitError> {
+        self.count_commits_of(directory, commit)
+    }
+
+    fn commits_by_day(&self, directory: &Path, days: usize) -> Result<Vec<u32>, GitError> {
+        self.count_by_day(directory, days)
     }
 
     fn entries(
@@ -424,6 +470,27 @@ impl Git for GitCli {
         Ok(entries)
     }
 
+    fn trees(
+        &self,
+        directory: &Path,
+        commits: &[&str],
+        path: &str,
+    ) -> Result<Vec<Option<String>>, GitError> {
+        self.trees_at(directory, commits, path)
+    }
+
+    fn files(&self, directory: &Path, tree: &str) -> Result<Vec<TreeFile>, GitError> {
+        self.files_of(directory, tree)
+    }
+
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        self.names_in(directory, tree)
+    }
+
+    fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
+        self.blobs_of(directory, objects)
+    }
+
     fn blob(&self, directory: &Path, object: &str) -> Result<Vec<u8>, GitError> {
         let output = self.git(Some(directory), ["cat-file", "blob", object])?;
         refusal(&output)?;
@@ -442,6 +509,87 @@ impl Git for GitCli {
         self.check_version()?;
         let output = self.run(command)?;
         refusal(&output)
+    }
+
+    fn without_network(&self) -> Option<Box<dyn Git>> {
+        // One before 2.45 does not know it, and reads as before.
+        Some(Box::new(self.clone().env("GIT_NO_LAZY_FETCH", "1")))
+    }
+
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        self.list_remotes(directory)
+    }
+
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
+        self.ignored_of(directory, paths)
+    }
+
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
+        self.list_tags(directory, commit, most)
+    }
+
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        self.count_unpublished(directory, commit, remote)
+    }
+
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        self.read_subjects(directory, commit, since, most)
+    }
+
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        self.find_main_branch(directory, remote)
+    }
+
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        // Git reads a name that starts with a dash as an option.
+        if name.is_empty() || name.starts_with('-') {
+            return Ok(Tagging::NotAName);
+        }
+        let reference = format!("refs/tags/{name}");
+        let named = self.git(None, ["check-ref-format", &reference])?;
+        if !named.status.success() {
+            return Ok(Tagging::NotAName);
+        }
+        let args = ["show-ref", "--verify", "--quiet", &reference];
+        let output = self.git(Some(directory), args)?;
+        match output.status.code() {
+            Some(0) => Ok(Tagging::Exists),
+            Some(1) => Ok(Tagging::Possible),
+            _ => Err(GitError::Refused(said(&output.stderr))),
+        }
+    }
+
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        // A line of the message that starts with `#` is no remark.
+        let how = ["tag", "--annotate", "--cleanup=whitespace", "--message"];
+        let what = [message, "--", name, commit];
+        let output = self.git(Some(directory), how.iter().chain(&what))?;
+        refusal(&output)
+    }
+
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        self.find_push_hook(directory)
+    }
+
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        self.send_tag(directory, remote, name)
     }
 }
 

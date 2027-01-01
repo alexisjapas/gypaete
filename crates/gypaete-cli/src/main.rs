@@ -12,9 +12,11 @@ mod elsewhere;
 mod environment;
 mod git_remote;
 mod others;
+mod project;
 mod reload;
 mod render;
 mod tell;
+mod topic;
 mod tty;
 
 use std::ffi::OsString;
@@ -22,7 +24,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use gypaete_agents::{Agent, review};
@@ -32,12 +34,15 @@ use gypaete_client::{
     Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
     replace_daemon,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GhCli, GitCli, ProcessLauncher, Report};
+use gypaete_daemon::{
+    Daemon, DaemonConfig, DaemonError, GhCli, GitCli, LeakTools, ProcessLauncher, Report,
+};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
     MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
     SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
 };
+use gypaete_proto::software;
 
 use crate::args::{Command, Destination, New};
 use crate::attach::Ending;
@@ -45,7 +50,7 @@ use crate::environment::Environment;
 use crate::reload::Kept;
 
 /// How this program names itself to a daemon.
-pub(crate) const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+pub(crate) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete"));
 
 /// How long a hook waits for each thing it expects from the daemon. The
 /// agent waits for its hook meanwhile: a report that is lost costs less than
@@ -64,6 +69,7 @@ const HOOK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     logger::init();
     if git_remote::is_asked(std::env::args_os().next().as_ref()) {
         return git_remote::run(&std::env::args_os().skip(1).collect::<Vec<_>>());
@@ -97,7 +103,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
     computer::check(&command)?;
     match command {
         Command::Help => print(args::USAGE.trim_end()),
-        Command::Version => print(SOFTWARE),
+        Command::Topic(command) => return topic::run(command),
+        Command::Version => print(&SOFTWARE),
         Command::Daemon { replace } => return daemon(replace),
         Command::DaemonStop if let Some(name) = computer::elsewhere() => {
             computer::stop(name)?;
@@ -285,6 +292,35 @@ fn run(command: Command) -> Result<ExitCode, String> {
             })?;
             let client = connect()?;
             print(&client.reviewed(&session, verdict).map_err(explain)?);
+        }
+        Command::Project { repository } => {
+            // Without one, the one this command is typed in.
+            let repository = if repository.is_empty() {
+                if computer::elsewhere().is_some() {
+                    return Err(
+                        "on another computer, the name of the repository is needed".to_owned()
+                    );
+                }
+                absolute(None)?
+            } else {
+                repository
+            };
+            let client = connect()?;
+            let overview = client.read_overview(&repository).map_err(|error| {
+                if error.is_unsupported() && computer::elsewhere().is_none() {
+                    "the daemon that runs is older than this program and does not know of \
+                     projects: `gypaete daemon restart` replaces it, and its sessions keep running"
+                        .to_owned()
+                } else {
+                    explain(error)
+                }
+            })?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let home = std::env::var("HOME").unwrap_or_default();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |now| now.as_secs().cast_signed());
+            print(project::in_words(&overview, &sessions, &home, now).trim_end());
         }
         Command::WorktreeList { repository } => {
             let client = connect()?;
@@ -697,8 +733,13 @@ fn connect() -> Result<Client, String> {
     if let Some(name) = computer::elsewhere() {
         return computer::connect(name);
     }
-    Client::connect_or_start(&RuntimeDir::from_env(), &daemon_program(), SOFTWARE, |_| {})
-        .map_err(explain)
+    Client::connect_or_start(
+        &RuntimeDir::from_env(),
+        &daemon_program(),
+        &SOFTWARE,
+        |_| {},
+    )
+    .map_err(explain)
 }
 
 /// Asks the daemon to stop, and returns once it has hung up: it then takes
@@ -711,7 +752,7 @@ fn stop_daemon(directory: &RuntimeDir) -> Result<bool, String> {
             let _ = hung_up.send(());
         }
     };
-    let client = match Client::connect(&directory.daemon_socket(), SOFTWARE, on_event) {
+    let client = match Client::connect(&directory.daemon_socket(), &SOFTWARE, on_event) {
         Ok(client) => client,
         Err(error) if error.is_not_running() => return Ok(false),
         Err(error) => return Err(explain(error)),
@@ -762,6 +803,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         launcher: Arc::new(ProcessLauncher {
             program: program.clone(),
         }),
+        leaks: LeakTools::from_env(&program),
         program,
         git: Arc::new(GitCli::default()),
         forge: Arc::new(GhCli::default()),
@@ -770,6 +812,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
             directory: directory.clone(),
             program: own,
         })),
+        programs: None,
     };
     let started = if replace {
         Daemon::replace(config)
@@ -892,6 +935,14 @@ fn is_in_a_worktree() -> Option<bool> {
     Some(repository != worktree && !is_apart)
 }
 
+/// Whether the working tree this session is in has topics.
+fn has_topics() -> bool {
+    std::env::var_os(WORKTREE_VARIABLE).is_some_and(|top| {
+        let topics = gypaete_topics::Topics::of(std::path::Path::new(&top));
+        topics.names().is_ok_and(|names| !names.is_empty())
+    })
+}
+
 fn report(args: &[OsString]) -> Result<(), Unreported> {
     let [agent] = args else {
         return Err(Unreported::Misused(
@@ -910,7 +961,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
 
     let said = what_the_agent_says().map_err(Unreported::Failed)?;
     if let Ok(program) = std::env::current_exe()
-        && let Some(told) = agent.told_at_start(&said, &program, is_in_a_worktree())
+        && let Some(told) = agent.told_at_start(&said, &program, is_in_a_worktree(), has_topics)
     {
         print(&told);
     }
@@ -928,7 +979,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let kind = event.kind;
     let note = gypaete_client::report_with_note(
         &RuntimeDir::from_env().daemon_socket(),
-        SOFTWARE,
+        &SOFTWARE,
         &SessionId::new(session),
         event,
         takes_note,
@@ -977,7 +1028,7 @@ fn status_line(args: Vec<OsString>) -> ExitCode {
         };
         gypaete_client::report_usage(
             &RuntimeDir::from_env().daemon_socket(),
-            SOFTWARE,
+            &SOFTWARE,
             &SessionId::new(session),
             usage,
             HOOK_PATIENCE,

@@ -12,6 +12,14 @@ three questions at a glance: what is each agent doing, which one needs me, and
 what did they change. The same cockpit is reachable from a phone, without an
 account and without a service operated by the project.
 
+It is also where that developer follows whole projects, not only the agents
+that run now. For each project: what it is working on, how far each of these
+topics is, whether it is a try to throw away or meant to last, and which agents
+and branches are on it. What lasts of this is in the repository of the project,
+in plain files that agents keep up to date; what is live comes from the
+daemons. The owner extended the vision to this on 2026-12-31; the
+[roadmap](roadmap.md#next-in-this-order) says what of it exists.
+
 In one line, as the project owner put it: something like Orca, extremely fast,
 on NixOS.
 
@@ -32,6 +40,9 @@ problems the agents themselves do not solve:
   precise lines, and send that feedback back.
 - **Reach.** When an agent blocks while you are away from the desk, a phone
   should be enough to unblock it.
+- **Continuation.** A project outlives its tasks. Once a branch is merged,
+  nothing says what it was a step of, what is left, or which project
+  a developer put aside, and where.
 - **Coordination.** After discussing a problem separately with two agents, you
   sometimes want them to settle their differences and hand you one answer.
 
@@ -49,6 +60,10 @@ One developer, on their own machines: a workstation, possibly a VPS.
 - **Existing subscriptions or API keys.** Gypaete drives the vendors' official
   CLIs, so whatever authentication those CLIs accept keeps working.
 - **GitHub** as the forge during the experimental phase.
+
+Later, friends of that developer who are not technical should be able to use it
+for projects of their own: what it shows is in plain words, and nothing asks
+them to read code or to learn a method.
 
 Teams, shared servers and multi-user access control are not a target for v1.
 
@@ -140,6 +155,8 @@ OxiMux remains a useful reference to read (it is Apache-2.0).
   push.
 - An Android client for supervision: status, the agent's terminal, sending a
   prompt, answering a permission request. Paired by QR code.
+- The page of a project, its topics with their stages, and a home for all the
+  projects.
 - GitHub: pull requests, CI status, sending failures back to an agent.
 - Linux, with Nix packaging.
 
@@ -186,6 +203,10 @@ roadmap's last milestone lists the ones already expected.
   the daemon. It has a status and belongs to a worktree.
 - **PTY** (pseudo-terminal): the operating-system device that makes a program
   believe it is talking to a terminal. Gypaete runs each agent in one.
+- **Topic**: something a project works on for a while, such as a feature or a
+  study, with a stage, a theme, steps and the topics it needs. One small file of
+  its repository. See
+  [ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md).
 - **Worktree**: an additional working directory attached to the same git
   repository, on its own branch, sharing the repository's object store. See
   [ADR-0010](adr/0010-worktree-model.md).

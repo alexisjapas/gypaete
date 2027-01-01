@@ -84,7 +84,7 @@ pub struct PullRequest {
     pub head: String,
     /// The branch it goes into.
     pub base: String,
-    pub decision: Decision,
+    pub decision: Approval,
     /// It conflicts with that branch.
     pub conflicts: bool,
     /// The forge finds nothing in the way of its merge.
@@ -111,7 +111,7 @@ pub enum PullRequestState {
 
 /// What the people who review a pull request decided.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Decision {
+pub enum Approval {
     /// Nothing, and nobody has to.
     #[default]
     None,
@@ -254,10 +254,10 @@ pub(crate) fn pull_request_to_wire(pull_request: &PullRequest) -> wire::PullRequ
         PullRequestState::Closed => State::Closed,
     };
     let decision = match pull_request.decision {
-        Decision::None => WireDecision::Unspecified,
-        Decision::Awaited => WireDecision::Awaited,
-        Decision::Approved => WireDecision::Approved,
-        Decision::ChangesAsked => WireDecision::ChangesAsked,
+        Approval::None => WireDecision::Unspecified,
+        Approval::Awaited => WireDecision::Awaited,
+        Approval::Approved => WireDecision::Approved,
+        Approval::ChangesAsked => WireDecision::ChangesAsked,
     };
     wire::PullRequest {
         number: pull_request.number,
@@ -286,10 +286,10 @@ pub(crate) fn pull_request_from_wire(pull_request: wire::PullRequest) -> PullReq
             State::Closed => PullRequestState::Closed,
         },
         decision: match pull_request.decision() {
-            WireDecision::Unspecified => Decision::None,
-            WireDecision::Awaited => Decision::Awaited,
-            WireDecision::Approved => Decision::Approved,
-            WireDecision::ChangesAsked => Decision::ChangesAsked,
+            WireDecision::Unspecified => Approval::None,
+            WireDecision::Awaited => Approval::Awaited,
+            WireDecision::Approved => Approval::Approved,
+            WireDecision::ChangesAsked => Approval::ChangesAsked,
         },
         number: pull_request.number,
         url: pull_request.url,

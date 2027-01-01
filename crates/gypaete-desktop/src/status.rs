@@ -347,6 +347,8 @@ pub(crate) enum About {
     Session(SessionId),
     /// The worktrees of a repository that are merged at once.
     Merge(String),
+    /// A branch of a repository that was pushed.
+    Push(String),
 }
 
 /// Something worth telling a user who is not looking at it.
@@ -365,21 +367,24 @@ impl About {
         match self {
             About::Session(session) => format!("{TAG_PREFIX}{session}"),
             About::Merge(repository) => format!("{MERGE_PREFIX}{repository}"),
+            About::Push(repository) => format!("{PUSH_PREFIX}{repository}"),
         }
     }
 }
 
 const TAG_PREFIX: &str = "session-";
 const MERGE_PREFIX: &str = "merge-";
+const PUSH_PREFIX: &str = "push-";
 
 /// What a notification was about, from its tag.
 pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
     let session = tag.strip_prefix(TAG_PREFIX);
     let session = session.map(|session| About::Session(SessionId::new(session)));
-    session.or_else(|| {
-        let repository = tag.strip_prefix(MERGE_PREFIX)?;
-        Some(About::Merge(repository.to_owned()))
-    })
+    let merge = tag.strip_prefix(MERGE_PREFIX);
+    let push = tag.strip_prefix(PUSH_PREFIX);
+    session
+        .or_else(|| Some(About::Merge(merge?.to_owned())))
+        .or_else(|| Some(About::Push(push?.to_owned())))
 }
 
 /// What a tab calls its session: the name the user chose, else the title
@@ -817,8 +822,9 @@ mod tests {
     fn a_notification_comes_back_with_what_it_is_about() {
         let session = About::Session(SessionId::new("3"));
         let merge = About::Merge("app".to_owned());
+        let push = About::Push("app".to_owned());
         assert_eq!(session.tag(), "session-3");
-        for about in [session, merge] {
+        for about in [session, merge, push] {
             assert_eq!(about_of_tag(&about.tag()), Some(about));
         }
         assert_eq!(about_of_tag("something else"), None);

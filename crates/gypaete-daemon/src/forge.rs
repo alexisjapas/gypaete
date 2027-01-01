@@ -14,7 +14,7 @@ use gypaete_git::{
 };
 use gypaete_git::{Forge, ForgeError, NewPullRequest, Published, Worktree};
 use gypaete_proto::{
-    Audience, Card, Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords,
+    Approval, Audience, Card, Check, CheckLog, CheckOutcome, Discussion, DiscussionWords,
     ErrorCode, ErrorReply, OpenPullRequest, PullRequest, PullRequestDraft, PullRequestState,
     SessionId, SessionInfo, WorktreeInfo,
 };
@@ -307,7 +307,9 @@ impl Repositories {
         if !is_open(&found) || !awaits {
             return Ok(false);
         }
-        self.git.push(&work.known.path, there).map_err(git_error)?;
+        self.git
+            .push(&work.known.path, there, None)
+            .map_err(git_error)?;
         log::info!(
             "{} was pushed to pull request {}, as a correction",
             work.branch,
@@ -503,7 +505,9 @@ impl Repositories {
             )));
         }
         if there.commit.as_ref() != Some(&open.head) {
-            self.git.push(&work.known.path, there).map_err(git_error)?;
+            self.git
+                .push(&work.known.path, there, None)
+                .map_err(git_error)?;
             pushed();
         }
         let new = NewPullRequest {
@@ -760,10 +764,10 @@ fn in_the_way_of(pull_request: &PullRequest) -> Option<&'static str> {
         PullRequestState::Draft => Some("it is a draft"),
         _ if pull_request.conflicts => Some("it conflicts with the branch it goes into"),
         _ if pull_request.can_be_merged => None,
-        _ if pull_request.decision == Decision::ChangesAsked => Some("somebody asked for changes"),
+        _ if pull_request.decision == Approval::ChangesAsked => Some("somebody asked for changes"),
         _ if has(CheckOutcome::Failed) => Some("a check failed"),
         _ if has(CheckOutcome::Running) => Some("its checks are not over"),
-        _ if pull_request.decision == Decision::Awaited => Some("it has to be approved first"),
+        _ if pull_request.decision == Approval::Awaited => Some("it has to be approved first"),
         _ => Some("GitHub does not say yet that nothing is in its way: ask again in a moment"),
     }
 }
@@ -809,10 +813,10 @@ fn described(told: Told, checks: Vec<gypaete_git::Check>) -> PullRequest {
         head: told.head,
         base: told.base,
         decision: match told.review {
-            Review::None => Decision::None,
-            Review::Awaited => Decision::Awaited,
-            Review::Approved => Decision::Approved,
-            Review::ChangesAsked => Decision::ChangesAsked,
+            Review::None => Approval::None,
+            Review::Awaited => Approval::Awaited,
+            Review::Approved => Approval::Approved,
+            Review::ChangesAsked => Approval::ChangesAsked,
         },
         conflicts: told.conflicts,
         can_be_merged: told.can_be_merged,
@@ -855,6 +859,7 @@ mod tests {
                 order: Vec::new(),
                 review: true,
                 pull_requests: true,
+                leaks: true,
                 first_commits: Vec::new(),
             },
             base: Some("main".to_owned()),
@@ -913,7 +918,7 @@ mod tests {
         assert_eq!(in_the_way_of(&one), None);
         one.can_be_merged = false;
         assert_eq!(in_the_way_of(&one), Some("a check failed"));
-        one.decision = Decision::ChangesAsked;
+        one.decision = Approval::ChangesAsked;
         assert_eq!(in_the_way_of(&one), Some("somebody asked for changes"));
         one.state = PullRequestState::Closed;
         assert_eq!(in_the_way_of(&one), Some("it was closed on GitHub"));

@@ -40,7 +40,7 @@ impl Workspace {
     /// The requests that are passed on from the place that is shown, or to
     /// it, if there are any.
     pub(super) fn handed_over(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || !self.answers(&self.place.repository) {
+        if self.in_page() || !self.answers(&self.place.repository) {
             return None;
         }
         let is_here = |id: &SessionId| self.tabs().any(|tab| tab.id == *id);

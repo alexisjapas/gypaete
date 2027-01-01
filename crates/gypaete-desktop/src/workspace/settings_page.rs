@@ -71,6 +71,7 @@ impl Workspace {
         self.in_settings = true;
         self.others.shown = false;
         self.list_agents(window, cx);
+        self.read_leak_settings(cx);
         // What is typed is not for the terminal that is hidden.
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -213,6 +214,7 @@ impl Workspace {
                 agents,
                 look,
             ))
+            .children(self.leak_settings(look, cx))
             .child(
                 div()
                     .flex()
@@ -364,7 +366,7 @@ impl Workspace {
 
 /// Settings that go together: a title, what there is to know of them all,
 /// and a box where each is a line.
-fn settings_group(
+pub(super) fn settings_group(
     title: &'static str,
     about: Option<&'static str>,
     lines: Vec<AnyElement>,
@@ -403,7 +405,7 @@ fn settings_group(
 /// A line of the settings: what it is called and, under it, what it does.
 /// What chooses comes after, at the end of the line, or under the words when
 /// both do not fit.
-fn setting(name: impl Into<SharedString>, does: impl Into<Voices>, look: Look) -> Div {
+pub(super) fn setting(name: impl Into<SharedString>, does: impl Into<Voices>, look: Look) -> Div {
     let does = does.into();
     div()
         .flex()
@@ -426,7 +428,7 @@ fn setting(name: impl Into<SharedString>, does: impl Into<Voices>, look: Look) -
 }
 
 /// What chooses, at the end of a line of the settings.
-fn chooses() -> Div {
+pub(super) fn chooses() -> Div {
     div()
         .flex_shrink_0()
         .ml_auto()
@@ -436,7 +438,7 @@ fn chooses() -> Div {
 }
 
 /// A line of the settings that a click anywhere on it ticks.
-fn ticked_by_a_click(line: Div, look: Look) -> Div {
+pub(super) fn ticked_by_a_click(line: Div, look: Look) -> Div {
     line.cursor_pointer()
         .hover(move |style| style.text_color(look.colors.title_on_stone))
 }

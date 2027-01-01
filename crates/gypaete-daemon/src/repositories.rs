@@ -23,17 +23,19 @@ use gypaete_proto::{
 };
 use serde_json::{Value, json};
 
-use crate::combine::{self, Answers};
+use crate::combine::{self, Answers, CHECK_SCRIPT};
 use crate::dry_run;
 use crate::files;
 use crate::followed::PullRequests;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
+use crate::leaks::LeakTools;
 use crate::mains::Mains;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next, Since};
+use crate::setup::{self, Audits, Histories, Programs};
 use crate::together::Merge;
 
 const FILE_NAME: &str = "repositories.json";
@@ -53,9 +55,9 @@ const UNNAMED: &str = "repository";
 /// Where the setup script of a repository is, from its main working tree.
 pub(crate) const SETUP_SCRIPT: &str = ".gypaete/setup";
 /// And the one that clears what is kept for a worktree outside of it.
-const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
+pub(crate) const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
 /// And what its reviewers are told besides (ADR 0058).
-const REVIEW_RULES: &str = ".gypaete/review";
+pub(crate) const REVIEW_RULES: &str = ".gypaete/review";
 
 /// What is known of whoever says that a worktree is ready, for its review.
 #[derive(Clone, Debug, Default)]
@@ -231,6 +233,9 @@ pub(crate) struct Known {
     pub(crate) review: bool,
     /// It is merged by pull request (ADR 0065).
     pub(crate) pull_requests: bool,
+    /// What a merge or a push would add is looked at for what should not leave
+    /// this computer.
+    pub(crate) leaks: bool,
     /// The commits without a parent its main branch goes back to, which
     /// tell it on another computer (ADR 0052). Asked of git once, when it
     /// is added or, for one added before they were kept, when it is next
@@ -254,6 +259,8 @@ impl Known {
 pub(crate) struct Repositories {
     pub(crate) git: Arc<dyn Git>,
     pub(crate) forge: Arc<dyn Forge>,
+    /// The same, where nothing is to be fetched by reading.
+    offline: Option<Box<dyn Git>>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
@@ -268,20 +275,34 @@ pub(crate) struct Repositories {
     answers: Arc<Mutex<Answers>>,
     /// What git is being asked, to tell whose way a merge is in.
     pub(crate) trying: Arc<Trying>,
+    /// What looks for what should not leave this computer.
+    pub(crate) leak_tools: LeakTools,
     /// What is drawn of the window for the review in words (ADR 0059).
     pub(crate) drawing: Arc<crate::pictures::Drawing>,
+    /// The programs a project can need, for what is set up in it.
+    pub(crate) programs: Programs,
+    /// What they found in what the projects use.
+    pub(crate) audits: Audits,
+    /// What was found in what they committed.
+    pub(crate) histories: Histories,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
 }
 
 impl Repositories {
-    pub(crate) fn new(git: Arc<dyn Git>, forge: Arc<dyn Forge>, data_dir: PathBuf) -> Self {
+    pub(crate) fn new(
+        git: Arc<dyn Git>,
+        forge: Arc<dyn Forge>,
+        data_dir: PathBuf,
+        leak_tools: LeakTools,
+    ) -> Self {
         // Git is given the paths of worktrees from their repository, and
         // programs are started in them: whatever the directory was given
         // as, it is one place.
         let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
         Self {
+            offline: git.without_network(),
             git,
             forge,
             ready: Marks::new(data_dir.clone()),
@@ -290,10 +311,24 @@ impl Repositories {
             mains: Mains::default(),
             answers: Arc::default(),
             trying: Arc::default(),
+            leak_tools,
             drawing: Arc::default(),
+            programs: Programs::default(),
+            audits: Audits::default(),
+            histories: Histories::default(),
             data_dir,
             changing: Mutex::new(()),
         }
+    }
+
+    /// Git, to look at a repository without the network.
+    pub(crate) fn offline(&self) -> &dyn Git {
+        self.offline.as_deref().unwrap_or(self.git.as_ref())
+    }
+
+    /// The same, with where the programs of the projects are looked for.
+    pub(crate) fn with_programs(self, programs: Programs) -> Self {
+        Self { programs, ..self }
     }
 
     /// What the daemon keeps from one run to the next.
@@ -391,6 +426,7 @@ impl Repositories {
                 order: Vec::new(),
                 review: true,
                 pull_requests: false,
+                leaks: true,
                 first_commits,
             };
             let info = added.info();
@@ -451,7 +487,8 @@ impl Repositories {
         Ok(relocated)
     }
 
-    /// Forgets a repository. Nothing is deleted.
+    /// Forgets a repository. Nothing is deleted: what is kept of it on this
+    /// computer is put aside.
     pub(crate) fn remove(&self, name: &str) -> Result<(), ErrorReply> {
         self.change(|known| {
             let before = known.len();
@@ -459,7 +496,7 @@ impl Repositories {
             if known.len() == before {
                 return Err(no_repository(name));
             }
-            Ok(())
+            setup::put_aside(&self.data_dir, name)
         })
     }
 
@@ -480,6 +517,17 @@ impl Repositories {
         self.change(|known| {
             let found = known.iter_mut().find(|known| known.name == name);
             found.ok_or_else(|| no_repository(name))?.pull_requests = on;
+            Ok(())
+        })
+    }
+
+    /// Has what a merge or a push of a repository would add looked at for what
+    /// should not leave this computer, or not.
+    pub(crate) fn set_leaks_of(&self, repository: &str, on: bool) -> Result<(), ErrorReply> {
+        let name = self.resolve(repository, None)?.name;
+        self.change(|known| {
+            let found = known.iter_mut().find(|known| known.name == name);
+            found.ok_or_else(|| no_repository(&name))?.leaks = on;
             Ok(())
         })
     }
@@ -708,7 +756,7 @@ impl Repositories {
                     let described = listed.iter().enumerate().map(|(index, worktree)| {
                         // Nothing is merged into another than the main one.
                         let readiness = (index > 0)
-                            .then(|| self.readiness(&listed[0], worktree, &marks))
+                            .then(|| self.readiness(&known.name, &listed[0], worktree, &marks))
                             .flatten();
                         WorktreeInfo {
                             repository: known.name.clone(),
@@ -735,6 +783,7 @@ impl Repositories {
                             } else {
                                 Vec::new()
                             },
+                            leaks: Some(known.leaks),
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -754,6 +803,7 @@ impl Repositories {
                     path: known.path.to_string_lossy().into_owned(),
                     missing: true,
                     reviewed: known.review,
+                    leaks: Some(known.leaks),
                     ..WorktreeInfo::default()
                 }),
                 Err(error) => return Err(git_error(error)),
@@ -767,6 +817,7 @@ impl Repositories {
     /// or when it no longer is what was said to be ready.
     pub(crate) fn readiness(
         &self,
+        repository: &str,
         main: &Worktree,
         worktree: &Worktree,
         marks: &[Mark],
@@ -787,7 +838,7 @@ impl Repositories {
             // merged (ADR 0057).
             let goes_with_main = behind > 0
                 && ahead > 0
-                && combine::has_check(&main.path).is_ok()
+                && combine::has_check(&self.file_of(repository, &main.path, CHECK_SCRIPT)).is_ok()
                 && matches!(
                     self.tried(&main.path, &main.head, &worktree.head),
                     Ok(Ok(_))
@@ -983,7 +1034,7 @@ impl Repositories {
             log::warn!("{}", error.message);
         }
 
-        let setup = known.path.join(SETUP_SCRIPT);
+        let setup = self.file_of(&known.name, &known.path, SETUP_SCRIPT);
         Ok(Entered {
             created: true,
             setup: setup.is_file().then_some(setup),
@@ -1254,7 +1305,8 @@ impl Repositories {
             .unwrap_or_default();
         // From the main working tree: a branch does not soften its own
         // review.
-        let rules = std::fs::read_to_string(main.path.join(REVIEW_RULES)).ok();
+        let rules =
+            std::fs::read_to_string(self.file_of(&known.name, &main.path, REVIEW_RULES)).ok();
         Plan {
             repository: known.name.clone(),
             worktree: name.to_owned(),
@@ -1400,7 +1452,13 @@ impl Repositories {
     /// the commit of a worktree that is ready, which must still be `head`.
     /// It is the state its tests ran on: no commit is made, and there is no
     /// conflict to resolve. When it is refused nothing changed.
-    fn merge(&self, main: &Worktree, worktree: &Worktree, head: &str) -> Result<(), ErrorReply> {
+    fn merge(
+        &self,
+        known: &Known,
+        main: &Worktree,
+        worktree: &Worktree,
+        head: &str,
+    ) -> Result<(), ErrorReply> {
         let name = name_of(1, worktree);
         if main.branch.is_none() {
             return Err(failed(format!(
@@ -1408,7 +1466,7 @@ impl Repositories {
                 main.path.display()
             )));
         }
-        let ready = self.readiness(main, worktree, &self.ready.load()?);
+        let ready = self.readiness(&known.name, main, worktree, &self.ready.load()?);
         if worktree.head != head || !ready.as_ref().is_some_and(Readiness::is_ready) {
             return Err(failed(format!(
                 "{name} is not ready any more: it changed, or the main working tree did"
@@ -1649,7 +1707,7 @@ impl Repositories {
             if known.pull_requests {
                 self.merge_pull_request(&known, main, worktree, head)?;
             } else {
-                self.merge(main, worktree, head)?;
+                self.merge(&known, main, worktree, head)?;
             }
             let how = How {
                 checked: false,
@@ -1666,7 +1724,11 @@ impl Repositories {
             }
             error
         })?;
-        tear_down(&known.path, &worktree.path);
+        tear_down(
+            &self.file_of(&known.name, &known.path, TEARDOWN_SCRIPT),
+            &known.path,
+            &worktree.path,
+        );
         match &worktree.branch {
             Some(branch) if delete_branch => {
                 self.git
@@ -1772,9 +1834,9 @@ impl Repositories {
 /// for a worktree outside of it, as a directory of builds. The worktree is
 /// gone already, and nobody waits for the script: it can have gigabytes to
 /// delete. It is the script of the main working tree, as the one that sets
-/// a worktree up is. That it failed is in the log.
-fn tear_down(main: &Path, worktree: &Path) {
-    let script = main.join(TEARDOWN_SCRIPT);
+/// a worktree up is, or the one kept on this computer. That it failed is in the log.
+fn tear_down(script: &Path, main: &Path, worktree: &Path) {
+    let script = script.to_owned();
     if !script.is_file() {
         return;
     }
@@ -1841,6 +1903,7 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                 // On unless it was turned off.
                 review: entry.get("review").and_then(Value::as_bool) != Some(false),
                 pull_requests: entry.get("pull_requests").and_then(Value::as_bool) == Some(true),
+                leaks: entry.get("leaks").and_then(Value::as_bool) != Some(false),
                 // Not there in what was written before they were kept.
                 first_commits: entry
                     .get("first_commits")
@@ -1864,6 +1927,7 @@ fn render(known: &[Known]) -> String {
                 "worktrees": known.order,
                 "review": known.review,
                 "pull_requests": known.pull_requests,
+                "leaks": known.leaks,
                 "first_commits": known.first_commits,
             })
         })
@@ -2075,6 +2139,7 @@ mod tests {
             order: Vec::new(),
             review: true,
             pull_requests: false,
+            leaks: true,
             first_commits: Vec::new(),
         }
     }
@@ -2328,7 +2393,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn push(&self, _: &Path, _: &Published) -> Result<(), GitError> {
+        fn push(&self, _: &Path, _: &Published, _: Option<&str>) -> Result<(), GitError> {
             Ok(())
         }
 
@@ -2369,6 +2434,7 @@ mod tests {
             Arc::clone(&git) as Arc<dyn Git>,
             no_forge(),
             directory.clone(),
+            LeakTools::default(),
         );
         repositories
             .add("/code/app", "")
@@ -2397,6 +2463,7 @@ mod tests {
             Arc::clone(&all_taken) as Arc<dyn Git>,
             no_forge(),
             directory.clone(),
+            LeakTools::default(),
         );
         let refused = full
             .enter_from(&unnamed, Path::new("/"), false, 7)
@@ -2447,6 +2514,7 @@ mod tests {
                 Arc::clone(git) as Arc<dyn Git>,
                 no_forge(),
                 directory.clone(),
+                LeakTools::default(),
             );
             repositories
                 .add("/code/app", "")
@@ -2540,6 +2608,7 @@ mod tests {
             Arc::clone(&git) as Arc<dyn Git>,
             no_forge(),
             directory.clone(),
+            LeakTools::default(),
         );
         repositories
             .add("/code/app", "")

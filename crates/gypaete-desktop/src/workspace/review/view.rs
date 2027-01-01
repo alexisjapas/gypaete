@@ -34,7 +34,6 @@ use super::super::look::{Look, Tip, button, small};
 use crate::changes::{Changes, File, Line, Replaced, Row, in_words};
 use crate::comments::{self, Comment};
 use crate::computers::Daemons;
-use crate::describe;
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::PanelSign;
 use crate::places::Place;
@@ -43,6 +42,7 @@ use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
 use crate::zoom::{self, Px, px};
+use crate::{describe, too_old};
 
 /// A tooltip that shows nothing: what is hovered has nothing more to say.
 struct Nothing;
@@ -253,11 +253,11 @@ impl ReviewView {
                         this.update(told);
                     }
                     Err(error) if error.is_unsupported() => {
-                        this.refused = Some(
+                        this.refused = Some(too_old(
+                            &error,
                             "the daemon that runs is older than this window, and does not know \
-                             how to compare a worktree. Restart it: the sessions keep running"
-                                .to_owned(),
-                        );
+                             how to compare a worktree. Restart it: the sessions keep running",
+                        ));
                     }
                     Err(error) => this.refused = Some(describe(&error)),
                 }

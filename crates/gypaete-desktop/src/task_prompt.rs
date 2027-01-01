@@ -8,10 +8,13 @@
 //! shell would for the simple cases, so that an argument can hold blanks:
 //! what an agent is asked to do is one.
 
-use gpui::Keystroke;
+use std::cell::Cell;
+
+use gpui::{Keystroke, ScrollHandle, point};
 use gypaete_client::{InWorktree, RepositoryInfo};
 
 use crate::menu::Runs;
+use crate::zoom::px;
 
 /// One line that is being typed, and where typing goes in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -135,10 +138,30 @@ pub(crate) struct WorktreePrompt {
     pub(crate) repository: String,
     /// What the worktree opens with.
     pub(crate) runs: Runs,
+    /// What its agent is asked as it starts; empty for nothing.
+    pub(crate) request: String,
+    shown: Shown,
     line: Line,
     /// The line is the name that was proposed, as it was.
     untouched: bool,
 }
+
+/// How far what an agent is to be asked was read.
+#[derive(Clone, Debug, Default)]
+struct Shown {
+    scroll: ScrollHandle,
+    /// Its end was on the screen once.
+    whole: Cell<bool>,
+}
+
+/// How it is shown is no part of what is asked for.
+impl PartialEq for Shown {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Shown {}
 
 impl WorktreePrompt {
     /// Without a name to propose, the line is empty.
@@ -146,9 +169,57 @@ impl WorktreePrompt {
         Self {
             repository,
             runs,
+            request: String::new(),
+            shown: Shown::default(),
             line: Line::holding(proposed),
             untouched: !proposed.is_empty(),
         }
+    }
+
+    /// The same, for an agent that is asked something as it starts.
+    pub(crate) fn asking(self, request: String) -> Self {
+        Self { request, ..self }
+    }
+
+    /// Where the request is scrolled to.
+    pub(crate) fn request_shown(&self) -> &ScrollHandle {
+        &self.shown.scroll
+    }
+
+    /// Whether the user had all of the request before them, be it a part at
+    /// a time.
+    pub(crate) fn is_all_shown(&self) -> bool {
+        let scroll = &self.shown.scroll;
+        let is_drawn = scroll.bounds().size.height > px(0.);
+        let is_at_end = -scroll.offset().y + px(1.) >= scroll.max_offset().y;
+        if self.request.is_empty() || (is_drawn && is_at_end) {
+            self.shown.whole.set(true);
+        }
+        self.shown.whole.get()
+    }
+
+    /// Goes on to what follows in the request. Returns whether there was
+    /// something left to show.
+    pub(crate) fn shows_more(&self) -> bool {
+        if self.is_all_shown() {
+            return false;
+        }
+        let scroll = &self.shown.scroll;
+        // A line of what was read stays, to go on from.
+        let page = (scroll.bounds().size.height - px(24.)).max(px(20.));
+        let (at, end) = (scroll.offset(), scroll.max_offset().y);
+        scroll.set_offset(point(at.x, (at.y - page).max(-end)));
+        true
+    }
+
+    /// The program it opens with, and its arguments; nothing for the shell.
+    /// Nothing in what it is asked is read as an option.
+    pub(crate) fn program(&self) -> Vec<String> {
+        let mut program = self.runs.program();
+        if !program.is_empty() && !self.request.is_empty() {
+            program.extend(["--".to_owned(), self.request.clone()]);
+        }
+        program
     }
 
     /// The name as it is typed so far.

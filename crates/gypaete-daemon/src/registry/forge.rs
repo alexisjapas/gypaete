@@ -75,7 +75,7 @@ impl Registry {
             PullRequestRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
-                format!("{} does not know this request", crate::SOFTWARE),
+                format!("{} does not know this request", *crate::SOFTWARE),
             ),
         }
     }

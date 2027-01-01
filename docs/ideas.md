@@ -209,6 +209,12 @@ A first version would hold bots of Claude Code that only read, daily or
 weekly, with the run that catches up and the notification. It was thought of
 as coming after milestone 3 at the earliest. Nothing of it was built.
 
+The owner confirmed on 2026-12-31 that bots that come back on a schedule matter
+to them, for later. Their example: every week, look whether vulnerabilities
+were found in what the projects depend on, and check the security of the
+projects themselves. Whether that is one bot for each project or one for all of
+them is not decided. It is still not planned.
+
 ## What worktrees and agents take of the machine
 
 Asked for by the owner on 2026-12-23, for later, and again the day after as

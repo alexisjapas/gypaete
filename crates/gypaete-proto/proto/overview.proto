@@ -1,0 +1,80 @@
+// A repository at a glance: what the page of a project shows that nothing
+// else tells (ADR 0065).
+
+syntax = "proto3";
+
+package gypaete;
+
+message ReadOverview {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+}
+
+message Overview {
+  // The name of the repository.
+  string repository = 1;
+  // The branch the main working tree has checked out; empty when it is on
+  // none.
+  string branch = 2;
+  // How many commits lead to what the main working tree has checked out.
+  uint64 commits = 3;
+  // How many commits of the local branches were made each day, the last one
+  // being today where the daemon is.
+  repeated uint32 days = 4;
+  // The local branches, the one committed to last first. That of the main
+  // working tree is one of them.
+  repeated BranchOverview branches = 5;
+  // How many others there are.
+  uint64 left_out = 6;
+  // Absent when there is none that can be read.
+  Readme readme = 7;
+  // Absent from a daemon that does not read them.
+  TopicFiles topics = 8;
+}
+
+// The files of the topics of the repository (ADR 0066), as they are: whoever
+// shows them reads them.
+message TopicFiles {
+  // Those of one topic follow each other, that of main first.
+  repeated TopicFile files = 1;
+  // How many others are not told: too many, too long, or not text.
+  uint64 left_out = 2;
+}
+
+message TopicFile {
+  // What the topic is called: the name of the file, without `.md`.
+  string name = 1;
+  // The branch whose file it is, when it changed it since it left main and
+  // works on that topic, or main does not have it. Empty for the one of the
+  // main working tree.
+  string branch = 2;
+  string text = 3;
+}
+
+message BranchOverview {
+  string name = 1;
+  // When its last commit was made, in seconds since the Unix epoch, and the
+  // first line of its message.
+  int64 committed_at = 2;
+  string subject = 3;
+  // How many commits it has that the main working tree does not, and how
+  // many it lacks. One that is not ahead is merged.
+  uint64 ahead = 4;
+  uint64 behind = 5;
+  // A working tree has it checked out: the one of this name, or the main
+  // one when it is empty.
+  bool checked_out = 6;
+  string worktree = 7;
+  // It is not known how far it is: `ahead` and `behind` say nothing. So it is
+  // while the main working tree has no commit, and in a history that takes
+  // too long to go through.
+  bool apart_unknown = 8;
+}
+
+message Readme {
+  // The name of its file.
+  string name = 1;
+  string text = 2;
+  // There is more of it than what is told.
+  bool cut = 3;
+}

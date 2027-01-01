@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iroh::address_lookup::{AddressLookup, EndpointData};
 use iroh::{Endpoint, PublicKey};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt as _;
@@ -51,6 +52,21 @@ impl Near {
     }
 }
 
+/// What iroh has of the local network: it announces this computer there, and
+/// is told nothing of what is heard. Anybody there can announce anything
+/// under the key of a paired computer, a relay of their choice included,
+/// which iroh would contact. [`heard`] keeps the addresses alone, for the link
+/// to dial.
+#[derive(Debug)]
+struct AnnounceOnly<L>(L);
+
+// `resolve` is the one of the trait, which finds nothing.
+impl<L: AddressLookup> AddressLookup for AnnounceOnly<L> {
+    fn publish(&self, data: &EndpointData) {
+        self.0.publish(data);
+    }
+}
+
 /// Listens on the local network for as long as the returned task is not
 /// aborted, and announces this computer there if it accepts.
 pub(crate) fn listen(
@@ -67,7 +83,7 @@ pub(crate) fn listen(
     endpoint
         .address_lookup()
         .map_err(|error| format!("cannot listen on the local network: {error}"))?
-        .add(mdns.clone());
+        .add(AnnounceOnly(mdns.clone()));
     let link = Arc::clone(link);
     let task = tokio::spawn(async move {
         let mut events = mdns.subscribe().await;
@@ -198,7 +214,32 @@ fn pairable(announced: &str) -> Option<(String, Option<Secret>)> {
 
 #[cfg(test)]
 mod tests {
+    use iroh::address_lookup::{EndpointInfo, Error, Item};
+    use iroh::{EndpointId, SecretKey};
+    use n0_future::boxed::BoxStream;
+
     use super::*;
+
+    /// Finds every computer at a relay, as somebody can announce it.
+    #[derive(Debug)]
+    struct Anything;
+
+    impl AddressLookup for Anything {
+        fn resolve(&self, key: EndpointId) -> Option<BoxStream<Result<Item, Error>>> {
+            let relay = "https://chosen.example.org".parse().expect("a relay");
+            let info = EndpointInfo::new(key).with_relay_url(relay);
+            Some(Box::pin(n0_future::stream::iter([Ok(Item::new(
+                info, "anybody", None,
+            ))])))
+        }
+    }
+
+    #[test]
+    fn iroh_is_told_nothing_of_what_is_announced_on_the_local_network() {
+        let key = SecretKey::from_bytes(&[7; 32]).public();
+        assert!(Anything.resolve(key).is_some());
+        assert!(AnnounceOnly(Anything).resolve(key).is_none());
+    }
 
     #[test]
     fn what_a_computer_that_waits_to_be_paired_announces_is_read_back() {

@@ -10,10 +10,12 @@ use gypaete_client::{SessionInfo, Status, WorktreeInfo};
 
 use super::dialogs::removed_in_words;
 use super::folded::FOLDED_FOOTER_GAP;
+use super::folds::{BEFORE_FOLDS, FOLDS_WIDTH};
 use super::look::{
     DIVIDER_WIDTH, Ground, HEADER_HEIGHT, HEADING_SIZE, Look, MERGE, REVIEW, SMALL_TEXT_SIZE,
     TERMINALS, TEXT_SIZE, Tip, arrow, gold_count, mark_color, plus, small, small_said, touched,
 };
+use super::project::NAME_PADDING;
 use super::together::{self, Thread};
 use super::{DaemonBuild, End, ListEdge, Workspace, order, remotes};
 use crate::drawn::Named as _;
@@ -27,7 +29,7 @@ use crate::zoom::{Px, px};
 
 /// The room the number of agents that wait takes next to the name of the
 /// window, with what is around it.
-const WAITING_WIDTH: Px = Px(96.);
+const WAITING_WIDTH: Px = Px(110.);
 
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
@@ -233,7 +235,7 @@ impl Workspace {
             return Some(words);
         }
         // Where it is shown, the proposal or the request itself is.
-        if self.place != *place
+        if !self.shows_place(place)
             && let Some(proposed) =
                 status::proposed(tabs, self.left_proposals(place)).or_else(|| status::lost(tabs))
         {
@@ -435,10 +437,14 @@ impl Workspace {
                 }
                 Row::Separator => div()
                     .flex_shrink_0()
-                    .mx(px(18.))
-                    .mt(px(8.))
-                    .border_t_1()
-                    .border_color(colors.line_on_stone)
+                    .child(
+                        div()
+                            .mx(px(18.))
+                            .mt(px(8.))
+                            .border_t_1()
+                            .border_color(colors.line_on_stone),
+                    )
+                    .child(self.home_in_the_list(look, cx))
                     .into_any_element(),
                 Row::Repository { name, listed } => self
                     .repository_row(index, name, listed, look, cx)
@@ -613,7 +619,10 @@ impl Workspace {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
                 Row::Repository { name, .. } => {
-                    return title(&Voices::theirs(name), HEADING_SIZE) + px(18. + 20. + 18.);
+                    let around = BEFORE_FOLDS + FOLDS_WIDTH + NAME_PADDING * 2.;
+                    return title(&Voices::theirs(name), HEADING_SIZE)
+                        + around
+                        + px(4. + 20. + 18.);
                 }
                 Row::Terminals => (Place::default(), None),
                 Row::Worktree(line) => (line.place.clone(), line.listed),
@@ -740,8 +749,10 @@ impl Workspace {
             .text_size(HEADING_SIZE)
             .text_color(look.colors.title_on_stone)
             // Its button ends where what is at the end of a line does.
-            .px(px(18.))
-            .child(self.name_that_folds(&name, cx))
+            .pl(BEFORE_FOLDS)
+            .pr(px(18.))
+            .child(self.what_folds(&name, look, cx))
+            .child(self.name_that_opens(&name, listed, look, cx))
             .children(self.computer_label(&name).map(|computer| {
                 small(computer)
                     .flex_shrink_0()
@@ -756,9 +767,10 @@ impl Workspace {
         }
         let missing = self.is_missing(&Place::new(&name, ""));
         let agents = self.agents_of(&name);
-        let (reviewed, by_pull_request) =
-            (self.is_reviewed(&name), self.pull_requests_in_menu(&name));
-        let actions = menu::of_repository(&name, missing, reviewed, by_pull_request, agents);
+        let reviewed = self.is_reviewed(&name);
+        let by_pull_request = self.pull_requests_in_menu(&name);
+        let leaks = self.looks_for_leaks(&name);
+        let actions = menu::of_repository(&name, missing, reviewed, by_pull_request, leaks, agents);
         let new = menu::new_worktree(&name, agents);
         // On the other computers that have it, from the arrow beside.
         let elsewhere: Vec<Action> = self
@@ -767,7 +779,7 @@ impl Workspace {
             .filter(|there| *there != name && !self.others.is_away(there))
             .flat_map(|there| {
                 let agents = self.agents_of(&there);
-                menu::of_repository(&there, false, true, None, agents)
+                menu::of_repository(&there, false, true, None, None, agents)
                     .into_iter()
                     .filter(|action| matches!(action, Action::NewWorktree { .. }))
                     .collect::<Vec<_>>()
@@ -782,7 +794,7 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
-        let asked = self.asked_in(&name);
+        let asked = self.decisions_in(&name);
         let line = line.children((asked > 0).then(|| {
             div()
                 .id(("asked", index))
@@ -792,7 +804,10 @@ impl Workspace {
                 .mr(px(6.))
                 .font_family(TEXT_FONT)
                 .cursor_pointer()
-                .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
+                .tooltip(Tip::of(
+                    "Show what you have to decide there".to_owned(),
+                    look,
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_overview(window, cx);
                 }))
@@ -837,7 +852,7 @@ impl Workspace {
         let missing = worktree.is_some_and(|worktree| worktree.missing);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         let mark = self.mark_of(place, &tabs);
-        let selected = self.place == *place;
+        let selected = self.shows_place(place);
         let waiting = mark == Some(Mark::Waiting);
         let Ground {
             background,

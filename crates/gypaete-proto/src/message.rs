@@ -16,16 +16,20 @@ use crate::changes::{
     ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
     commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
 };
+use crate::decisions::{self, DecisionList, ReadDecisionDocument};
 use crate::forge::{
     self, CheckLog, Discussion, PullRequest, PullRequestDraft, PullRequestRequest,
     pull_request_from_wire, pull_request_to_wire,
 };
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
+use crate::leaks::{self, LeakSettings, Leaks, LookForLeaks};
 use crate::lines::{self, ReadLines};
+use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
+use crate::setup::{self, Setup, SetupDone, SetupRequest, VersionPlan};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -144,6 +148,9 @@ pub struct AgentEvent {
     /// For the start of a turn: what its user typed, as the agent was
     /// given it. Empty when something else started the turn.
     pub prompt: String,
+    /// For an agent at work: what it is doing, in a few words that hold
+    /// nothing of what it is given (ADR 0067). Empty when it does not tell.
+    pub doing: String,
 }
 
 impl AgentEvent {
@@ -157,6 +164,7 @@ impl AgentEvent {
             background_tasks: 0,
             model: String::new(),
             prompt: String::new(),
+            doing: String::new(),
         }
     }
 
@@ -189,6 +197,20 @@ impl AgentEvent {
         self.prompt = prompt.into();
         self
     }
+
+    pub fn doing(mut self, doing: impl Into<String>) -> Self {
+        self.doing = doing.into();
+        self
+    }
+}
+
+/// What the agents that run are doing at the moment (ADR 0067).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// Tells it from any other: what the next request says was seen.
+    pub number: u64,
+    /// The agents that told something in the turn they are in.
+    pub doing: Vec<(SessionId, String)>,
 }
 
 /// A session: one program running in a pseudo-terminal.
@@ -476,6 +498,10 @@ pub struct WorktreeInfo {
     /// repository that were closed since, and waits for the user there (ADR
     /// 0061). Empty for the others, and from a daemon of before.
     pub proposals: Vec<Proposal>,
+    /// Whether what a merge or a push of its repository would add is looked
+    /// at for what should not leave the computer, as its user chose. `None`
+    /// from a daemon that does not know of it.
+    pub leaks: Option<bool>,
     /// For the main working tree: the main branch of each paired computer
     /// that has commits it lacks, or that could not be followed (ADR 0053).
     /// Empty for the others, and from a daemon of before.
@@ -907,8 +933,15 @@ pub enum ClientRequest {
     /// [`ServerReply::Changes`].
     ListChanges { repository: String, name: String },
     /// Sends the branch of a worktree to the one of the same name on its
-    /// remote. Answered with [`ServerReply::Ok`] once the remote has it.
-    PushBranch { repository: String, name: String },
+    /// remote. Answered with [`ServerReply::Ok`] once the remote has it, or
+    /// with [`ServerReply::Pushed`] when it is only up to a commit.
+    PushBranch {
+        repository: String,
+        name: String,
+        /// The commit that was looked at: what the branch has since stays
+        /// here. Empty for all of it.
+        commit: String,
+    },
     /// Brings a worktree forward to the branch of the same name on its
     /// remote, as it is known: no remote is asked. Refused when the worktree
     /// has commits that one does not. Answered with [`ServerReply::Ok`].
@@ -947,6 +980,43 @@ pub enum ClientRequest {
     /// One picture drawn for a review in words. Reply:
     /// [`ServerReply::Picture`].
     ReadPicture(ReadPicture),
+    /// Asks what a merge or a push of a worktree would add that should
+    /// perhaps not leave the computer. Answered with
+    /// [`ServerReply::Leaks`].
+    LookForLeaks(LookForLeaks),
+    /// Has them looked for, or not. Answered with [`ServerReply::Ok`].
+    SetLeaks {
+        /// The repository: its name, or an absolute path anywhere inside it.
+        /// Empty for all of them, where what was chosen for one is kept.
+        repository: String,
+        on: bool,
+    },
+    /// Asks how they are looked for. Answered with
+    /// [`ServerReply::LeakSettings`].
+    ReadLeakSettings,
+    /// Asks for a repository at a glance (ADR 0065), by its name or an
+    /// absolute path anywhere inside it. Answered with
+    /// [`ServerReply::Overview`].
+    ReadOverview { repository: String },
+    /// Asks what the files of a repository say its owner has to decide, by
+    /// its name or an absolute path anywhere inside it. Answered with
+    /// [`ServerReply::Decisions`].
+    ReadDecisions {
+        repository: String,
+        /// The commits that the main working trees of the same repository
+        /// have on other computers, for [`DecisionList::settled`].
+        other_mains: Vec<String>,
+    },
+    /// Asks for the document of one of those decisions. Answered with
+    /// [`ServerReply::Document`].
+    ReadDecisionDocument(ReadDecisionDocument),
+    /// About what is set up in a repository, and what could be. How it is
+    /// answered depends on what is asked.
+    Setup(SetupRequest),
+    /// Asks what the agents are doing, once it is not what was `seen`: the
+    /// number of the last answer, or 0. Answered with
+    /// [`ServerReply::Activity`], which can take as long as it takes.
+    NextActivity { seen: u64 },
     /// Commits files that were told of as not committed (ADR 0060). Refused
     /// while an agent of a session of that working tree is not at rest
     /// ([`SessionInfo::is_at_rest`]). Answered with [`ServerReply::Ok`] once
@@ -1161,6 +1231,18 @@ pub enum ServerReply {
     ChangedLines(ChangedLines),
     /// A PNG.
     Picture(Vec<u8>),
+    Leaks(Leaks),
+    /// It was pushed up to a commit, and the branch has that many since.
+    Pushed {
+        left: u64,
+    },
+    LeakSettings(LeakSettings),
+    Overview(Box<Overview>),
+    Decisions(DecisionList),
+    Setup(Setup),
+    SetupDone(SetupDone),
+    VersionPlan(Box<VersionPlan>),
+    Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
@@ -1452,11 +1534,16 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
-            ClientRequest::PushBranch { repository, name } => (
+            ClientRequest::PushBranch {
+                repository,
+                name,
+                commit,
+            } => (
                 None,
                 Body::PushBranch(wire::PushBranch {
                     repository: repository.clone(),
                     name: name.clone(),
+                    commit: commit.clone(),
                 }),
             ),
             ClientRequest::PullBranch { repository, name } => (
@@ -1479,6 +1566,49 @@ impl WireMessage for ClientMessage {
             ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
             ClientRequest::ReadPicture(read) => {
                 (None, Body::ReadPicture(pictures::read_to_wire(read)))
+            }
+            ClientRequest::LookForLeaks(look) => (
+                None,
+                Body::LookForLeaks(wire::LookForLeaks {
+                    repository: look.repository.clone(),
+                    name: look.name.clone(),
+                    push: look.push,
+                    env: env_to_wire(&look.env),
+                }),
+            ),
+            ClientRequest::SetLeaks { repository, on } => (
+                None,
+                Body::SetLeaks(wire::SetLeaks {
+                    repository: repository.clone(),
+                    on: *on,
+                }),
+            ),
+            ClientRequest::ReadLeakSettings => {
+                (None, Body::ReadLeakSettings(wire::ReadLeakSettings {}))
+            }
+            ClientRequest::ReadOverview { repository } => (
+                None,
+                Body::ReadOverview(wire::ReadOverview {
+                    repository: repository.clone(),
+                }),
+            ),
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => (
+                None,
+                Body::ReadDecisions(wire::ReadDecisions {
+                    repository: repository.clone(),
+                    other_mains: other_mains.clone(),
+                }),
+            ),
+            ClientRequest::Setup(request) => (None, Body::Setup(setup::request_to_wire(request))),
+            ClientRequest::ReadDecisionDocument(read) => (
+                None,
+                Body::ReadDecisionDocument(decisions::read_to_wire(read)),
+            ),
+            ClientRequest::NextActivity { seen } => {
+                (None, Body::NextActivity(wire::NextActivity { seen: *seen }))
             }
             ClientRequest::CommitChanges(commit) => {
                 (None, Body::CommitChanges(commit_to_wire(commit)))
@@ -1791,6 +1921,7 @@ impl WireMessage for ClientMessage {
             Some(Body::PushBranch(push)) => ClientRequest::PushBranch {
                 repository: push.repository,
                 name: push.name,
+                commit: push.commit,
             },
             Some(Body::PullBranch(pull)) => ClientRequest::PullBranch {
                 repository: pull.repository,
@@ -1804,6 +1935,30 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadPicture(read)) => {
                 ClientRequest::ReadPicture(pictures::read_from_wire(read))
             }
+            Some(Body::LookForLeaks(look)) => ClientRequest::LookForLeaks(LookForLeaks {
+                repository: look.repository,
+                name: look.name,
+                push: look.push,
+                env: env_from_wire(look.env),
+            }),
+            Some(Body::SetLeaks(set)) => ClientRequest::SetLeaks {
+                repository: set.repository,
+                on: set.on,
+            },
+            Some(Body::ReadLeakSettings(_)) => ClientRequest::ReadLeakSettings,
+            Some(Body::ReadOverview(read)) => ClientRequest::ReadOverview {
+                repository: read.repository,
+            },
+            Some(Body::ReadDecisions(read)) => ClientRequest::ReadDecisions {
+                repository: read.repository,
+                other_mains: read.other_mains,
+            },
+            Some(Body::ReadDecisionDocument(read)) => {
+                ClientRequest::ReadDecisionDocument(decisions::read_from_wire(read))
+            }
+            Some(Body::Setup(request)) => setup::request_from_wire(request)
+                .map_or(ClientRequest::Unknown, ClientRequest::Setup),
+            Some(Body::NextActivity(next)) => ClientRequest::NextActivity { seen: next.seen },
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
             }
@@ -1972,7 +2127,18 @@ impl WireMessage for ServerMessage {
                         unanswered: comparison.unanswered.clone(),
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
+                    ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
+                    ServerReply::Decisions(list) => Body::Decisions(decisions::list_to_wire(list)),
+                    ServerReply::Setup(told) => Body::Setup(setup::setup_to_wire(told)),
+                    ServerReply::SetupDone(done) => Body::SetupDone(setup::done_to_wire(done)),
+                    ServerReply::VersionPlan(plan) => Body::VersionPlan(setup::plan_to_wire(plan)),
+                    ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
+                    ServerReply::Leaks(leaks) => Body::Leaks(leaks::leaks_to_wire(leaks)),
+                    ServerReply::Pushed { left } => Body::Pushed(wire::Pushed { left: *left }),
+                    ServerReply::LeakSettings(settings) => {
+                        Body::LeakSettings(leaks::settings_to_wire(settings))
+                    }
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
                     ServerReply::Combination(combination) => {
                         Body::Combination(combination_to_wire(combination))
@@ -2043,6 +2209,7 @@ impl WireMessage for ServerMessage {
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
                                 review_off: !worktree.reviewed,
+                                leaks: worktree.leaks,
                                 proposals: worktree
                                     .proposals
                                     .iter()
@@ -2183,9 +2350,31 @@ impl WireMessage for ServerMessage {
                 unanswered: comparison.unanswered,
             })),
             Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
+            Some(Body::Overview(overview)) => reply(ServerReply::Overview(Box::new(
+                overview_from_wire(overview),
+            ))),
+            Some(Body::Setup(told)) => reply(ServerReply::Setup(setup::setup_from_wire(told))),
+            Some(Body::SetupDone(done)) => {
+                reply(ServerReply::SetupDone(setup::done_from_wire(done)))
+            }
+            Some(Body::VersionPlan(plan)) => {
+                let plan = setup::plan_from_wire(plan);
+                reply(ServerReply::VersionPlan(Box::new(plan)))
+            }
+            Some(Body::Decisions(list)) => {
+                reply(ServerReply::Decisions(decisions::list_from_wire(list)))
+            }
+            Some(Body::Activity(activity)) => {
+                reply(ServerReply::Activity(activity_from_wire(activity)?))
+            }
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
+            Some(Body::Leaks(leaks)) => reply(ServerReply::Leaks(leaks::leaks_from_wire(leaks))),
+            Some(Body::Pushed(pushed)) => reply(ServerReply::Pushed { left: pushed.left }),
+            Some(Body::LeakSettings(settings)) => reply(ServerReply::LeakSettings(
+                leaks::settings_from_wire(settings),
+            )),
             Some(Body::Picture(picture)) => reply(ServerReply::Picture(picture.png)),
             Some(Body::Combination(combination)) => {
                 reply(ServerReply::Combination(combination_from_wire(combination)))
@@ -2248,6 +2437,7 @@ impl WireMessage for ServerMessage {
                         }),
                         together: worktree.together.map(together_from_wire),
                         reviewed: !worktree.review_off,
+                        leaks: worktree.leaks,
                         proposals: worktree
                             .proposals
                             .into_iter()
@@ -2717,7 +2907,27 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         model: event.model.clone(),
         takes_note: false,
         prompt: event.prompt.clone(),
+        doing: event.doing.clone(),
     }
+}
+
+fn activity_to_wire(activity: &Activity) -> wire::Activity {
+    let doing = |(session, what): &(SessionId, String)| wire::Doing {
+        session: session.to_string(),
+        what: what.clone(),
+    };
+    wire::Activity {
+        number: activity.number,
+        doing: activity.doing.iter().map(doing).collect(),
+    }
+}
+
+fn activity_from_wire(activity: wire::Activity) -> Result<Activity, ProtocolError> {
+    let doing = |doing: wire::Doing| Ok((session_id_from_wire(doing.session)?, doing.what));
+    Ok(Activity {
+        number: activity.number,
+        doing: (activity.doing.into_iter().map(doing)).collect::<Result<_, ProtocolError>>()?,
+    })
 }
 
 fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
@@ -2739,6 +2949,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         background_tasks: event.background_tasks,
         model: event.model,
         prompt: event.prompt,
+        doing: event.doing,
     }
 }
 
@@ -2876,9 +3087,14 @@ mod tests {
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::forge::{
-        Audience, Check, CheckOutcome, Decision, DiscussionWords, OpenPullRequest, PullRequestState,
+        Approval, Audience, Check, CheckOutcome, DiscussionWords, OpenPullRequest, PullRequestState,
     };
     use crate::framing::{Receiver, Sender};
+    use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
+    use crate::setup::{
+        SetupAbout, SetupAgent, SetupDirect, SetupLine, SetupState, SetupWrite, VersionMade,
+        VersionName,
+    };
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3221,6 +3437,7 @@ mod tests {
             ClientRequest::PushBranch {
                 repository: "gypaete".to_owned(),
                 name: String::new(),
+                commit: "16e6af1".to_owned(),
             },
             ClientRequest::PullBranch {
                 repository: "gypaete".to_owned(),
@@ -3239,6 +3456,68 @@ mod tests {
                 kept: "0123456789abcdef".to_owned(),
                 scene: "merge".to_owned(),
             }),
+            ClientRequest::ReadOverview {
+                repository: "gypaete".to_owned(),
+            },
+            ClientRequest::ReadDecisions {
+                repository: "gypaete".to_owned(),
+                other_mains: vec!["0f1e2d".to_owned()],
+            },
+            ClientRequest::ReadDecisionDocument(ReadDecisionDocument {
+                repository: "gypaete".to_owned(),
+                worktree: "tarn".to_owned(),
+                document: "docs/study.md".to_owned(),
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Read,
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Skip {
+                    key: "licence".to_owned(),
+                    skipped: true,
+                },
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Settle {
+                    key: "licence".to_owned(),
+                    seen: "1f".to_owned(),
+                },
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::PlanVersion {
+                    name: "v0.3.0".to_owned(),
+                },
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::MakeVersion(VersionMade {
+                    name: "v0.3.0".to_owned(),
+                    seen: "9c".to_owned(),
+                    notes: "The third.".to_owned(),
+                    push: true,
+                }),
+            }),
+            ClientRequest::LookForLeaks(LookForLeaks {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+                push: true,
+                env: vec![("LANG".to_owned(), "C".to_owned())],
+            }),
+            ClientRequest::SetLeaks {
+                repository: "gypaete".to_owned(),
+                on: true,
+            },
+            ClientRequest::ReadLeakSettings,
+            ClientRequest::NextActivity { seen: 7 },
+            ClientRequest::AgentEvent {
+                session: SessionId::new("3"),
+                event: AgentEvent::new(AgentEventKind::Active).doing("Edits view.rs"),
+                takes_note: false,
+            },
             ClientRequest::ReadChange(ReadChange {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -3292,6 +3571,7 @@ mod tests {
                     name: "wren".to_owned(),
                     head: "aa01".to_owned(),
                 }],
+                seen: vec!["16e6af1".to_owned()],
                 unanswered: vec![27, 31],
             })),
             together(TogetherRequest::Cancel),
@@ -3421,11 +3701,11 @@ mod tests {
     /// Pull requests in every state, with every decision and every outcome.
     fn pull_requests() -> Vec<PullRequest> {
         let decided = [
-            (PullRequestState::Unknown, Decision::None),
-            (PullRequestState::Draft, Decision::Awaited),
-            (PullRequestState::Open, Decision::Approved),
-            (PullRequestState::Merged, Decision::ChangesAsked),
-            (PullRequestState::Closed, Decision::None),
+            (PullRequestState::Unknown, Approval::None),
+            (PullRequestState::Draft, Approval::Awaited),
+            (PullRequestState::Open, Approval::Approved),
+            (PullRequestState::Merged, Approval::ChangesAsked),
+            (PullRequestState::Closed, Approval::None),
         ];
         let outcomes = [
             CheckOutcome::Unknown,
@@ -3501,6 +3781,13 @@ mod tests {
                 tests: Some(SessionId::new("s9")),
                 agent: None,
                 repairs: 1,
+                leaks: vec![crate::Leak {
+                    path: "src/tabs.rs".to_owned(),
+                    line: 12,
+                    kind: "e-mail address".to_owned(),
+                    commit: "16e6af1".to_owned(),
+                }],
+                more_leaks: 4,
                 review: Some(crate::Review {
                     round: 2,
                     head: "bb".to_owned(),
@@ -3617,8 +3904,135 @@ mod tests {
                 checked: true,
                 since_reviewed: 2,
             }),
+            ServerReply::Overview(Box::default()),
+            ServerReply::VersionPlan(Box::default()),
+            ServerReply::VersionPlan(Box::new(VersionPlan {
+                name: "v0.3.0".to_owned(),
+                names: vec![VersionName {
+                    name: "v0.3.0".to_owned(),
+                    what: "Something new".to_owned(),
+                }],
+                last: "v0.2.0".to_owned(),
+                head: "16e6af1".to_owned(),
+                branch: "main".to_owned(),
+                notes: "v0.3.0\n\n- feat: more\n".to_owned(),
+                remarks: vec!["Cargo.toml says 0.2.0.".to_owned()],
+                trouble: "It is there already.".to_owned(),
+                leaves: "It goes to host.example.".to_owned(),
+                starts: "Nothing starts.".to_owned(),
+                agent: Some(SetupAgent {
+                    branch: "version".to_owned(),
+                    request: "Change the number.".to_owned(),
+                }),
+                seen: "9c".to_owned(),
+            })),
+            ServerReply::SetupDone(SetupDone {
+                said: "It is written.".to_owned(),
+                worktree: "licence".to_owned(),
+            }),
+            ServerReply::Setup(Setup::default()),
+            ServerReply::Setup(Setup {
+                lines: vec![
+                    SetupLine::default(),
+                    SetupLine {
+                        key: "licence".to_owned(),
+                        group: "The project".to_owned(),
+                        title: "What others may do with it".to_owned(),
+                        technical: "LICENSE".to_owned(),
+                        state: SetupState::ToCorrect,
+                        found: "It is empty".to_owned(),
+                        brings: "Others know.".to_owned(),
+                        implies: vec!["One file".to_owned()],
+                        needs: "Choose one.".to_owned(),
+                        skipped: true,
+                        agent: Some(SetupAgent {
+                            branch: "licence".to_owned(),
+                            request: "Ask which one.".to_owned(),
+                        }),
+                        direct: Some(SetupDirect {
+                            what: "In a worktree.".to_owned(),
+                            writes: vec![SetupWrite {
+                                what: "LICENSE, a new file".to_owned(),
+                                text: "Do as you like.".to_owned(),
+                            }],
+                            runs: vec!["true".to_owned()],
+                            leaves: "Nothing.".to_owned(),
+                            label: "Write it".to_owned(),
+                            seen: "1f".to_owned(),
+                        }),
+                        under_way: "licence".to_owned(),
+                        places: vec!["a key · src/a.rs, line 3".to_owned()],
+                    },
+                ],
+            }),
+            ServerReply::Decisions(DecisionList {
+                decisions: vec![crate::Decision::default(), decisions::tests::decision()],
+                left_out: 3,
+                settled: vec!["phone: Where?".to_owned()],
+            }),
+            ServerReply::Activity(Activity::default()),
+            ServerReply::Activity(Activity {
+                number: 7,
+                doing: vec![(SessionId::new("3"), "Edits view.rs".to_owned())],
+            }),
+            ServerReply::Overview(Box::new(Overview {
+                repository: "gypaete".to_owned(),
+                branch: "main".to_owned(),
+                commits: 412,
+                days: vec![0, 3, 12],
+                branches: [None, Some(String::new()), Some("tarn".to_owned())]
+                    .map(|worktree| BranchOverview {
+                        name: "tarn".to_owned(),
+                        committed_at: 1_798_759_800,
+                        subject: "fix: the scroll".to_owned(),
+                        apart: worktree.is_some().then_some(Apart {
+                            ahead: 2,
+                            behind: 5,
+                        }),
+                        worktree,
+                    })
+                    .into(),
+                left_out: 7,
+                readme: Some(Readme {
+                    name: "README.md".to_owned(),
+                    text: "# Gypaete\n".to_owned(),
+                    cut: true,
+                }),
+                topics: Some(TopicFiles {
+                    files: vec![TopicFile {
+                        name: "phone".to_owned(),
+                        branch: "feat/phone".to_owned(),
+                        text: "# The phone\n".to_owned(),
+                    }],
+                    left_out: 3,
+                }),
+            })),
             ServerReply::ChangedLines(ChangedLines::default()),
             ServerReply::Picture(vec![137, 80, 78, 71]),
+            ServerReply::Leaks(Leaks {
+                looked: crate::Looked::WithBetterleaks,
+                found: vec![crate::Leak {
+                    path: "src/tabs.rs".to_owned(),
+                    line: 12,
+                    kind: "e-mail address".to_owned(),
+                    commit: "16e6af1".to_owned(),
+                }],
+                more: 2,
+                trouble: "it took too long".to_owned(),
+                head: "16e6af1".to_owned(),
+                rules: vec![".gitleaks.toml".to_owned()],
+                unread: vec!["logo.png".to_owned()],
+                more_unread: 3,
+                unusual: 1,
+                left_out: 4,
+            }),
+            ServerReply::Pushed { left: 2 },
+            ServerReply::LeakSettings(LeakSettings {
+                on: true,
+                betterleaks: "/usr/bin/betterleaks".to_owned(),
+                words_file: "/etc/words".to_owned(),
+                words: 3,
+            }),
             ServerReply::ChangedLines(ChangedLines {
                 lines: [
                     LineChange::Hunk,
@@ -3668,6 +4082,7 @@ mod tests {
                         from_worktree: "scroll".to_owned(),
                         ..Proposal::default()
                     }],
+                    leaks: Some(false),
                     pull_request: None,
                     by_pull_request: false,
                     mains: vec![OtherMain {
@@ -3712,6 +4127,7 @@ mod tests {
                         step: UpdateStep::After("ibex".to_owned()),
                         session: Some(SessionId::new("s7")),
                     }),
+                    leaks: Some(true),
                     ..WorktreeInfo::default()
                 },
                 WorktreeInfo {
@@ -3731,6 +4147,7 @@ mod tests {
                     together: None,
                     reviewed: true,
                     proposals: Vec::new(),
+                    leaks: None,
                     pull_request: None,
                     by_pull_request: false,
                     mains: Vec::new(),
@@ -3879,6 +4296,8 @@ mod tests {
                     left: vec!["ibex has 1 commit since".to_owned()],
                     round: 1,
                     resolved: vec!["tarn: its agent resolved src/tabs.rs".to_owned()],
+                    looked: crate::Looked::WithScript,
+                    trouble: "it took too long".to_owned(),
                     would_go: vec!["tarn".to_owned()],
                 }),
                 ServerEvent::Quitting,

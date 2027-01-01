@@ -2,7 +2,7 @@
 //! that is merged by pull request (ADR 0065): on the line of the worktree,
 //! and what is to be done with it next.
 
-use gypaete_client::{Audience, CheckOutcome, Decision, PullRequest, PullRequestState};
+use gypaete_client::{Approval, Audience, CheckOutcome, PullRequest, PullRequestState};
 
 use crate::status::commits_in_words;
 
@@ -114,9 +114,9 @@ pub(crate) fn on_the_line(pull_request: &PullRequest, head: &str, pushes: bool) 
         _ if pull_request.head != head => "not all pushed".to_owned(),
         PullRequestState::Draft => "draft".to_owned(),
         _ if pull_request.can_be_merged => "can be merged".to_owned(),
-        _ if pull_request.decision == Decision::ChangesAsked => "changes asked".to_owned(),
+        _ if pull_request.decision == Approval::ChangesAsked => "changes asked".to_owned(),
         _ if count(pull_request, CheckOutcome::Running) > 0 => "checks running".to_owned(),
-        _ if pull_request.decision == Decision::Awaited => "waits for an approval".to_owned(),
+        _ if pull_request.decision == Approval::Awaited => "waits for an approval".to_owned(),
         _ => "open".to_owned(),
     };
     format!("#{} · {state}", pull_request.number)
@@ -173,10 +173,10 @@ pub(crate) fn in_sentences(pull_request: &PullRequest, head: &str, pushes: bool)
         running => said.push(format!("{running} checks still run.")),
     }
     match pull_request.decision {
-        Decision::ChangesAsked => said.push("Somebody asked for changes.".to_owned()),
-        Decision::Awaited => said.push("Somebody has to approve it on GitHub.".to_owned()),
-        Decision::Approved => said.push("It was approved.".to_owned()),
-        Decision::None => {}
+        Approval::ChangesAsked => said.push("Somebody asked for changes.".to_owned()),
+        Approval::Awaited => said.push("Somebody has to approve it on GitHub.".to_owned()),
+        Approval::Approved => said.push("It was approved.".to_owned()),
+        Approval::None => {}
     }
     if pull_request.can_be_merged {
         said.push("GitHub says that it can be merged.".to_owned());
@@ -255,7 +255,7 @@ mod tests {
         let two = with(&[CheckOutcome::Failed, CheckOutcome::Failed]);
         assert_eq!(line(&two), "#12 · 2 checks failed");
         let asked = PullRequest {
-            decision: Decision::ChangesAsked,
+            decision: Approval::ChangesAsked,
             ..running
         };
         assert_eq!(line(&asked), "#12 · changes asked");

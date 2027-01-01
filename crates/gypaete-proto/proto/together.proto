@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "leaks.proto";
 import "review.proto";
 import "sessions.proto";
 
@@ -77,9 +78,12 @@ message MergeTogether {
   // resolved it, they are merged too if they keep to what ADR 0056 allows
   // and the check passes. Empty when the user did not tick it.
   repeated Candidate then = 5;
+  // The commits whose leaks the user was told of (`LookForLeaks`): what they
+  // hold is not a reason to ask again.
+  repeated string seen = 6;
   // The questions asked from all of these that the user knows they have not
   // answered. One that is not named is not known to them: it stops the merge.
-  repeated uint64 unanswered = 6;
+  repeated uint64 unanswered = 7;
 }
 
 message CancelTogether {}
@@ -156,8 +160,13 @@ message Together {
   // How many commits that agent made, which the user did not have in front of
   // them.
   uint64 repairs = 7;
+  // What was found in it that should perhaps not leave the computer, which
+  // the user was not told of, and how much more there is. They are asked
+  // before it goes on.
+  repeated Leak leaks = 8;
+  uint32 more_leaks = 9;
   // Where the review of what it repaired is, when there is one.
-  Review review = 8;
+  Review review = 10;
 }
 
 // Sent to the clients that subscribed: worktrees were merged at once.
@@ -176,7 +185,11 @@ message MergedTogether {
   // For each worktree of the set whose agent resolved a conflict, a
   // sentence that names the files it resolved.
   repeated string resolved = 6;
+  // Who looked at it for what should not leave the computer, and why not all
+  // of it could be, as in `Leaks`: nobody was asked before it went.
+  Leaks.Looked looked = 7;
+  string trouble = 8;
   // The names of those that would have been merged without the user, by the
   // rule that is tried without being followed (ADR 0058).
-  repeated string would_go = 7;
+  repeated string would_go = 9;
 }

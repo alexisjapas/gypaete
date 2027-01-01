@@ -11,11 +11,13 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, div, prelude::*,
 };
 use gypaete_client::{
-    Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether, Outcome,
-    Question, ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember,
+    Candidate, Client, ClientError, Combination, Conflict, Leaks, MergeTogether, MergedTogether,
+    Outcome, Question, ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember,
     TogetherRequest, TogetherStep, WorktreeInfo,
 };
 
+use super::dialogs::TAKES_A_CLICK;
+use super::leaks;
 use super::list::{tie, tree_line};
 use super::look::{
     Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
@@ -238,8 +240,11 @@ fn told_of(together: &Together, reviewed: bool) -> (String, String) {
                 None => "The tests pass",
             };
             let why = (!why.is_empty()).then(|| why.clone());
+            let leaks = together.leaks.len() + together.more_leaks as usize;
+            let leaks = (leaks > 0).then(|| leaks::in_words(leaks));
             let more: Vec<String> = to_review
                 .into_iter()
+                .chain(leaks)
                 .chain(why)
                 .chain([has_not_moved])
                 .collect();
@@ -954,7 +959,11 @@ impl Workspace {
         let answer = self.groups.tried.get(repository);
         let answer = answer.and_then(|tried| tried.answer.clone());
         picks.told = answer.map(|answer| (picks.wanted(), answer));
+        let asked = (picks.rows.iter())
+            .map(|pick| (Place::new(repository, &pick.name), pick.head.clone()))
+            .collect();
         self.say(Said::Together(Box::new(picks)), window, cx);
+        self.look_for_leaks(asked, window, cx);
         // The script that runs the tests can have been written since.
         self.try_picks(cx);
         // And what was committed since the last listing is noticed.
@@ -1036,6 +1045,24 @@ impl Workspace {
             .is_some_and(gypaete_client::Readiness::is_up_to_date)
     }
 
+    /// Whether agreeing would merge one worktree at once, without a test.
+    pub(super) fn is_one_alone(&self, picks: &Picks) -> bool {
+        let going = self.going(picks);
+        self.is_alone(picks, &going) && !self.goes_in_turn(picks, &going)
+    }
+
+    /// The commits that are merged if the user agrees, now or once their
+    /// agents resolved a conflict.
+    pub(super) fn heads_that_go(&self, picks: &Picks) -> Vec<(Place, String)> {
+        let going = self.going(picks).into_iter().chain(self.to_carry_on(picks));
+        going
+            .map(|pick| {
+                let place = Place::new(&picks.repository, &pick.name);
+                (place, pick.head.clone())
+            })
+            .collect()
+    }
+
     /// Whether a worktree has all that the main working tree has, so that
     /// this one is only brought forward to it.
     pub(super) fn is_up_to_date(&self, place: &Place) -> bool {
@@ -1060,6 +1087,7 @@ impl Workspace {
         let (mut close, inactive) = self.inside(&repository, &name);
         close.extend(inactive);
         let unanswered = self.passed_over(&repository, [&name].into_iter());
+        let seen = self.seen_leaks(&repository, &[(name.clone(), head.clone())]);
         let merge = TogetherRequest::Merge(MergeTogether {
             worktrees: vec![Candidate { name, head }],
             close,
@@ -1067,6 +1095,7 @@ impl Workspace {
             start: start(),
             then: Vec::new(),
             unanswered,
+            seen,
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "It was not merged", merge, window, cx);
@@ -1225,6 +1254,10 @@ impl Workspace {
             .collect();
         let agreed = going.iter().chain(then.iter()).map(|pick| &pick.name);
         let unanswered = self.passed_over(&repository, agreed);
+        let heads: Vec<_> = (going.iter().chain(then.iter()))
+            .map(|pick| (pick.name.clone(), pick.head.clone()))
+            .collect();
+        let seen = self.seen_leaks(&repository, &heads);
         let worktrees = going
             .iter()
             .map(|pick| Candidate {
@@ -1244,6 +1277,7 @@ impl Workspace {
                 })
                 .collect(),
             unanswered,
+            seen,
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "They were not merged", merge, window, cx);
@@ -1456,11 +1490,21 @@ impl Workspace {
             [one] => format!("{one} merged into {base}{then}"),
             _ => format!("{} merged into {base}{then}", names.len()),
         };
+        let not_looked_at = self.without_a_look(
+            &merged.repository,
+            &Leaks {
+                looked: merged.looked,
+                trouble: merged.trouble.clone(),
+                ..Leaks::default()
+            },
+            cx,
+        );
         let body: Vec<String> = [names.join(", ")]
             .into_iter()
             .chain(merged.resolved.iter().cloned())
             .chain(merged.left.iter().cloned())
             .chain(would_have_gone(&merged.would_go))
+            .chain(not_looked_at)
             .collect();
         let notice = Notice {
             about: About::Merge(merged.repository.clone()),
@@ -1755,6 +1799,11 @@ impl Workspace {
                 .child(tick_box(picks.carry_on, look))
                 .child(div().flex_1().min_w_0().child(words))
         });
+        let agree = if has_check {
+            self.agree_in_words(agree)
+        } else {
+            agree
+        };
         let agree = main_button("agree", agree, self.can_agree(), false, look)
             .named(&self.drawn, || "agree".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1781,10 +1830,15 @@ impl Workspace {
                         .gap(px(4.))
                         .children(rows),
                 )
+                .children(self.leaks_in_the_question(look))
                 .child(div().text_color(colors.dim).child(SharedString::from(text)))
                 .children(carry)
                 .children(branches),
-            "Enter agrees, Space ticks",
+            if self.takes_a_click() {
+                TAKES_A_CLICK
+            } else {
+                "Enter agrees, Space ticks"
+            },
             [Some(refuse), Some(agree)],
             look,
         )
@@ -1794,7 +1848,7 @@ impl Workspace {
     /// that shows its tests, with what the user can do.
     pub(super) fn together_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let elsewhere = crate::computers::computer_of(&self.place.repository).is_some();
-        if self.in_settings || self.client.is_none() || elsewhere {
+        if self.in_page() || self.client.is_none() || elsewhere {
             return None;
         }
         let merge = self.merge_at(&self.place)?;
@@ -1816,6 +1870,7 @@ impl Workspace {
         let next = match merge.step {
             TogetherStep::Failed(_) => Some("Ask an agent to fix it"),
             TogetherStep::Passed(_) if self.is_repair_unreviewed(merge) => Some("Review"),
+            TogetherStep::Passed(_) if !merge.leaks.is_empty() => Some("Merge anyway"),
             TogetherStep::Passed(_) => Some("Merge"),
             TogetherStep::Reviewing => Some("Merge without waiting"),
             _ => None,
@@ -1872,6 +1927,13 @@ impl Workspace {
                         )
                         .child(answers),
                 )
+                .when(!merge.leaks.is_empty(), |shown| {
+                    shown.child(leaks::listed(
+                        merge.leaks.iter().map(|leak| (None, leak)),
+                        merge.more_leaks as usize,
+                        look,
+                    ))
+                })
                 .when(goes_on && !look.compact, |shown| {
                     shown
                         .child(Self::brought(merge, look))

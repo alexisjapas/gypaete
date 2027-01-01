@@ -14,12 +14,16 @@
 //! such as the thread that owns the state of the daemon, call from another
 //! thread.
 
+mod about;
+mod added;
 mod changes;
 mod cli;
 mod combine;
 mod commit;
 mod forge;
 mod gh;
+mod history;
+mod objects;
 mod other;
 mod porcelain;
 mod remote;
@@ -30,10 +34,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use crate::added::Added;
 pub use crate::changes::{
     Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
 };
-pub use crate::cli::GitCli;
+pub use crate::cli::{GitCli, REPOSITORY_VARIABLES};
 pub use crate::forge::{
     Audience, Check, CheckOutcome, Discussion, Forge, ForgeError, ForgeRepository, NewPullRequest,
     PullRequest, PullRequestReview, PullRequestState, Words,
@@ -110,6 +115,76 @@ pub enum Combined {
 pub struct Made {
     pub commit: String,
     pub parents: Vec<String>,
+}
+
+/// A local branch, with its last commit and how far it is from another
+/// commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    pub commit: String,
+    /// When that commit was made, in seconds since 1970.
+    pub committed_at: i64,
+    /// The first line of its message.
+    pub subject: String,
+    /// How many commits it has that the other one does not, and how many it
+    /// lacks. `None` when there is no other one, or when it takes git too
+    /// long to tell.
+    pub apart: Option<(u64, u64)>,
+}
+
+/// The local branches of a repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// The one committed to last comes first.
+    pub branches: Vec<LocalBranch>,
+    /// How many others there are.
+    pub left_out: u64,
+}
+
+/// A plain file of a tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeFile {
+    pub name: String,
+    /// The blob that has its content.
+    pub object: String,
+    /// How many bytes that is.
+    pub size: u64,
+}
+
+/// Where a copy of a repository is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    /// All that a push goes to, as git reads its configuration; none when
+    /// what is written there is empty. They can hold a password.
+    pub addresses: Vec<String>,
+}
+
+/// A path that a rule leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ignored {
+    pub path: String,
+    /// The rule is in a file of the project, and not one that this user has
+    /// for all of theirs.
+    pub by_the_project: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    /// When it was made, in seconds since 1970; 0 when git does not tell.
+    pub made_at: i64,
+}
+
+/// Whether a tag can be made with a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tagging {
+    Possible,
+    /// There is one of this name.
+    Exists,
+    /// Git allows no such name.
+    NotAName,
 }
 
 /// A merge commit to make, of what [`Git::combine`] found.
@@ -346,7 +421,15 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// nothing else, whatever `push.default` says. A branch that followed
     /// none follows that one from then on. Git refuses when the remote has
     /// commits that the branch does not: nothing is overwritten.
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError>;
+    ///
+    /// With a `commit`, by its full name, that one is sent, and not what the
+    /// branch became since.
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError>;
 
     /// Asks the remotes of the repository `directory` is in what they have.
     /// Only what git remembers of them changes: no branch, no file, and not
@@ -394,6 +477,32 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// terminal.
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError>;
 
+    /// The local branches of the repository `directory` is in, the one
+    /// committed to last first, no more than `most` of them, and how far
+    /// each is from the commit `base`. Without a base, it is not told, nor for
+    /// all of them where an old git has to go through a long history once for
+    /// each.
+    fn branches(&self, directory: &Path, base: &str, most: usize) -> Result<Branches, GitError> {
+        let _ = (directory, base, most);
+        Err(GitError::Refused(
+            "this git cannot list branches".to_owned(),
+        ))
+    }
+
+    /// How many commits lead to `commit`, itself included.
+    fn count_commits(&self, directory: &Path, commit: &str) -> Result<u64, GitError> {
+        let _ = (directory, commit);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
+    /// How many commits of the local branches were made on each of the last
+    /// `days` days, as the clock of this computer has them. The last one is
+    /// today.
+    fn commits_by_day(&self, directory: &Path, days: usize) -> Result<Vec<u32>, GitError> {
+        let _ = (directory, days);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
     /// What `commit` has at each of `paths`, given from the top of its
     /// tree: the object of each that is there, by its path, in the order of
     /// git. A folder is its tree, a file its blob.
@@ -405,6 +514,37 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     ) -> Result<Vec<(String, String)>, GitError> {
         let _ = (directory, commit, paths);
         Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The tree that each of `commits` has at `path`, from the top of its
+    /// files; `None` where there is no folder.
+    fn trees(
+        &self,
+        directory: &Path,
+        commits: &[&str],
+        path: &str,
+    ) -> Result<Vec<Option<String>>, GitError> {
+        let _ = (directory, commits, path);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The plain files right in a tree, without those of its folders.
+    fn files(&self, directory: &Path, tree: &str) -> Result<Vec<TreeFile>, GitError> {
+        let _ = (directory, tree);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The names of all that is right in a tree, or in that of a commit:
+    /// folders and links as well.
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        let _ = (directory, tree);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The contents of several blobs, in the same order.
+    fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
+        let _ = (directory, objects);
+        Err(GitError::Refused("this git cannot read blobs".to_owned()))
     }
 
     /// The content of a blob.
@@ -420,5 +560,130 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
         let _ = (from, to, git_dir);
         Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
+
+    /// The same git, which refuses to read what is not on this computer: in
+    /// a clone that left some of it out, git fetches it when it is read.
+    /// `None` where there is no such git.
+    fn without_network(&self) -> Option<Box<dyn Git>> {
+        None
+    }
+
+    /// The copies of the repository that `directory` knows. None of them is
+    /// asked anything.
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot list remotes".to_owned()))
+    }
+
+    /// Those of `paths`, given from `directory`, that git is told to leave
+    /// out. They do not have to exist.
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
+        let _ = (directory, paths);
+        Err(GitError::Refused(
+            "this git cannot tell what is ignored".to_owned(),
+        ))
+    }
+
+    /// The tags of `commit` and of what leads to it, or all of them, the last
+    /// one made first, no more than `most` of them.
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
+        let _ = (directory, commit, most);
+        Err(GitError::Refused("this git cannot list tags".to_owned()))
+    }
+
+    /// How many of the commits that lead to `commit`, itself included, are in
+    /// no branch of a remote, as far as git heard of it.
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
+    /// The first lines of the messages of the commits that lead to `commit`
+    /// and not to `since`, the newest first, no more than `most` of them and
+    /// without the merges.
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, since, most);
+        Err(GitError::Refused("this git cannot read commits".to_owned()))
+    }
+
+    /// The branch that a remote says is its main one, as of when it was
+    /// cloned. `None` when git was not told.
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        let _ = (directory, remote);
+        Err(GitError::Refused("this git cannot read refs".to_owned()))
+    }
+
+    /// Whether a tag can have this name, and is not there yet.
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        let _ = (directory, name);
+        Err(GitError::Refused("this git cannot read tags".to_owned()))
+    }
+
+    /// Marks `commit` with a tag that holds `message`, on this computer only.
+    /// Signing and identity are those of the configuration; nothing can ask
+    /// on a terminal.
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        let _ = (directory, name, commit, message);
+        Err(GitError::Refused("this git cannot tag".to_owned()))
+    }
+
+    /// What runs on this computer before a push is sent, if anything does:
+    /// the path of the hook, or its name in the configuration.
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot find hooks".to_owned()))
+    }
+
+    /// Sends a tag to a remote, with the commits it leads to that are not
+    /// there, and nothing else whatever the configuration adds to a push. It
+    /// is given up when the other machine does not answer.
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        let _ = (directory, remote, name);
+        Err(GitError::Refused("this git cannot push".to_owned()))
+    }
+
+    /// What `remote` lacks of the commits that lead to `commit`, as far as
+    /// git heard of it: names of commits, as `git log` takes them, that
+    /// stand for exactly those. Nothing when it has them all.
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git knows no remote".to_owned()))
+    }
+
+    /// Tells `each` of what is added by the commits that `commits` stands
+    /// for, with the commit that adds it: `git log` is given them as they
+    /// are. It is given up after `within`.
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        let _ = (directory, commits, within, each);
+        Err(GitError::Refused("this git cannot read changes".to_owned()))
     }
 }

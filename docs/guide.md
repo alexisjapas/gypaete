@@ -65,6 +65,7 @@ by side.
 | Ctrl+Tab, Ctrl+Shift+Tab | The next page, the one before |
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
+| Ctrl+Shift+H | Shows all projects, or goes back to what was there |
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
@@ -122,11 +123,95 @@ by side.
   with several tabs has their number at the end of its line, in a small
   square: the tabs above its terminal, a page of several terminals being one,
   and those that are stopped too. Their tips say both in words.
+- **All projects.** A click on "All projects", above the repositories in the
+  list, or Ctrl+Shift+H opens a page with a line for each of them. In gold at
+  its top is [what you have to decide](#what-you-have-to-decide) in any of
+  them, and beside it, quieter, the worktrees that are ready to be merged and
+  the agents that cannot go on. A click on one goes where it is answered. The
+  line of a project has its name and the first
+  sentence of its README; the agents at work and what they are on, or since
+  when nothing was committed and the topic that can go on or start next; a
+  square with a sign for each topic, whose name is under the pointer; and a
+  bar for each of the last 16 days, all projects on the same scale. A click on
+  an agent goes to its terminal, and one anywhere else on the line opens the
+  page of the project. The arrows go through all of this, Enter opens, and
+  Escape goes back to where you were. The next window opens on this page when
+  the last one was left on it.
+- **The page of a project.** A click on the name of a repository opens it:
+  when it was last worked on, a bar for each day of the last twelve weeks, a
+  few numbers, what you have to decide there and what else waits for you, who works in which working tree and
+  how far each is, the other branches, and the README. A click on a working
+  tree, an agent or a question goes to it; "Merge" is there for a worktree
+  that is ready. Escape or Ctrl+Shift+W goes back to where you were. "Ahead"
+  and "behind" are said against the branch of the main working tree, and a
+  branch that is not ahead of it is merged. Pictures and HTML of the README
+  are left out. When the repository is on two computers, the worktrees and
+  the agents are those of both, and the rest is what this computer has.
+- **The topics of a project.** When the repository has
+  [topics](#worktrees), its page begins with them, as a graph or as a board:
+  the switch is at the top right, and the next window opens as you left it.
+  In the graph each theme has a lane, and each card its title, where it stands
+  and a bar for its steps. A solid link comes from something that is there, a
+  dotted one from something that is missing. A board has a column for each
+  stage. A click on a card, or the arrows, choose it: under the graph is what
+  to finish first, in order, what it opens the way to, its steps and its text.
+  "Start an agent" is there for a topic that lacks nothing: it proposes a
+  worktree of the same name and shows you what the agent is asked first.
+  "Go to its agent", or Enter, goes to the one that is on it. A topic belongs
+  to an agent when the branch it is on has the name of the topic, or when the
+  file of the topic names that branch. What is finished is folded, unless
+  something that is not needs it; the board folds what was put aside too.
+  A topic with something to decide is gold, and its card says what.
+- **What is set up in a project.** "Setup", at the top right of its page, has a
+  line for each thing a project can have to be worked on with agents: a copy
+  online, instructions for the agents, a check before a merge, versions. None
+  of it has to be there, and nothing else in the window speaks of it. A line
+  says whether it is in place, missing, to be corrected, or not known, with
+  what was found: Gypaete looks at files and asks git, without the network, when
+  the page is shown. A click opens the line, on what it brings, what it implies
+  and what can be done:
+  - an agent, in a worktree of its own. You read what it is asked, and can
+    change it;
+  - Gypaete itself, for what needs no thinking: leaving out what is generated,
+    giving all agents the same instructions, letting a script run. What is
+    written is shown first, and it is done in a worktree that you merge;
+  - a private repository at GitHub, with `gh` when it is installed and logged
+    in, and a look for known faults in what the project uses, with `cargo
+    audit`, `cargo deny`, `npm` or `pnpm` when they are there. What leaves the
+    computer is said over the button;
+  - a look at the whole history for passwords and keys, on this computer, for
+    five minutes at most. The line then says where each is, never what it is,
+    and an agent can be asked to deal with them;
+  - "Not for this project", which is kept on this computer and can be taken
+    back. What you kept on this computer only for that line is still used until
+    you stop it, on the same line.
+
+  When a project is on two computers, the page says which copy was looked at.
+- **A new version.** "New version", in the menu of a repository and on the line
+  of its versions, proposes the next number in the form of the last tag, or
+  the one a file of the project already says, with what came since. It says
+  when the folder is not on the main branch and when a file says another
+  number, which an agent can be asked to correct. Nothing is marked before you
+  click. "Put it online too" is a box that is not ticked: under it are what
+  goes there, each place it goes to, the `pre-push` hook if one runs before,
+  and the workflows of GitHub that start for that name, or that may when
+  Gypaete cannot tell. A service that is told what to do elsewhere than in the
+  files of the project is not known. Only that version is sent, with the
+  commits it needs.
+- **Agents at work, as it happens.** On that page the card of a topic says what
+  its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
+  work now" has every agent of the project, on every computer. Only the name of
+  a file, or a common program and task from a list of Gypaete, is shown there:
+  any other command is "Runs a command". What an agent waits for can be a command:
+  it is in the panel of what waits for you and in the list, where you have to read
+  it to answer, and elsewhere on the page it is "Waits for you".
+  It is told by Claude Code only: another agent is shown as at work.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
   be merged. Beside its name are how many working trees it hides and, if you
   folded it while an agent works or waits there, that agent's mark. Its `+`
-  stays. A click on its name folds or unfolds it. What you choose lasts until
+  stays. A click on the small arrow before its name folds or unfolds it. What
+  you choose lasts until
   something starts or stops being active there. Then the repository unfolds
   if it became active, and folds if it did not. Anything that takes you to one
   of its places unfolds it, a key or a notification for example. The
@@ -169,6 +254,30 @@ A repository can have executable scripts:
   for it elsewhere, as a directory of builds.
 - `.gypaete/check` runs the tests before several worktrees are
   [merged at once](#review-and-merge).
+- `.gypaete/scan` looks for [what should not leave your
+  computer](#what-should-not-leave-your-computer), in the place of Betterleaks.
+
+These scripts, with `.gypaete/review` and `.gypaete/areas`, can also be kept on
+this computer only, for a project that is not to have them: on
+[its page](#the-window), the line of each, once an agent wrote it in its
+worktree, shows all of it and keeps it out of the project. What the project has
+itself is always used first, and the scripts for the setup and the teardown go
+together: with one of them in the project, neither of yours is used. They are
+for the project they were written for, known by its first commits: when its
+history was written again, or for another project, they are not used, and the
+line says so. Another project made from the same template, put in the place of
+the first without forgetting it in Gypaete, begins with the same commit when it
+kept the history, and uses the same files.
+
+The folder `.gypaete/topics` of a repository can say what the project works on,
+one small text file for each topic: what it is for, its stage, its steps.
+`gypaete topic list`, typed in the repository, lists them, and `gypaete topic
+--help` says how they are written and changed, by hand or by an agent. They are
+as public as the repository. A topic can have a theme and need other topics. The
+page of the project shows them, those of the main working tree with what each
+branch made of its own, and an agent that starts there is told to keep them up to
+date. A topic also says what you have to decide on it, with `gypaete topic decide`
+([below](#what-you-have-to-decide)).
 
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
@@ -425,6 +534,80 @@ terminal can be started too.
   remote. The remotes are fetched every five minutes while a window is open;
   "Settings" stops that.
 
+### What should not leave your computer
+
+Before a merge or a push that you ask for in the window, Gypaete looks at what
+it would add for passwords, keys, public IP addresses, e-mail addresses, home
+directories and words of your own. It informs, and prevents nothing: the question lists what was found, with
+its kind, its file and its line, never what it is, and the button says "Merge
+anyway" or "Push anyway". A merge that would go by itself, as several at once or
+once reviewed, waits for you instead.
+
+The question of a push can come a while after your click, so it leaves the
+keyboard to the terminal: only a click answers it. It is the same for a merge
+you agreed to while it was still looked at, and that stops because of what came
+of it. A push sends the commit that was looked at; if the branch got others
+meanwhile, they stay here and a notification says so.
+
+- **Who looks.** [Betterleaks](https://github.com/betterleaks/betterleaks), which
+  the Nix package brings along, or else the one on your `PATH`. Without it
+  nothing is blocked nor delayed: it is said once for each computer. It runs on
+  your computer and asks nobody whether a key works.
+- **What "found nothing" covers.** The question says who looked, by whose rules,
+  and names files that were not read: those git shows as binary, and those
+  Betterleaks passes over, as pictures, lock files and `node_modules`. A push that
+  asks nothing says it in a notification only when it is unusual: a text or a
+  document that could not be read, or something that would be told without the
+  rules of the repository.
+- **When it could not look**, as after an error, after 30 seconds, or with a
+  daemon of before an update, it is said with the reason, and the question says
+  how to turn it off for the repository. A push asks you first,
+  except with such a daemon, where it goes and a notification says so. A merge
+  you agreed to meanwhile stops at its question. One that goes by itself goes on,
+  and its notification says so.
+- **Words of yours**, as your name or your street, go in
+  `~/.config/gypaete/private-words`, one on each line; an empty line, or one
+  that starts with `#`, says nothing. They are looked for whatever their case, in
+  the lines that are added, the names of all files, binary ones too, and the
+  messages of commits, with or without Betterleaks. They are never shown, logged
+  or put in a repository: a file whose name holds one is told without its name.
+- **What is not worth telling.** A comment `betterleaks:allow` on a line has it
+  passed over. A repository with a `.betterleaks.toml` or a `.gitleaks.toml` has
+  its own rules followed; what they allow everywhere is allowed to those of
+  Gypaete too. So is a `.betterleaksignore` or a `.gitleaksignore`. The question
+  names these files when there are some. Private addresses and those of
+  documentation are never told.
+- **Another tool.** An executable `.gypaete/scan` runs instead of Betterleaks, in
+  the main working tree, with commits as arguments, as `git log` takes them:
+  `git log -p "$@"` shows what is added. It ends with 0 when it finds nothing,
+  with 1 when it finds something, and with anything else when it could not look.
+  Each line it prints is one thing it found, `path:line: kind`, without what it
+  is. As the other scripts, only the one of the main working tree runs. It runs
+  without a terminal and without asking: as soon as the question of a merge
+  opens, at each push, and before a merge that goes by itself. It has the
+  environment of the window, and `GYPAETE_REPOSITORY`; on another computer, that
+  of its daemon.
+- **Turning it off.** "Stop looking for leaks" in the menu of a repository, or
+  "Settings" for all of them. Both are kept on your computer, not in the
+  repository.
+
+A scan is a help, not a proof: nothing found does not mean that nothing is
+there. Commits you make, merge or push without Gypaete are not looked at.
+
+[The setup of a project](#the-window) has two lines on it. "New ones do not get
+in" says who looks before a merge or a push, or why nobody does, and names the
+other means the project seems to have, as a workflow with Gitleaks, without
+taking them for a proof. "None got in before" looks at all that leads to the
+last commit of the main folder, only when you click, and also where the rest is
+turned off. Passwords and keys are "to correct"; addresses, home directories and
+your own words are only listed. What was found is kept until the daemon ends, and
+says nothing of what is committed later. `.gypaete/scan` has the environment of
+the daemon there.
+
+"Send it to GitHub" and a new version that you put online do not look by
+themselves: what they say of what leaves tells whether the history was looked at,
+up to which point, and whether something was found.
+
 ## What agents ask you
 
 An agent that needs a decision of yours asks with `gypaete ask`, and ends its
@@ -451,16 +634,78 @@ answer, the question goes.
   said so on its card: what you read is the text that was asked. Claude Code
   is told of it as its turn ends, and asks again.
 - **All that waits for you**, in every project, is under the pill at the top of
-  the list ("3 waiting"), which is only there when something waits: what is
-  asked, the agents that cannot go on, the questions whose session was closed,
-  the points you follow, and what was answered, folded. A line leads to its
-  agent, and opens its question. When only points to follow are left, the pill
-  says how many, without gold.
+  the list, which is only there when something waits: what you have to
+  decide, the questions whose session was closed included, the agents that
+  cannot go on, the points you follow, and what was answered, folded. A line
+  leads to its agent, and opens its question. The pill says "3 to decide", and
+  counts decisions only; without any, "1 stopped" when an agent cannot go on,
+  and, when only points to follow are left, how many, without gold.
 
 Your answer is given to the agent as a message once it is at rest, and you can
 take it back until then. All of it is kept on disk: a question outlives its
 conversation, its worktree and the daemon. Only Claude Code is told of the
 command, and only it can be given an answer: for another agent, you copy it.
+
+## What you have to decide
+
+Not every decision is asked by an agent that is there to wait. In gold on the
+page of all projects, and on that of a project for its own, "To decide" has:
+
+- the open questions of agents;
+- what the topics of a project say is yours to decide, a line of their file:
+  `- Decide: Which quay comes first?`;
+- the decision records of `docs/adr` whose status is still `Proposed`, in a
+  repository that has that folder.
+
+The same decision is there once: a question about a record stands for it, and so
+does the line of a topic that links to it. Two questions about one record are
+two. The gold number beside a project and the pill above the list count the
+same. When two of your computers have the project, both are asked, as long as
+they answer.
+
+The main working tree counts, and so does each branch that is checked out: the
+topics it is on, and all its records. A decision is settled as soon as one of
+them no longer has what it had when they parted: a branch that took the line
+out, or accepted the record, settles it before it is merged, and the main
+working tree settles it for a branch that is behind. A branch that never had it
+settles nothing. When git cannot tell, it waits. A question that was settled and
+is asked again needs other words, or it is taken for the old one.
+
+No more than 20 lines of a topic are shown, and 100 decisions of a repository.
+The page says how many files or lines were left out, and when a repository could
+not be read.
+
+A question opens beside its agent. Anything else opens on a page: what it
+changes for you, what is recommended and what happens if you refuse, when whoever
+wrote it said so, or else what the record says in short, or what the topic is
+for. "Accept" and "Refuse" are there when there is a record or a
+recommendation, and "Answer in words" always. Up and down go from one to the
+next, Escape goes back, and what you wrote stays until it is given.
+
+Your answer goes to the agent that is on that topic, once it is at rest, with
+the question and the recommendation as you read them, quoted as text of the
+repository. You can take it back until then. It is given once, and also when no
+window is open. If what you answered to changed meanwhile, it is not given: the
+page says so, and asks you again. Without an agent, you are asked whether to
+start one, and shown what it is asked first, your answer included; Enter goes on
+to the end of it before it starts anything. An agent on a computer that does not
+have the decision in its files is given the answer as it is.
+
+Gypaete does not write in your files: the agent writes the answer down where it
+was asked. The decision is out of the list while that agent is at work, also
+when it waits for a permission or for a task it left in the background. If it
+ends its turn without writing the answer down, or is gone, the decision waits
+for you again, with what you wrote. So does a record when an agent asked you
+about it and did not write your answer down. Only the computer where that agent
+was at work is asked first whether it did, and for no more than ten seconds: if
+it takes longer, the decision is back until it says otherwise.
+
+`gypaete topic decide <topic> "<question>"` adds a line, with `--read` for a
+document of the repository, and `--changes`, `--recommended` and `--refused` for
+what helps you decide; `--undo` takes it out once it is answered. Agents that
+start in a repository with topics are told of it. A line on a branch is seen
+when that branch is on the topic, or once it is merged; the command says so when
+it is not seen yet.
 
 ## What agents explain to you
 
@@ -604,6 +849,7 @@ gypaete list         # the sessions, by worktree
 gypaete new          # a session: `gypaete new --worktree fix/scroll -- claude`
 gypaete attach 1     # session 1 in this terminal; Ctrl+\ detaches
 gypaete close 1
+gypaete project      # the repository you are in, at a glance; or `project <name>`
 gypaete --help       # the other commands
 ```
 
@@ -658,7 +904,7 @@ chooses what this computer calls the other; by default, its host name.
 gypaete --computer desktop list        # the sessions of the desktop
 gypaete --computer desktop new -C /home/me/project -- claude
 gypaete --computer desktop attach 3    # Ctrl+\ detaches
-gypaete computer list                  # the paired computers, and whether this one accepts
+gypaete computer list                  # the paired computers, their versions, and whether this one accepts
 gypaete computer accept off            # let nobody in, as in a café; this one still reaches the others
 gypaete computer offline on            # no connection either way, nothing on the network
 gypaete computer disconnect desktop    # refused both ways until `gypaete computer connect desktop`
@@ -667,9 +913,8 @@ gypaete computer forget desktop        # refused at once, its connections closed
 
 A paired computer can do everything you can do here, its terminals included:
 pair only computers that are yours. A path given to another computer is the
-whole path there. Nothing goes through the Internet: the two computers must
-reach each other directly, on the same network, on UDP port 7393, which the
-firewall of each has to let through:
+whole path there. On the same network they reach each other directly, on UDP
+port 7393, which the firewall of each has to let through:
 
 - on NixOS, `networking.firewall.allowedUDPPorts = [ 7393 ];`;
 - with ufw, `sudo ufw allow 7393/udp`;
@@ -680,6 +925,69 @@ A firewall that closes this port often lets through the one by which computers
 find each other: the other computer is then in the list, and does not answer. Gypaete says so,
 with the lines above. When only one of the two lets nothing in, pairing still
 works if you click on that one.
+
+### From anywhere
+
+When you pair them, Gypaete asks whether they reach each other from anywhere,
+with yes chosen beforehand; for computers paired before, the page "Computers"
+asks once. Say it on both. It is off until you do.
+
+With yes, this computer stays connected to a relay all the time, at home too,
+so that the others find it: a relay is a computer on the Internet run by
+somebody else, number 0, who make iroh, for the public ones.
+
+```sh
+gypaete computer anywhere on|off
+gypaete computer relays                # the relays, in order, and the one used now
+gypaete computer relays set https://relay.example.org public
+```
+
+- They still go directly whenever they can. When they cannot, what they
+  exchange goes through a relay: a computer on the Internet that both can
+  reach. The page says for each "Connected directly" or "Connected through a
+  relay", and at which relay this computer is.
+- **What a relay sees:** the Internet addresses of your computers, their
+  public keys, when they are connected, with which other one, and how much
+  they exchange. Never what: it is encrypted from one computer to the other.
+- The relays are the public ones of the company that makes iroh, the European
+  one first; you need no account. The first of the list that answers is used,
+  the next when it fails, and the first again once it works. A connection
+  through a relay that fails is cut for a few seconds, and for up to half a
+  minute when the two computers were at different relays. A relay of your own
+  can be put in the list, on each computer; `public` stands for the public
+  ones.
+- **To use your own relay only**, put it alone in the list of every computer.
+  A computer waits at the relays of its own list, but goes to that of another
+  one to reach it: if the other still has the public ones, this one contacts
+  them too. It never goes to a relay without encryption, nor to one that only
+  another computer names and whose address is of a private network. A public
+  name that leads to such an address is not noticed: it is still contacted.
+- With "No", or while this computer is closed or offline, it contacts no
+  relay: closed and away from home, it reaches the others only on the network
+  it shares with them.
+- **What a stranger can do:** nothing without being paired. Through a relay
+  they get no answer from Gypaete, and so none of your addresses. Somebody who
+  has the public key of your computer can still learn there whether it is at
+  that relay, and when it leaves. Somebody who reaches one of its addresses
+  directly is refused, but is most often sent the others first, those on your
+  network included. The computers you paired have that key, and so do those
+  you forgot, the relay sees it, and it is announced on the local network,
+  with the addresses of your computer, while it lets others in.
+- **A computer you forgot** gets no answer through a relay either: it only
+  says that yours does not answer. It says that it was forgotten when it was
+  connected at that moment, or when it comes directly.
+- It costs some traffic also when nothing is done: some 75 to 110 MB a day,
+  as measured with the European relay
+  ([performance.md](performance.md#through-a-relay)). Think of it on a mobile
+  connection.
+- Pairing itself needs both computers on the same network, or one that
+  reaches the other directly: through a relay, one that is not paired yet gets no
+  answer.
+- After an update, the link that runs may still be the earlier one:
+  `gypaete computer anywhere on` says so and changes nothing until
+  `gypaete daemon restart`. If you go back to a Gypaete from before relays,
+  your answer and your list of relays are forgotten: no relay is contacted,
+  and it asks you again once you update.
 
 Once they are paired, the window of each shows the other too:
 
@@ -718,17 +1026,26 @@ Once they are paired, the window of each shows the other too:
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
   three there: *Open*, the paired computers come in and this one reaches
-  them; *Closed*, none comes in and this one still reaches them; *Offline*,
+  them; *Closed*, none comes in and this one still reaches them, without a
+  relay; *Offline*,
   no connection either way and nothing sent on the network, until you choose
   another, also when the computer starts again. Below are the computers
   paired with it. The menu of each has "Disconnect", which refuses it both
   ways until "Connect", without pairing again, and "Forget computer", which
   asks first and is for good: only a new pairing, in front of both, brings
-  it back. The other computer says which it was: disconnected, forgotten or
-  offline. When the link
+  it back. The other computer says which it was, disconnected, forgotten or
+  offline, unless it was away when you forgot it and comes through a relay.
+  When the link
   that runs is another build than the window, the page says so, and "Restart
   the link" starts the one of the window. Restarting the daemon replaces it
   too.
+- The two need not be updated at the same moment. The page "Computers" says
+  which Gypaete each computer has, and says so when one is behind or ahead of
+  this one, or has the same version from another commit. Two versions with the same first two numbers, such as 0.3.0 and
+  0.3.4, work together, less what is new in the later one; when these differ,
+  update the one that is behind. What an older computer does not know how to do
+  is said where you ask for it, with its version. `--version` says that of each
+  program, with the commit it was built from.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
 
@@ -736,7 +1053,8 @@ Once they are paired, the window of each shows the other too:
 
 - "Settings" under the list chooses the agents, and the title and the buttons of
   the window: those of the desktop, those of Gypaete at the end of the tabs, or
-  none. It also stops what moves, and the fetch of the remotes.
+  none. It also stops what moves, the fetch of the remotes, and the look for [what
+  should not leave your computer](#what-should-not-leave-your-computer).
 - An agent has the environment of its project, in the main working tree as in
   every worktree, when an `.envrc` makes it and `direnv` is installed. An
   `.envrc` you allowed in the main working tree is allowed in its worktrees

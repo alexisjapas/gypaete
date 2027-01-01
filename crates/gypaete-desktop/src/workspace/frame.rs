@@ -21,7 +21,7 @@ use super::Workspace;
 use super::look::{Look, Tip, touched};
 use crate::drawn::Named as _;
 use crate::marks::{self, WindowSign};
-use crate::settings::{Frame, Settings};
+use crate::settings::Frame;
 use crate::zoom::{Px, px};
 
 /// How near its edge the pointer gives the window another size, and how
@@ -69,12 +69,12 @@ pub(crate) struct NoFrame;
 impl gpui::Global for NoFrame {}
 
 impl Around {
-    pub(super) fn of(window: &Window, settings: Settings, cx: &App) -> Self {
+    pub(super) fn of(window: &Window, frame: Frame, cx: &App) -> Self {
         match drawn_by(window, cx) {
             Decorations::Server => Self::default(),
             Decorations::Client { tiling } => Self {
                 ours: true,
-                buttons: settings.frame != Frame::Bare,
+                buttons: frame != Frame::Bare,
                 edges: !window.is_maximized() && !window.is_fullscreen(),
                 tiled: tiling,
             },

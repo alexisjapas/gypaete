@@ -14,9 +14,10 @@
 use std::collections::HashMap;
 
 use gpui::{AppContext as _, Context, Task, Window};
+use gypaete_client::software::Release;
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, ComputerStatus, LinkStatus, Listing,
-    PairedComputer, QuestionList, RepositoryInfo, SessionId, SessionInfo, WorktreeInfo,
+    PairedComputer, QuestionList, RepositoryInfo, SessionId, SessionInfo, WorktreeInfo, ask_link,
     link_is_running, link_program, reach_computer, start_link, watch_link,
 };
 
@@ -33,6 +34,14 @@ pub(crate) struct Other {
     /// What the link last said of it.
     pub(crate) status: ComputerStatus,
     connecting: bool,
+    /// The link lost it since the window began to connect: a client the
+    /// window has of it is about to say so.
+    dropped: bool,
+    /// The link connected to it since then, as the window's own dial does.
+    dialed: bool,
+    /// The link said that it can be reached while the window was trying, or
+    /// still had that client: it is tried once more when that fails.
+    again: bool,
     /// Its daemon answered since the window opened: what it told is shown,
     /// grayed while it does not answer.
     pub(crate) reached: bool,
@@ -46,6 +55,8 @@ pub(crate) struct Other {
     listing_questions: Listing,
     listing_agents: Listing,
     events: Option<Task<()>>,
+    /// How its daemon named itself when it last answered.
+    pub(crate) software: Option<String>,
 }
 
 impl Other {
@@ -55,6 +66,9 @@ impl Other {
             client: None,
             status,
             connecting: false,
+            dropped: false,
+            dialed: false,
+            again: false,
             reached: false,
             trouble: None,
             repositories: Vec::new(),
@@ -64,13 +78,25 @@ impl Other {
             listing_questions: Listing::default(),
             listing_agents: Listing::default(),
             events: None,
+            software: None,
         }
+    }
+
+    /// The version of Gypaete its daemon had when it last answered.
+    pub(crate) fn release(&self) -> Option<Release> {
+        Release::of(self.software.as_deref()?)
     }
 
     /// Whether its daemon can be asked now.
     pub(crate) fn answers(&self) -> bool {
         self.client.is_some()
     }
+}
+
+/// Whether the link has a connection to a computer that did not refuse it
+/// the last time: it says so until that computer answers.
+fn lets_in(status: &ComputerStatus) -> bool {
+    status.is_connected() && status.refused.is_none()
 }
 
 /// What the window knows of the other computers.
@@ -198,8 +224,13 @@ fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, Cl
         // Fails only when the window is gone.
         let _ = sender.try_send(event);
     };
-    let (client, sessions) =
-        reach_computer(&connector.runtime_dir, &computer, SOFTWARE, false, on_event)?;
+    let (client, sessions) = reach_computer(
+        &connector.runtime_dir,
+        &computer,
+        &SOFTWARE,
+        false,
+        on_event,
+    )?;
     let daemons = Daemons::new(None, vec![(computer.clone(), Some(client.clone()))]);
     let (worktrees, repositories) = daemons.list(&computer).unwrap_or_default();
     let questions = daemons.list_questions(&computer).unwrap_or_default();
@@ -317,14 +348,29 @@ impl Workspace {
             let other = match known.position(|other| other.computer == computer) {
                 Some(at) => {
                     let mut other = self.others.computers.remove(at);
+                    // What tells that it can be reached now. The window's own
+                    // dial connects for an instant to a computer that refuses
+                    // it: that is no news of it.
+                    let is_own = other.connecting && !other.dropped;
+                    let connects = lets_in(&told) && !lets_in(&other.status);
+                    other.dialed |= connects && is_own;
+                    let comes = worth_trying || connects && !is_own;
+                    other.dropped |= other.status.is_connected() && !told.is_connected();
+                    if other.answers() {
+                        other.again |= comes && other.dropped;
+                    } else if other.connecting {
+                        other.again |= comes;
+                    } else if comes {
+                        to_reach.push(computer);
+                    }
                     other.status = told;
                     other
                 }
-                None => Other::new(computer.clone(), told),
+                None => {
+                    to_reach.push(computer.clone());
+                    Other::new(computer, told)
+                }
             };
-            if worth_trying && !other.answers() {
-                to_reach.push(computer);
-            }
             computers.push(other);
         }
         // Those that were forgotten, or are named otherwise, go with what
@@ -368,6 +414,9 @@ impl Workspace {
             return;
         }
         other.connecting = true;
+        other.again = false;
+        other.dropped = false;
+        other.dialed = false;
         let connector = self.connector.clone();
         let reaching = cx.background_spawn(async move { reach(&connector, computer) });
         cx.spawn_in(window, async move |this, cx| {
@@ -377,12 +426,22 @@ impl Workspace {
                     return;
                 };
                 other.connecting = false;
+                let again = std::mem::take(&mut other.again);
                 match reached {
                     Ok(reached) if reached.computer == other.computer => {
                         this.adopt_other(reached, window, cx);
                     }
                     Ok(_) => {}
-                    Err(error) => other.trouble = Some(describe(&error)),
+                    Err(error) => {
+                        other.trouble = Some(describe(&error));
+                        let dialed = std::mem::take(&mut other.dialed);
+                        let computer = other.computer.clone();
+                        if again {
+                            this.reach(computer, window, cx);
+                        } else if dialed {
+                            this.reach_if_let_in(computer, window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -390,9 +449,30 @@ impl Workspace {
         .detach();
     }
 
+    /// Tries once more to reach a computer the link connected to while the
+    /// window failed to: the connection may have been replaced under it, and
+    /// not refused. The link knows by now which it was.
+    fn reach_if_let_in(&mut self, computer: Computer, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.connector.runtime_dir.clone();
+        let asked = cx.background_spawn(async move {
+            let status = ask_link(&directory, serde_json::json!({"ask": "status"})).ok()??;
+            LinkStatus::from_json(&status)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let is_let_in = asked.await.is_some_and(|link| {
+                let mut computers = link.computers.iter();
+                computers.any(|it| Some(it.name.as_str()) == computer.name() && lets_in(it))
+            });
+            if is_let_in {
+                let _ = this.update_in(cx, |this, window, cx| this.reach(computer, window, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Tries again to reach the computer of a name of the window, if it does
     /// not answer: the user clicked on something of it.
-    pub(super) fn reach_again(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reach_again(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.others.is_away(name) {
             let computer = self.computer_of(name);
             self.reach(computer, window, cx);
@@ -432,7 +512,9 @@ impl Workspace {
         };
         client.set_palette(theme::current(cx).palette());
         if let Some(other) = self.others.of_mut(&name) {
+            other.software = Some(client.daemon().to_owned());
             other.client = Some(client);
+            other.dropped = false;
             other.reached = true;
             other.trouble = None;
             other.agents = agents;
@@ -454,6 +536,8 @@ impl Workspace {
             .retain(|known| computer_of(known.id.as_str()) != Some(&name));
         self.sessions.extend(sessions);
         self.take_worktrees(&computer, worktrees, repositories, window, cx);
+        self.refresh_home_of(computer.name(), window, cx);
+        self.read_decisions_on(computer.name(), window, cx);
         self.reconnect_views(&computer, window, cx);
         self.gather_questions(window, cx);
         let awaited = &mut self.others.awaited;
@@ -500,8 +584,16 @@ impl Workspace {
 
     /// The connection to another computer was lost. What it told stays, as
     /// it was last known, until it answers again.
-    pub(super) fn lost(&mut self, computer: &Computer, cx: &mut Context<Self>) {
+    pub(super) fn lost(
+        &mut self,
+        computer: &Computer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doing.forget(computer);
+        let mut again = false;
         if let Some(other) = computer.name().and_then(|name| self.others.of_mut(name)) {
+            again = std::mem::take(&mut other.again);
             other.client = None;
             other.events = None;
             other.listing = Listing::default();
@@ -511,6 +603,9 @@ impl Workspace {
                 "{} does not answer",
                 computer.name().unwrap_or_default()
             ));
+        }
+        if again {
+            self.reach(computer.clone(), window, cx);
         }
         cx.notify();
     }
@@ -754,6 +849,30 @@ impl Workspace {
     /// The lines of the list, with the repositories of every computer.
     pub(crate) fn rows(&self) -> Vec<places::Row> {
         places::rows_with(&self.sessions, &self.worktrees, &self.others.same)
+    }
+
+    /// Which Gypaete does not know what this window asked, and what to do
+    /// about it: another computer with its version, or the daemon of this one.
+    pub(crate) fn older_gypaete(&self, computer: Option<&str>) -> String {
+        let Some(name) = computer else {
+            return "The daemon of this computer is older than this window: \u{201c}gypaete \
+                    daemon restart\u{201d} replaces it, and the sessions keep running."
+                .to_owned();
+        };
+        let there = self.others.of(name).and_then(Other::release);
+        let here = Release::here();
+        let Some(there) = there else {
+            return format!(
+                "{name} has a Gypaete older than this window, which is {here}: update it there."
+            );
+        };
+        let update = there.what_to_update(here.version);
+        let than = if there.version > here.version {
+            "newer"
+        } else {
+            "older"
+        };
+        format!("{name} has Gypaete {there}, {than} than this window, which is {here}: {update}.")
     }
 
     /// The computer of what the window calls `name`, in words, when it is
