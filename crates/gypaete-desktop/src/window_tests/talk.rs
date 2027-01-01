@@ -431,6 +431,54 @@ fn its_questions_are_answered_with_a_click_or_in_words() {
 
 #[test]
 #[ignore = "needs a GPU and fonts"]
+fn all_that_is_asked_can_be_read_before_it_is_allowed() {
+    let fetch = json!({"url": "https://tides.example.org/ports/brest?hours=local",
+        "prompt": "Which hours do they publish?"});
+    let content = (1..=400).map(|line| format!("export const port{line} = {line};\n"));
+    let write = json!({"file_path": "src/ports.ts", "content": content.collect::<String>()});
+    let asked = |id: &str, tool: &str, input: &Value| {
+        vec![uses(id, tool, input), asks(id, tool, input, &json!([]))]
+    };
+    let mut harness = Harness::on_a_conversation(&[
+        ("turn-1", asked("f1", "WebFetch", &fetch)),
+        ("answered-1", asked("w1", "Write", &write)),
+        ("answered-2", vec![ends()]),
+    ]);
+    harness.start_the_conversation();
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.wait_for_part("write");
+    harness.press("G o enter");
+    harness.wait_for_part("request");
+    let is_cut = |harness: &mut Harness| harness.act_for(|window| window.drawn.at("all-asked"));
+    assert!(is_cut(&mut harness).is_none(), "all of it is there");
+    show(&mut harness, "talk-fetch", WIDE);
+    harness.click_on("allow");
+
+    // Not all of the file is there, which is said, and a click has it all.
+    harness.wait_for_part("all-asked");
+    show(&mut harness, "talk-long", WIDE_AND_NARROW);
+    harness.click_on("all-asked");
+    harness.wait_for_part("asked-whole");
+    assert!(is_cut(&mut harness).is_none());
+    let at = harness.middle_of_part("asked-whole");
+    for _ in 0..20 {
+        harness.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-3_000.))),
+            ..ScrollEvent::default()
+        }));
+        harness.draw();
+    }
+    show(&mut harness, "talk-long-end", WIDE_AND_NARROW);
+    harness.click_on("allow");
+    harness.wait_at_rest(4);
+    let answer = &harness.told("answers")[1]["response"]["response"];
+    assert_eq!(answer["updatedInput"]["content"], write["content"]);
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
 fn it_goes_on_in_its_terminal_and_back() {
     let mut turn: Vec<Value> = says("Hello.").to_vec();
     turn.push(ends());

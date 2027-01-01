@@ -78,6 +78,20 @@ enum Output {
     Read { text: String, cut: bool },
 }
 
+/// All of what the agent asks to do, once the user wants to see more than
+/// how it starts.
+enum Whole {
+    Reading,
+    Read {
+        /// Line by line: only those that are seen are laid out.
+        rows: Rc<[rows::Asked]>,
+        list: ListState,
+        zoom: zoom::Measured,
+        /// How many lines are still not there.
+        left: u64,
+    },
+}
+
 pub(crate) struct TalkView {
     terminal: Rc<RemoteTerminal>,
     /// What its agent is called, and whether it runs on another computer.
@@ -109,6 +123,11 @@ pub(crate) struct TalkView {
     pictures: Vec<Picture>,
     /// What is chosen for the questions of a request, by its identifier.
     answers: (String, Vec<ChosenAnswer>),
+    /// The same, for all of what it is about.
+    whole: Option<(String, Whole)>,
+    /// How high what it is about is at most: the buttons and the box are
+    /// under it, in the smallest window too.
+    asked_height: Pixels,
     choosing: Option<Choosing>,
     /// Which of the commands that are listed Enter takes. `None` once the
     /// list was put away, until something else is written.
@@ -181,6 +200,8 @@ impl TalkView {
             _written: subscription,
             pictures: Vec::new(),
             answers: Default::default(),
+            whole: None,
+            asked_height: Pixels::ZERO,
             choosing: None,
             command: Some(0),
             problem: None,
@@ -483,6 +504,44 @@ impl TalkView {
                     }
                 }
                 this.remeasure(entry);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Asks for all of what a request is about.
+    fn read_asked(&mut self, request: String, cx: &mut Context<Self>) {
+        self.whole = Some((request.clone(), Whole::Reading));
+        let talker = self.terminal.talker();
+        let id = request.clone();
+        let reading = cx.background_spawn(async move {
+            let asked = talker.read_asked(&id)?;
+            Ok::<_, ClientError>((rows::asked(&asked), asked.left))
+        });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                // Something else may be asked by now.
+                if !matches!(&this.whole, Some((id, _)) if *id == request) {
+                    return;
+                }
+                this.whole = match read {
+                    Ok((rows, left)) => Some((
+                        request,
+                        Whole::Read {
+                            list: ListState::new(rows.len(), ListAlignment::Top, BEYOND),
+                            rows: rows.into(),
+                            zoom: zoom::Measured::default(),
+                            left,
+                        },
+                    )),
+                    Err(error) => {
+                        this.refused("It cannot be read", &error, cx);
+                        None
+                    }
+                };
                 cx.notify();
             });
         })

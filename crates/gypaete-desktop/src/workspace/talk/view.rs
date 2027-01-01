@@ -2,19 +2,22 @@
 //! is in a box, what the agent says is straight on the page, and its steps
 //! are one line, which a click unfolds.
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, SharedString, Stateful, Window, div, list, prelude::*, relative,
+    AnyElement, ClickEvent, Context, Div, Hsla, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window, div, list, prelude::*, relative,
 };
 use gypaete_client::{
-    AgentChoice, AgentRequest, AskedQuestion, Block, EntryKind, LineChange, NoticeKind, OneStep,
-    RequestAnswer, RequestKind, Step, StepChange, StepKind, StepState, Steps, Talker, TurnEnd,
+    AgentChoice, AgentRequest, AskedQuestion, Block, ChangedLine, EntryKind, LineChange,
+    NoticeKind, OneStep, RequestAnswer, RequestKind, Step, StepChange, StepKind, StepState, Steps,
+    Talker, TurnEnd,
 };
 
 use super::super::look::{Look, TEXT_SIZE, Tip, button, chip, main_button, small, tick_box};
 use super::super::questions::now_unix_ms;
 use super::rows::{self, Row, Shown};
-use super::{COMMANDS_SHOWN, Choosing, Output, TalkEvent, TalkView};
+use super::{COMMANDS_SHOWN, Choosing, Output, TalkEvent, TalkView, Whole};
 use crate::drawn::Named as _;
 use crate::marks;
 use crate::prose::{self, Selectable};
@@ -82,6 +85,8 @@ impl Render for TalkView {
         };
         let look = Look::of(window, turn, cx);
         let colors = look.colors;
+        let part = window.viewport_size().height * 0.36;
+        self.asked_height = part.min(OUTPUT_HEIGHT.on_screen());
         let page = list(
             self.list.clone(),
             cx.processor(move |this, at: usize, _, cx| this.row(at, look, cx)),
@@ -486,9 +491,8 @@ impl TalkView {
         let colors = look.colors;
         let under = div().w_full().pt(px(3.)).pb(px(6.));
         if let Some(change) = &step.change {
-            let more = change
-                .more
-                .then_some("Not all of the change is shown here.");
+            let more = change.more || change.lines.iter().any(|line| line.cut);
+            let more = more.then_some("Not all of the change is shown here.");
             return under
                 .child(self.changed_lines(change, look))
                 .child(
@@ -566,57 +570,53 @@ impl TalkView {
         )
     }
 
+    /// All of what the agent asks to do. Only the lines that are seen are
+    /// laid out: there can be thousands.
+    fn all_that_is_asked(
+        &self,
+        rows: &Rc<[rows::Asked]>,
+        state: &ListState,
+        look: Look,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let rows = Rc::clone(rows);
+        let lines = list(state.clone(), move |at, _, _| match rows.get(at) {
+            Some(rows::Asked::Name(name)) => small(name.clone())
+                .px(px(12.))
+                .pt(px(5.))
+                .text_color(colors.dim)
+                .into_any_element(),
+            Some(rows::Asked::Text(text)) => div()
+                .w_full()
+                .px(px(12.))
+                // An empty line is as high as another.
+                .min_h(px(20.))
+                .child(SharedString::from(text.replace('\t', "    ")))
+                .into_any_element(),
+            Some(rows::Asked::Change(line)) => changed_line(line, look).into_any_element(),
+            None => div().into_any_element(),
+        });
+        div()
+            .named(&self.drawn, || "asked-whole".to_owned())
+            .relative()
+            .w_full()
+            .h(self.asked_height)
+            .py(px(7.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(colors.wash_line)
+            .bg(colors.raised)
+            .font_family(self.font_family.clone())
+            .text_size(CODE_SIZE)
+            .line_height(px(20.))
+            .child(lines.size_full())
+            .into_any_element()
+    }
+
     /// A change, drawn as on the page of the changes.
     fn changed_lines(&self, change: &StepChange, look: Look) -> Stateful<Div> {
         let colors = look.colors;
-        let lines = change.lines.iter().map(|line| {
-            let (sign, color, under) = match line.kind {
-                LineChange::Added => ("+", colors.added, Some(colors.added_wash)),
-                LineChange::Removed => ("−", colors.removed, Some(colors.removed_wash)),
-                LineChange::Context => ("", colors.dim, None),
-                LineChange::Hunk | LineChange::Note => ("", colors.dim, Some(colors.background)),
-            };
-            let is_line = !matches!(line.kind, LineChange::Hunk | LineChange::Note);
-            let number = if line.kind == LineChange::Removed {
-                line.old
-            } else {
-                line.new
-            };
-            let text = match line.kind {
-                LineChange::Hunk => format!("⋯ {}", line.text),
-                _ => line.text.replace('\t', "    "),
-            };
-            div()
-                .w_full()
-                .flex()
-                .when_some(under, |line, under| line.bg(under))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(46.))
-                        .text_right()
-                        .text_color(color)
-                        .when(is_line && number > 0, |column| {
-                            column.child(SharedString::from(number.to_string()))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(26.))
-                        .text_center()
-                        .text_color(color)
-                        .child(sign),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .pr(px(12.))
-                        .when(!is_line, |words| words.text_color(colors.dim))
-                        .child(SharedString::from(text)),
-                )
-        });
+        let lines = change.lines.iter().map(|line| changed_line(line, look));
         div()
             .id("change")
             .w_full()
@@ -814,13 +814,13 @@ impl TalkView {
             .border_color(colors.wash_line)
             .bg(colors.wash)
             .child(head)
-            .children(self.what_is_asked(&request.what, look, cx))
+            .children(self.what_is_asked(request, look, cx))
             .child(self.answers(request, look, cx))
     }
 
     fn what_is_asked(
         &self,
-        what: &RequestKind,
+        request: &AgentRequest,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -838,35 +838,91 @@ impl TalkView {
                 .border_color(colors.wash_line)
                 .bg(colors.raised)
         };
-        match what {
+        match &request.what {
             RequestKind::Step(asked) => {
-                let step = &asked.step;
-                // The whole command: what is allowed is what is read.
-                let whole = if step.detail.is_empty() {
-                    &step.what
-                } else {
-                    &step.detail
-                };
-                let words = match step.kind {
-                    StepKind::Other => format!("{}  {whole}", step.tool),
-                    _ => whole.clone(),
-                };
+                // All of it, or that there is more: what is allowed is what
+                // is read.
+                let change = asked.step.change.as_ref();
+                let main = div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(rows::main(&asked.step))),
+                    )
+                    .children(change.map(|change| counts(change, look).flex_shrink_0()));
+                let whole = self.whole.as_ref().filter(|(id, _)| *id == request.id);
+                let whole = whole.map(|(_, whole)| whole);
+                if let Some(Whole::Read {
+                    rows,
+                    list,
+                    zoom,
+                    left,
+                }) = whole
+                {
+                    zoom.again_if_zoomed(list);
+                    let all = self.all_that_is_asked(rows, list, look);
+                    let left = (*left > 0).then(|| {
+                        let words = small(rows::left(*left)).ours().text_color(colors.gold_text);
+                        words.into_any_element()
+                    });
+                    let file = change.map(|_| {
+                        let file = field("asked")
+                            .font_family(self.font_family.clone())
+                            .text_size(CODE_SIZE)
+                            .child(main);
+                        file.into_any_element()
+                    });
+                    return file.into_iter().chain([all]).chain(left).collect();
+                }
+                let given = asked.given.iter().map(|given| {
+                    div()
+                        .pt(px(5.))
+                        .child(small(given.name.clone()).text_color(colors.dim))
+                        .child(SharedString::from(given.value.clone()))
+                });
                 let words = field("asked")
                     .font_family(self.font_family.clone())
                     .text_size(CODE_SIZE)
-                    .child(SharedString::from(words));
-                let change = step.change.as_ref();
+                    .child(main)
+                    .children(given);
                 let change = change.map(|change| {
                     self.changed_lines(change, look)
+                        .max_h(self.asked_height)
                         .rounded(px(6.))
                         .bg(colors.raised)
                         .border_1()
                         .border_color(colors.wash_line)
                         .into_any_element()
                 });
-                [words.into_any_element()]
-                    .into_iter()
+                let id = request.id.clone();
+                let more = (asked.left > 0).then(|| {
+                    let all = match whole {
+                        Some(_) => small("Reading…").ours().into_any_element(),
+                        None => link("all-asked", "Show all of it", look)
+                            .text_color(colors.gold_text)
+                            .named(&self.drawn, || "all-asked".to_owned())
+                            .relative()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.read_asked(id.clone(), cx);
+                            }))
+                            .into_any_element(),
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(12.))
+                        .text_color(colors.gold_text)
+                        .child(small(rows::left(asked.left)).ours())
+                        .child(all)
+                        .into_any_element()
+                });
+                std::iter::once(words.into_any_element())
                     .chain(change)
+                    .chain(more)
                     .collect()
             }
             RequestKind::Plan(plan) => {
@@ -1394,6 +1450,59 @@ impl TalkView {
             })
             .into_any_element()
     }
+}
+
+/// A line of a change, which goes on under itself when it is long.
+fn changed_line(line: &ChangedLine, look: Look) -> Div {
+    let colors = look.colors;
+    let (sign, color, under) = match line.kind {
+        LineChange::Added => ("+", colors.added, Some(colors.added_wash)),
+        LineChange::Removed => ("−", colors.removed, Some(colors.removed_wash)),
+        LineChange::Context => ("", colors.dim, None),
+        LineChange::Hunk | LineChange::Note => ("", colors.dim, Some(colors.background)),
+    };
+    let is_line = !matches!(line.kind, LineChange::Hunk | LineChange::Note);
+    let number = if line.kind == LineChange::Removed {
+        line.old
+    } else {
+        line.new
+    };
+    let text = match line.kind {
+        LineChange::Hunk => format!("⋯ {}", line.text),
+        // What is left out of a line is not to pass for its end.
+        _ if line.cut => format!("{} […]", line.text.replace('\t', "    ")),
+        _ => line.text.replace('\t', "    "),
+    };
+    div()
+        .w_full()
+        .flex()
+        .when_some(under, |line, under| line.bg(under))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(46.))
+                .text_right()
+                .text_color(color)
+                .when(is_line && number > 0, |column| {
+                    column.child(SharedString::from(number.to_string()))
+                }),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(26.))
+                .text_center()
+                .text_color(color)
+                .child(sign),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pr(px(12.))
+                .when(!is_line, |words| words.text_color(colors.dim))
+                .child(SharedString::from(text)),
+        )
 }
 
 /// How many lines came and went.

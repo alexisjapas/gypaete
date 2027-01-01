@@ -99,6 +99,10 @@ impl Conversation {
                 Some((text, cut)) => ConversationReply::Output { text, cut },
                 None => refused(ErrorCode::NotFound, "nothing is kept of what it gave"),
             },
+            ConversationRequest::ReadAsked(id) => match self.stream.whole(&self.thread, id) {
+                Some(asked) => ConversationReply::Asked(Box::new(asked)),
+                None => refused(ErrorCode::NotFound, "it is not asked any more"),
+            },
             _ if !self.state().over.is_empty() => {
                 refused(ErrorCode::Failed, "the program of the agent has ended")
             }

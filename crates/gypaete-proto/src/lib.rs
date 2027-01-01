@@ -60,8 +60,8 @@ pub use changes::{
 pub use conversation::{
     AgentCommand, AgentRequest, AskedChoice, AskedQuestion, AskedStep, BackgroundTask,
     ChosenAnswer, ConversationAbilities, ConversationReply, ConversationRequest, ConversationState,
-    ConversationUpdate, Entry, EntryKind, Mode, NoticeKind, RequestAnswer, RequestKind, SaidByUser,
-    SaidPicture, Say, Step, StepChange, StepKind, StepState, TextAdded, TurnEnd,
+    ConversationUpdate, Entry, EntryKind, Given, Mode, NoticeKind, RequestAnswer, RequestKind,
+    SaidByUser, SaidPicture, Say, Step, StepChange, StepKind, StepState, TextAdded, TurnEnd,
     entries_from_bytes, entry_to_bytes,
 };
 pub use decisions::{

@@ -310,7 +310,7 @@ fn a_change_is_asked_for_then_shown_as_it_was_made() {
 
 #[test]
 fn a_file_that_is_created_is_shown_up_to_a_length() {
-    let content = "line\n".repeat(CHANGE_LINES + 30);
+    let content = "line\n".repeat(AT_FIRST.lines + 30);
     let change = change_made(
         &json!({"type": "create", "filePath": "/work/tides/new.txt", "content": content,
             "structuredPatch": []}),
@@ -319,8 +319,8 @@ fn a_file_that_is_created_is_shown_up_to_a_length() {
     .expect("a change");
     assert!(change.created && change.more);
     assert_eq!(change.path, "new.txt");
-    assert_eq!(change.added, CHANGE_LINES as u64 + 30);
-    assert_eq!(change.lines.len(), CHANGE_LINES);
+    assert_eq!(change.added, AT_FIRST.lines as u64 + 30);
+    assert_eq!(change.lines.len(), AT_FIRST.lines);
     assert_eq!(change.lines[1].new, 2);
 }
 
@@ -406,6 +406,158 @@ fn a_request_it_withdraws_is_no_longer_asked() {
     run.hears(json!({"type": "control_request", "request_id": "r2",
         "request": {"subtype": "something_new"}}));
     assert_eq!(run.written()[0]["response"]["subtype"], "error");
+}
+
+impl Run {
+    /// What is asked of the user for the use of a tool, and all of it.
+    fn asked_for(&mut self, tool: &str, input: Value) -> (AskedStep, AskedStep) {
+        self.hears(
+            json!({"type": "control_request", "request_id": "r1", "request": {
+            "subtype": "can_use_tool", "tool_name": tool, "input": input, "tool_use_id": "t1"}}),
+        );
+        let asked = self.requests().pop().expect("a request").what;
+        let RequestKind::Step(asked) = asked else {
+            panic!("a step, and not {asked:?}");
+        };
+        let whole = self.asks(ConversationRequest::ReadAsked("r1".to_owned()));
+        let ConversationReply::Asked(whole) = whole else {
+            panic!("all of it, and not {whole:?}");
+        };
+        (*asked, *whole)
+    }
+}
+
+/// Whether something is in what the user reads before allowing it.
+fn is_read(asked: &AskedStep, words: &str) -> bool {
+    let step = &asked.step;
+    let about = if step.detail.is_empty() {
+        &step.what
+    } else {
+        &step.detail
+    };
+    let lines = step.change.iter().flat_map(|change| &change.lines);
+    about.contains(words)
+        || asked.given.iter().any(|given| given.value.contains(words))
+        || lines.into_iter().any(|line| line.text.contains(words))
+}
+
+#[test]
+fn all_that_a_tool_is_given_is_read_before_it_is_allowed() {
+    let address = format!("https://example.org/{}?end", "a".repeat(600));
+    let cases = [
+        (
+            "WebFetch",
+            json!({"url": address, "prompt": "Sum it up"}),
+            vec![address.as_str(), "Sum it up"],
+        ),
+        (
+            "WebSearch",
+            json!({"query": "tides", "allowed_domains": ["example.org"]}),
+            vec!["tides", "example.org"],
+        ),
+        (
+            "Grep",
+            json!({"pattern": "password", "path": "/etc", "glob": "*.conf"}),
+            vec!["password", "/etc", "*.conf"],
+        ),
+        (
+            "Glob",
+            json!({"pattern": "**/*.key", "path": "/home"}),
+            vec!["**/*.key", "/home"],
+        ),
+        (
+            "Read",
+            json!({"file_path": "/etc/hosts", "offset": 12}),
+            vec!["/etc/hosts", "12"],
+        ),
+        (
+            "Bash",
+            json!({"command": "make\nmake install", "dangerouslyDisableSandbox": true}),
+            vec!["make\nmake install", "true"],
+        ),
+        (
+            "Edit",
+            json!({"file_path": "/elsewhere/a", "old_string": "one", "new_string": "two",
+                "replace_all": true}),
+            vec!["/elsewhere/a", "one", "two", "true"],
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "/elsewhere/b.ipynb", "new_source": "print(1)"}),
+            vec!["/elsewhere/b.ipynb", "print(1)"],
+        ),
+        (
+            "Agent",
+            json!({"description": "Look around", "prompt": "Read it all",
+                "subagent_type": "Explore"}),
+            vec!["Look around", "Read it all", "Explore"],
+        ),
+        (
+            "Skill",
+            json!({"skill": "deploy", "args": "--now"}),
+            vec!["deploy", "--now"],
+        ),
+        (
+            "mcp__mail__send",
+            json!({"to": ["someone"], "query": "Hello"}),
+            vec!["someone", "Hello"],
+        ),
+    ];
+    for (tool, input, read) in cases {
+        let (asked, whole) = Run::new().asked_for(tool, input);
+        for words in read {
+            assert!(is_read(&asked, words), "{tool}, {words}: {asked:?}");
+        }
+        assert_eq!(asked.left, 0, "{tool}");
+        assert_eq!(asked, whole, "{tool}: nothing more is to be read");
+    }
+}
+
+#[test]
+fn what_is_too_long_to_be_read_at_once_says_so_and_can_be_read_whole() {
+    let more = AT_FIRST.lines + 30;
+    let long = format!("{}the end", "x".repeat(AT_FIRST.line));
+    let content = format!("{long}\n{}last one\n", "line\n".repeat(more - 2));
+    let input = json!({"file_path": "/elsewhere/new", "content": content});
+    let (asked, whole) = Run::new().asked_for("Write", input);
+    let change = asked.step.change.as_ref().expect("a change");
+    assert_eq!(change.added, more as u64);
+    assert!(change.more && change.lines[0].cut);
+    assert_eq!(asked.left, 31, "those that are missing, and the one cut");
+    assert!(!is_read(&asked, "last one") && !is_read(&asked, "the end"));
+    assert_eq!(whole.left, 0);
+    assert!(is_read(&whole, "last one") && is_read(&whole, "the end"));
+    let change = whole.step.change.expect("a change");
+    assert!(!change.more && change.lines.len() == more);
+
+    let command = format!("{}rm -r build", "echo one\n".repeat(DETAIL_LENGTH / 9 + 1));
+    let mut run = Run::new();
+    let (asked, whole) = run.asked_for("Bash", json!({"command": command}));
+    assert!(asked.left > 0 && !is_read(&asked, "rm -r build"));
+    assert_eq!(whole.step.detail, command);
+
+    // There is nothing more to read once it is answered.
+    run.asks(ConversationRequest::Answer {
+        id: "r1".to_owned(),
+        answer: RequestAnswer::Refused(String::new()),
+    });
+    let again = run.asks(ConversationRequest::ReadAsked("r1".to_owned()));
+    assert!(matches!(again, ConversationReply::Error(_)), "{again:?}");
+}
+
+#[test]
+fn a_plan_has_what_would_be_allowed_with_it() {
+    let mut run = Run::new();
+    run.hears(
+        json!({"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "ExitPlanMode", "tool_use_id": "t1",
+        "input": {"plan": "# Repair", "allowedPrompts": [{"tool": "Bash", "prompt": "push"}]}}}),
+    );
+    let RequestKind::Plan(plan) = &run.requests()[0].what else {
+        panic!("a plan");
+    };
+    assert!(plan.starts_with("# Repair") && plan.contains("allowedPrompts"));
+    assert!(plan.contains("push"), "{plan}");
 }
 
 #[test]

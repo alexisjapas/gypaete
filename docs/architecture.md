@@ -1046,6 +1046,9 @@ flowchart LR
 - **What the user does is a whole request**: `Say`, with an identifier its client
   chose so that none is taken twice, take back, answer, interrupt, change the
   model, the effort or the mode, stop a task. Who answers first wins.
+- **What is allowed is what is read.** A request has all that the agent gives to
+  what it uses, known to the adapter or not. It is cut as an entry is, with how
+  many lines are missing (`AskedStep.left`), and `ReadAsked` gives all of it.
 - **What Gypaete tells an agent** is said in the conversation, where it would be
   typed in a terminal. The status, the title and the identifier of the
   conversation still come from the [hooks](#status-from-hooks).

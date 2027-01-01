@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use gypaete_proto::{
     AgentChoice, AgentCommand, AgentModel, AgentRequest, AskedChoice, AskedQuestion, AskedStep,
-    BackgroundTask, ChangedLine, ChosenAnswer, EntryKind, LineChange, Mode, NoticeKind,
+    BackgroundTask, ChangedLine, ChosenAnswer, EntryKind, Given, LineChange, Mode, NoticeKind,
     RequestAnswer, RequestKind, SaidByUser, Say, Step, StepChange, StepKind, StepState, TurnEnd,
     Usage, UsageLimit,
 };
@@ -84,8 +84,29 @@ const DETAIL_LENGTH: usize = 16 << 10;
 const LINE_LENGTH: usize = 400;
 /// How much of the first message its title is made from.
 const TITLE_FROM: usize = 2 << 10;
-/// The most lines of a change that go with its step.
-const CHANGE_LINES: usize = 120;
+
+/// The most of something long that is taken along: the bytes of a text, the
+/// lines of a change, and the bytes of one of them.
+#[derive(Clone, Copy)]
+struct Most {
+    text: usize,
+    lines: usize,
+    line: usize,
+}
+
+/// What goes with a step, and with a request.
+const AT_FIRST: Most = Most {
+    text: DETAIL_LENGTH,
+    lines: 120,
+    line: LINE_LENGTH,
+};
+/// What is given of a request to who asks for all of it: more than an agent
+/// writes at once, and less than what a message of ours can hold.
+const WHOLE: Most = Most {
+    text: 4 << 20,
+    lines: 200_000,
+    line: 4 << 20,
+};
 
 #[derive(Debug, Default)]
 pub(crate) struct Stream {
@@ -134,6 +155,7 @@ enum Asked {
 #[derive(Debug)]
 struct Waiting {
     id: String,
+    tool: String,
     tool_use: String,
     input: Value,
     /// The rules to add for it not to be asked again.
@@ -794,7 +816,7 @@ impl Stream {
         let (what, always) = match tool {
             "AskUserQuestion" => (RequestKind::Questions(questions(input)), Vec::new()),
             "ExitPlanMode" => (
-                RequestKind::Plan(text(input, "plan").to_owned()),
+                RequestKind::Plan(plan(input)),
                 // What it is to do once the plan is agreed on.
                 vec![json!({
                     "type": "setMode",
@@ -805,12 +827,9 @@ impl Stream {
             _ => {
                 let (words, always) = from_then_on(list(request, "permission_suggestions"));
                 let asked = AskedStep {
-                    step: Step {
-                        change: change_wanted(tool, input, &self.cwd),
-                        ..step(tool, input, &self.cwd)
-                    },
                     why: why(request, input),
                     always: words,
+                    ..asked_step(tool, input, &self.cwd, AT_FIRST)
                 };
                 (RequestKind::Step(Box::new(asked)), always)
             }
@@ -821,6 +840,7 @@ impl Stream {
             .map_or((0, 0), |entry| (entry.id, entry.within));
         self.waiting.push(Waiting {
             id: id.to_owned(),
+            tool: tool.to_owned(),
             tool_use: tool_use.to_owned(),
             input: input.clone(),
             always,
@@ -832,6 +852,20 @@ impl Stream {
             what,
         };
         thread.change_state(|state| state.requests.push(request));
+    }
+
+    /// All of the step a request is about, and not only how it starts.
+    pub(crate) fn whole(&self, thread: &Thread, id: &str) -> Option<AskedStep> {
+        let waiting = self.waiting.iter().find(|waiting| waiting.id == id)?;
+        let mut requests = thread.state().requests.iter();
+        let RequestKind::Step(asked) = &requests.find(|request| request.id == id)?.what else {
+            return None;
+        };
+        Some(AskedStep {
+            why: asked.why.clone(),
+            always: asked.always.clone(),
+            ..asked_step(&waiting.tool, &waiting.input, &self.cwd, WHOLE)
+        })
     }
 
     /// The answer to a request made to it.
@@ -1085,6 +1119,90 @@ fn step(tool: &str, input: &Value, cwd: &Path) -> Step {
     }
 }
 
+/// What the user is asked to allow. All that is given to the tool is there,
+/// whatever it is, or is counted as left out.
+fn asked_step(tool: &str, input: &Value, cwd: &Path, most: Most) -> AskedStep {
+    // What says best what it does, and what the change has.
+    let (main, in_change): (&str, &[&str]) = match tool {
+        "Edit" => ("file_path", &["old_string", "new_string"]),
+        "MultiEdit" => ("file_path", &["edits"]),
+        "Write" => ("file_path", &["content"]),
+        "NotebookEdit" => ("notebook_path", &[]),
+        "Read" => ("file_path", &[]),
+        "Bash" => ("command", &[]),
+        "Grep" | "Glob" => ("pattern", &[]),
+        "LS" => ("path", &[]),
+        "WebSearch" => ("query", &[]),
+        "WebFetch" => ("url", &[]),
+        "Agent" | "Task" => ("description", &[]),
+        "Skill" => ("skill", &[]),
+        _ => ("", &[]),
+    };
+    let mut left = 0;
+    let mut start_of = |whole: &str| {
+        let end = whole.floor_char_boundary(most.text);
+        left += whole[end..].lines().count() as u64;
+        whole[..end].to_owned()
+    };
+    let said = step(tool, input, cwd);
+    let whole = text(input, main);
+    let what = if main.ends_with("_path") || main.is_empty() {
+        relative(whole, cwd)
+    } else {
+        said.what
+    };
+    let detail = if main.ends_with("_path") || whole == what {
+        String::new()
+    } else {
+        start_of(whole)
+    };
+    // Why it is asked says what a command is for.
+    let is_said = |name: &str| {
+        name == main
+            || in_change.contains(&name)
+            || (tool == "Bash" && name == "description" && text(input, name).len() <= WHAT_LENGTH)
+    };
+    let given = input.as_object().into_iter().flatten();
+    let given = given.filter(|(name, value)| !is_said(name) && !value.is_null() && *value != "");
+    let given: Vec<Given> = given
+        .map(|(name, value)| Given {
+            name: name.clone(),
+            value: match value {
+                Value::String(value) => start_of(value),
+                other => start_of(&format!("{other:#}")),
+            },
+        })
+        .collect();
+    let change = change_wanted(tool, input, cwd, most);
+    if let Some((_, lines)) = &change {
+        left += lines;
+    }
+    AskedStep {
+        step: Step {
+            what,
+            detail,
+            change: change.map(|(change, _)| change),
+            ..said
+        },
+        given,
+        left,
+        ..AskedStep::default()
+    }
+}
+
+/// The plan to approve, with whatever else would be approved with it.
+fn plan(input: &Value) -> String {
+    let besides = input.as_object().into_iter().flatten();
+    let besides = besides.filter(|(name, value)| {
+        !["plan", "planFilePath"].contains(&name.as_str()) && !value.is_null() && **value != ""
+    });
+    let mut plan = text(input, "plan").to_owned();
+    for (name, value) in besides {
+        plan.push_str(&format!("\n\n**{name}**\n\n```\n{value:#}\n```"));
+    }
+    plan
+}
+
 /// A command line without where Gypaete is installed: its agents are told of
 /// its commands by their whole path, which hides what they do.
 fn without_our_path(command: &str) -> String {
@@ -1107,26 +1225,41 @@ fn relative(path: &str, cwd: &Path) -> String {
 }
 
 /// The lines of a change, the first of which are kept.
-#[derive(Default)]
 struct Lines {
+    most: Most,
     kept: Vec<ChangedLine>,
+    /// How many are not kept, or not whole.
+    left: u64,
     more: bool,
     added: u64,
     removed: u64,
 }
 
 impl Lines {
+    fn new(most: Most) -> Self {
+        Self {
+            most,
+            kept: Vec::new(),
+            left: 0,
+            more: false,
+            added: 0,
+            removed: 0,
+        }
+    }
+
     fn add(&mut self, kind: LineChange, old: u32, new: u32, line: &str) {
         match kind {
             LineChange::Added => self.added += 1,
             LineChange::Removed => self.removed += 1,
             _ => {}
         }
-        if self.kept.len() == CHANGE_LINES {
+        if self.kept.len() == self.most.lines {
             self.more = true;
+            self.left += 1;
             return;
         }
-        let end = line.floor_char_boundary(LINE_LENGTH);
+        let end = line.floor_char_boundary(self.most.line);
+        self.left += u64::from(end < line.len());
         self.kept.push(ChangedLine {
             kind,
             old,
@@ -1165,7 +1298,7 @@ fn change_made(result: &Value, cwd: &Path) -> Option<StepChange> {
     let hunks = result.get("structuredPatch")?.as_array()?;
     let path = relative(text(result, "filePath"), cwd);
     let created = text(result, "type") == "create";
-    let mut lines = Lines::default();
+    let mut lines = Lines::new(AT_FIRST);
     if created {
         lines.add_all(LineChange::Added, text(result, "content"), Some(1));
     }
@@ -1203,15 +1336,19 @@ fn change_made(result: &Value, cwd: &Path) -> Option<StepChange> {
 }
 
 /// What the use of a tool is about to change, as far as what it is given
-/// says it: where the lines are in the file is not known.
-fn change_wanted(tool: &str, input: &Value, cwd: &Path) -> Option<StepChange> {
+/// says it: where the lines are in the file is not known. Beside it, how many
+/// of its lines are left out, or not whole.
+fn change_wanted(tool: &str, input: &Value, cwd: &Path, most: Most) -> Option<(StepChange, u64)> {
     let path = relative(text(input, "file_path"), cwd);
-    let mut lines = Lines::default();
+    let mut lines = Lines::new(most);
     let edits = match tool {
         "Edit" => std::slice::from_ref(input),
         _ => list(input, "edits"),
     };
     for edit in edits {
+        if tool == "MultiEdit" && edit["replace_all"] == true {
+            lines.add(LineChange::Note, 0, 0, "replace_all: true");
+        }
         lines.add_all(LineChange::Removed, text(edit, "old_string"), None);
         lines.add_all(LineChange::Added, text(edit, "new_string"), None);
     }
@@ -1220,7 +1357,8 @@ fn change_wanted(tool: &str, input: &Value, cwd: &Path) -> Option<StepChange> {
         "Write" => lines.add_all(LineChange::Added, text(input, "content"), Some(1)),
         _ => return None,
     }
-    Some(lines.of(path, false))
+    let left = lines.left;
+    Some((lines.of(path, false), left))
 }
 
 /// What the use of a tool gave, as its user would have seen it.

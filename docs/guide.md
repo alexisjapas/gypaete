@@ -854,8 +854,10 @@ each Claude Code you start from then on shown that way.
   it, after the step it is at, and "Take back" gives it back to you. Escape or
   "Stop" ends what it does.
 - **What it asks** is in gold above the box: a command to run, a file to change,
-  a plan, a question. "Always allow" says the rule it writes. What you write in
-  the box instead refuses, and tells the agent why.
+  a plan, a question. All that you would allow is there; of something long, how
+  much is missing is said, and "Show all of it" has the rest. "Always allow" says
+  the rule it writes. What you write in the box instead refuses, and tells the
+  agent why.
 - **The model, the effort and how much it asks** are under the box, and change
   from the next turn on.
 

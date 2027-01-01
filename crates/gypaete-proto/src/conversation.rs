@@ -26,6 +26,9 @@ pub enum ConversationRequest {
     ReadOutput {
         entry: u64,
     },
+    /// All of the step a request is about ([`AgentRequest::id`]). Answered
+    /// with [`ConversationReply::Asked`].
+    ReadAsked(String),
     /// What follows is answered with [`ConversationReply::Ok`].
     Say(Say),
     /// What was said with this key and is not read yet.
@@ -54,6 +57,7 @@ pub enum ConversationReply {
         text: String,
         cut: bool,
     },
+    Asked(Box<AskedStep>),
     /// A reply this version does not know.
     Unknown,
 }
@@ -320,6 +324,19 @@ pub struct AskedStep {
     pub why: String,
     /// What can be allowed from then on. Empty when it is not proposed.
     pub always: String,
+    /// What else the agent gives it, which is not in `step`. All of it is
+    /// what is allowed: all of it is to be shown.
+    pub given: Vec<Given>,
+    /// How many lines of all this are not here, or not whole:
+    /// [`ConversationRequest::ReadAsked`] has them.
+    pub left: u64,
+}
+
+/// Something that is given to what an agent uses, by the name it has there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -377,6 +394,7 @@ pub(crate) fn request_to_wire(request: &ConversationRequest) -> wire::Conversati
         ConversationRequest::ReadOutput { entry } => {
             Body::ReadOutput(wire::ReadOutput { entry: *entry })
         }
+        ConversationRequest::ReadAsked(id) => Body::ReadAsked(id.clone()),
         ConversationRequest::Say(say) => Body::Say(wire::Say {
             key: say.key.clone(),
             text: say.text.clone(),
@@ -414,6 +432,7 @@ pub(crate) fn request_from_wire(request: wire::ConversationRequest) -> Conversat
             before: read.before,
         },
         Some(Body::ReadOutput(read)) => ConversationRequest::ReadOutput { entry: read.entry },
+        Some(Body::ReadAsked(id)) => ConversationRequest::ReadAsked(id),
         Some(Body::Say(say)) => ConversationRequest::Say(Say {
             key: say.key,
             text: say.text,
@@ -490,6 +509,7 @@ pub(crate) fn reply_to_wire(reply: &ConversationReply) -> wire::ConversationRepl
             text: text.clone(),
             cut: *cut,
         }),
+        ConversationReply::Asked(asked) => Body::Asked(asked_step_to_wire(asked)),
         ConversationReply::Unknown => return wire::ConversationReply::default(),
     };
     wire::ConversationReply { body: Some(body) }
@@ -505,6 +525,7 @@ pub(crate) fn reply_from_wire(reply: wire::ConversationReply) -> ConversationRep
             text: output.text,
             cut: output.cut,
         },
+        Some(Body::Asked(asked)) => ConversationReply::Asked(Box::new(asked_step_from_wire(asked))),
         None => ConversationReply::Unknown,
     }
 }
@@ -771,14 +792,38 @@ fn state_from_wire(state: wire::ConversationState) -> ConversationState {
     }
 }
 
+fn asked_step_to_wire(asked: &AskedStep) -> wire::AskedStep {
+    let given = asked.given.iter().map(|given| wire::Given {
+        name: given.name.clone(),
+        value: given.value.clone(),
+    });
+    wire::AskedStep {
+        step: Some(step_to_wire(&asked.step)),
+        why: asked.why.clone(),
+        always: asked.always.clone(),
+        given: given.collect(),
+        left: asked.left,
+    }
+}
+
+fn asked_step_from_wire(asked: wire::AskedStep) -> AskedStep {
+    let given = asked.given.into_iter().map(|given| Given {
+        name: given.name,
+        value: given.value,
+    });
+    AskedStep {
+        step: asked.step.map(step_from_wire).unwrap_or_default(),
+        why: asked.why,
+        always: asked.always,
+        given: given.collect(),
+        left: asked.left,
+    }
+}
+
 fn asked_to_wire(request: &AgentRequest) -> wire::AgentRequest {
     use wire::agent_request::What;
     let what = match &request.what {
-        RequestKind::Step(asked) => Some(What::Step(wire::AskedStep {
-            step: Some(step_to_wire(&asked.step)),
-            why: asked.why.clone(),
-            always: asked.always.clone(),
-        })),
+        RequestKind::Step(asked) => Some(What::Step(asked_step_to_wire(asked))),
         RequestKind::Questions(questions) => Some(What::Questions(wire::AskedQuestions {
             questions: questions
                 .iter()
@@ -811,11 +856,7 @@ fn asked_to_wire(request: &AgentRequest) -> wire::AgentRequest {
 fn asked_from_wire(request: wire::AgentRequest) -> AgentRequest {
     use wire::agent_request::What;
     let what = match request.what {
-        Some(What::Step(asked)) => RequestKind::Step(Box::new(AskedStep {
-            step: asked.step.map(step_from_wire).unwrap_or_default(),
-            why: asked.why,
-            always: asked.always,
-        })),
+        Some(What::Step(asked)) => RequestKind::Step(Box::new(asked_step_from_wire(asked))),
         Some(What::Questions(asked)) => RequestKind::Questions(
             asked
                 .questions
@@ -947,6 +988,19 @@ pub(crate) mod tests {
         }
     }
 
+    fn asked_step() -> AskedStep {
+        AskedStep {
+            step: step(),
+            why: "to build".to_owned(),
+            always: "cargo build".to_owned(),
+            given: vec![Given {
+                name: "timeout".to_owned(),
+                value: "60".to_owned(),
+            }],
+            left: 7,
+        }
+    }
+
     pub(crate) fn requests() -> Vec<ConversationRequest> {
         let answer = |answer| ConversationRequest::Answer {
             id: "r1".to_owned(),
@@ -956,6 +1010,7 @@ pub(crate) mod tests {
             ConversationRequest::Next { run: 4, seen: 9 },
             ConversationRequest::ReadEntries { before: 12 },
             ConversationRequest::ReadOutput { entry: 3 },
+            ConversationRequest::ReadAsked("r1".to_owned()),
             ConversationRequest::Say(Say {
                 key: "k".to_owned(),
                 text: "Hello\nthere".to_owned(),
@@ -1028,6 +1083,7 @@ pub(crate) mod tests {
         vec![
             ConversationReply::Ok,
             ConversationReply::Error(ErrorReply::new(ErrorCode::Failed, "no")),
+            ConversationReply::Asked(Box::new(asked_step())),
             ConversationReply::Output {
                 text: "a long one".to_owned(),
                 cut: true,
@@ -1049,11 +1105,7 @@ pub(crate) mod tests {
                 state: Some(ConversationState {
                     turn_unix_ms: 5,
                     requests: vec![
-                        request(RequestKind::Step(Box::new(AskedStep {
-                            step: step(),
-                            why: "to build".to_owned(),
-                            always: "cargo build".to_owned(),
-                        }))),
+                        request(RequestKind::Step(Box::new(asked_step()))),
                         request(RequestKind::Questions(vec![AskedQuestion {
                             title: "Color".to_owned(),
                             question: "Which one?".to_owned(),

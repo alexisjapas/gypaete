@@ -5,9 +5,9 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use gypaete_proto::{
-    AgentChoice, ClientRequest, ConversationAbilities, ConversationReply, ConversationRequest,
-    ConversationState, ConversationUpdate, Entry, EntryKind, RequestAnswer, Say, ServerReply,
-    SessionId, Step, StepKind, StepState,
+    AgentChoice, AskedStep, ClientRequest, ConversationAbilities, ConversationReply,
+    ConversationRequest, ConversationState, ConversationUpdate, Entry, EntryKind, RequestAnswer,
+    Say, ServerReply, SessionId, Step, StepKind, StepState,
 };
 
 use crate::terminal::Shared;
@@ -350,6 +350,14 @@ impl Talker {
     pub fn read_output(&self, entry: u64) -> Result<(String, bool), ClientError> {
         match self.request(ConversationRequest::ReadOutput { entry })? {
             ConversationReply::Output { text, cut } => Ok((text, cut)),
+            other => Err(unexpected(ServerReply::Conversation(other))),
+        }
+    }
+
+    /// All of the step a request is about, when it has only a part of it.
+    pub fn read_asked(&self, request: &str) -> Result<AskedStep, ClientError> {
+        match self.request(ConversationRequest::ReadAsked(request.to_owned()))? {
+            ConversationReply::Asked(asked) => Ok(*asked),
             other => Err(unexpected(ServerReply::Conversation(other))),
         }
     }

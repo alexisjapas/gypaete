@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gypaete_client::{
-    AgentChoice, AgentCommand, Block, Conversation, ConversationAbilities, EntryKind, RequestKind,
-    Step, StepKind, StepState, TurnEnd,
+    AgentChoice, AgentCommand, AskedStep, Block, ChangedLine, Conversation, ConversationAbilities,
+    EntryKind, RequestKind, Step, StepKind, StepState, TurnEnd,
 };
 
 use crate::prose::{self, Selectable};
@@ -118,6 +118,82 @@ pub(super) fn replaced(before: &[Row], after: &[Row]) -> Option<(std::ops::Range
     let same = before.iter().rev().zip(after.iter().rev()).take(left);
     let end = same.take_while(|(one, other)| one == other).count();
     Some((start..before.len() - end, after.len() - end - start))
+}
+
+/// One line of all that an agent asks to do.
+pub(super) enum Asked {
+    /// The name of something it gives, whose value comes next.
+    Name(String),
+    Text(String),
+    Change(ChangedLine),
+}
+
+/// How much of a line is laid out at once: the rest goes on under it.
+const LAID_OUT: usize = 2_000;
+
+/// All that an agent asks to do, line by line. A file that is to change is
+/// named above it instead, where it stays.
+pub(super) fn asked(asked: &AskedStep) -> Vec<Asked> {
+    fn pieces(text: &str) -> impl Iterator<Item = &str> {
+        let mut rest = Some(text);
+        std::iter::from_fn(move || {
+            let text = rest?;
+            let (piece, after) = text.split_at(text.floor_char_boundary(LAID_OUT));
+            rest = (!after.is_empty()).then_some(after);
+            Some(piece)
+        })
+    }
+    let mut rows = Vec::new();
+    let mut add = |text: &str| {
+        for line in text.lines() {
+            rows.extend(pieces(line).map(|piece| Asked::Text(piece.to_owned())));
+        }
+    };
+    if asked.step.change.is_none() {
+        add(&main(&asked.step));
+    }
+    for given in &asked.given {
+        rows.push(Asked::Name(given.name.clone()));
+        for line in given.value.lines() {
+            rows.extend(pieces(line).map(|piece| Asked::Text(piece.to_owned())));
+        }
+    }
+    for line in asked.step.change.iter().flat_map(|change| &change.lines) {
+        rows.extend(pieces(&line.text).enumerate().map(|(index, piece)| {
+            Asked::Change(ChangedLine {
+                text: piece.to_owned(),
+                // The number is that of the line, once.
+                old: if index == 0 { line.old } else { 0 },
+                new: if index == 0 { line.new } else { 0 },
+                ..line.clone()
+            })
+        }));
+    }
+    rows
+}
+
+/// What a step to be allowed is about, whole: a command, a file, an address.
+/// What the agent uses for it, by the name it has there, when nothing of ours
+/// says it.
+pub(super) fn main(step: &Step) -> String {
+    let about = if step.detail.is_empty() {
+        &step.what
+    } else {
+        &step.detail
+    };
+    match step.kind {
+        _ if about.is_empty() => step.tool.clone(),
+        StepKind::Other => format!("{}  {about}", step.tool),
+        _ => about.clone(),
+    }
+}
+
+/// What is said of a request, or of a change, that is not all there.
+pub(super) fn left(lines: u64) -> String {
+    match lines {
+        1 => "Not all of it is here: 1 line is missing or cut".to_owned(),
+        lines => format!("Not all of it is here: {lines} lines are missing or cut"),
+    }
 }
 
 /// A time, as it is read: "8 s", "1 min 12 s", "2 h 5 min".

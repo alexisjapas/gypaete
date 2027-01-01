@@ -23,6 +23,9 @@ message ConversationRequest {
     ReadEntries read_entries = 2;
     // Reply: `StepOutput`.
     ReadOutput read_output = 3;
+    // All of a step to be allowed, when its request has only a part of it
+    // (`AskedStep.left`): `AgentRequest.id`. Reply: `AskedStep`.
+    string read_asked = 4;
     // For the rest, the reply is `Ok`: what came of it is in the next update.
     Say say = 10;
     // The key of something that was said and that the agent has not read.
@@ -45,6 +48,7 @@ message ConversationReply {
     Error error = 2;
     ConversationUpdate update = 3;
     StepOutput output = 4;
+    AskedStep asked = 5;
   }
 }
 
@@ -293,6 +297,19 @@ message AskedStep {
   // What `Allowed.always` would allow from then on, in words for the user.
   // Empty when that is not proposed.
   string always = 3;
+  // What else the agent gives it, which is not in `step`. All of it is what
+  // is allowed: all of it is to be shown.
+  repeated Given given = 4;
+  // How many lines of all this are not here, or not whole. 0 when all of it
+  // is here.
+  uint64 left = 5;
+}
+
+// Something that is given to what an agent uses.
+message Given {
+  // As the agent names it.
+  string name = 1;
+  string value = 2;
 }
 
 message AskedQuestions {
