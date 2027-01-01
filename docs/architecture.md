@@ -2331,6 +2331,14 @@ while such a mark is on the screen, each step asking for the next one, and
 nothing wakes up otherwise. It stands still when animations are off. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
 
+On the page of a project, a light goes round the card of each topic an agent is
+at work on, in six seconds (`workspace/project/light.rs`). It is drawn at the
+steps of that mark, which is on the same card, so it wakes nothing up by itself
+and ends with it: when the page or the window is not shown, or when animations
+are off, where the border of the card is in one color. It is the border drawn
+again in short pieces, more or less lit, each a quad and not a path. What it
+costs is in [performance.md](performance.md#the-cards-of-topics-at-work).
+
 When a worktree is merged or removed from the window, its line falls to the
 bottom of the list and breaks into small bones, and a bearded vulture, the
 bird Gypaete is named after, comes to eat the few that stay, then leaves.

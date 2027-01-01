@@ -167,6 +167,10 @@ by side.
   file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
   A topic with something to decide is gold, and its card says what.
+  While an agent is at work on a topic, a light goes slowly round the border of its
+  card, on the graph and on the board. It stops when the agent waits for you or is
+  done. With the animations off in the settings, the border is a stronger blue
+  instead, and still.
 - **What is set up in a project.** "Setup", at the top right of its page, has a
   line for each thing a project can have to be worked on with agents: a copy
   online, instructions for the agents, a check before a merge, versions. None

@@ -17,6 +17,7 @@ use gypaete_topics::roadmap::{Standing, State};
 use super::Told;
 use super::home::Group;
 use super::home::waits_in_words;
+use super::light::light;
 use super::topics::{
     Picture, agent_in_words, board_columns, facts_in_words, folded_in_words, goal_of,
     head_in_words, stage_in_words, state_in_words, summary_in_words, text_of, to_decide_in_words,
@@ -39,6 +40,11 @@ use crate::zoom::{self, Px, px};
 
 /// How wide a column of the board is at least.
 const BOARD_COLUMN: Px = Px(190.);
+
+/// How round the corners of a card are, and how wide its border is: this one
+/// stays as thin whatever the zoom.
+const ROUND: Px = Px(7.);
+const BORDER: Pixels = gpui::px(2.);
 
 /// The colors of a card: of its few words, of its border and under it.
 struct Tone {
@@ -69,9 +75,12 @@ impl Notes {
     }
 }
 
-fn tone(state: State, chosen: bool, lit: bool, colors: &Colors) -> Tone {
+fn tone(state: State, chosen: bool, lit: bool, moves: bool, colors: &Colors) -> Tone {
     let (ink, border) = match state {
-        State::Working => (colors.working, colors.working_line),
+        // Without the light that goes round it, all of its border is lit.
+        State::Working if !moves => (colors.working, colors.working),
+        // Faint, for the light to be seen on it.
+        State::Working => (colors.working, colors.working_line.opacity(0.5)),
         State::Waiting => (colors.gold_text, colors.gold),
         State::Ready => (colors.text, colors.link),
         State::Trial | State::Shipped => (colors.done, colors.quiet_line),
@@ -460,8 +469,8 @@ impl Workspace {
         div()
             .id(ElementId::Name(format!("topic:{name}").into()))
             .named(&self.drawn, || format!("topic:{name}"))
-            .rounded(px(7.))
-            .border_2()
+            .rounded(ROUND)
+            .border(BORDER)
             .when(dashed, gpui::Styled::border_dashed)
             .border_color(tone.border)
             .bg(tone.ground)
@@ -472,6 +481,27 @@ impl Workspace {
             }))
     }
 
+    /// A card, and over it the light that goes round it while an agent is at
+    /// work on its topic. It is not in the card, which cuts what is on its
+    /// border.
+    fn with_its_light(
+        &self,
+        topic: &Standing,
+        state: State,
+        card: Stateful<Div>,
+        look: Look,
+    ) -> Div {
+        let light = (state == State::Working && look.moves).then(|| {
+            self.turns.set(true);
+            div()
+                .absolute()
+                .inset_0()
+                .named(&self.drawn, || format!("light:{}", topic.name))
+                .child(light(look.colors.working, BORDER, ROUND.into(), look.round))
+        });
+        div().relative().child(card).children(light)
+    }
+
     fn graph_card(
         &self,
         topic: &Standing,
@@ -480,10 +510,10 @@ impl Workspace {
         notes: &Notes,
         look: Look,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let colors = look.colors;
         let (state, says) = notes.of(topic);
-        let tone = tone(state, chosen, lit, &colors);
+        let tone = tone(state, chosen, lit, look.moves, &colors);
         let (done, steps) = (topic.topic.done(), topic.topic.steps().len());
         let dashed = matches!(state, State::Missing(_)) && !lit;
         // How many of its steps are done, for one that has some.
@@ -505,7 +535,8 @@ impl Workspace {
                         .bg(tone.ink),
                 )
         });
-        self.card(topic, &tone, dashed, look, cx)
+        let card = self
+            .card(topic, &tone, dashed, look, cx)
             .w(px(CARD.0))
             .h(px(CARD.1))
             .overflow_hidden()
@@ -539,7 +570,8 @@ impl Workspace {
                     ),
             )
             .child(small(says).truncate().text_color(tone.ink))
-            .children(bar)
+            .children(bar);
+        self.with_its_light(topic, state, card, look)
     }
 
     #[expect(clippy::too_many_arguments, reason = "all that a board is made of")]
@@ -613,12 +645,13 @@ impl Workspace {
         notes: &Notes,
         look: Look,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let colors = look.colors;
         let (state, says) = notes.of(topic);
-        let tone = tone(state, chosen, false, &colors);
+        let tone = tone(state, chosen, false, look.moves, &colors);
         let dashed = matches!(state, State::Missing(_)) && !chosen;
-        self.card(topic, &tone, dashed, look, cx)
+        let card = self
+            .card(topic, &tone, dashed, look, cx)
             .relative()
             .w_full()
             .px(px(11.))
@@ -649,7 +682,8 @@ impl Workspace {
                             .truncate()
                             .text_color(tone.ink),
                     ),
-            )
+            );
+        self.with_its_light(topic, state, card, look)
     }
 
     // --------------------------------------------------- What is looked at
@@ -693,7 +727,7 @@ impl Workspace {
         let topic = &topics[at];
         let to_decide = self.to_decide_on_topics(project).remove(&topic.name);
         let state = to_decide.as_ref().map_or(topic.state, |_| State::Waiting);
-        let ink = tone(state, false, false, &colors).ink;
+        let ink = tone(state, false, false, look.moves, &colors).ink;
         let has_agent = self.agent_on_topic(project, told, &topic.name).is_some();
         let head = to_decide.map_or_else(
             || head_in_words(topic, has_agent),
@@ -830,7 +864,7 @@ impl Workspace {
     /// Something to finish first. A click looks at it.
     fn missing_chip(&self, topic: &Standing, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = look.colors;
-        let ink = tone(topic.state, false, false, &colors).ink;
+        let ink = tone(topic.state, false, false, look.moves, &colors).ink;
         let name = topic.name.clone();
         div()
             .id(ElementId::Name(format!("missing:{name}").into()))
