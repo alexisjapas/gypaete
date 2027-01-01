@@ -7,7 +7,7 @@
 
 use gpui::{
     BorderStyle, Bounds, ContentMask, Hsla, IntoElement, Pixels, Window, canvas, point, prelude::*,
-    px, quad, transparent_black,
+    quad, transparent_black,
 };
 
 /// How far the light reaches on each side of its middle, as a part of the way
@@ -126,8 +126,12 @@ fn paint(
         // On whole pixels of the screen: pieces side by side neither overlap
         // nor leave a gap.
         let seen = window.pixel_snap_bounds(Bounds::from_corners(
-            bounds.origin + point(px(piece.left), px(piece.top)),
-            bounds.origin + point(px(piece.left + piece.width), px(piece.top + piece.height)),
+            bounds.origin + point(gpui::px(piece.left), gpui::px(piece.top)),
+            bounds.origin
+                + point(
+                    gpui::px(piece.left + piece.width),
+                    gpui::px(piece.top + piece.height),
+                ),
         ));
         window.with_content_mask(Some(ContentMask { bounds: seen }), |window| {
             window.paint_quad(quad(
