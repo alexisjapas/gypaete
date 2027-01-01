@@ -307,6 +307,9 @@ async fn keep(
     let key = peer.connection.remote_id();
     let files = link.files.clone();
     let (is_phone, here_is_phone) = (found.phone, link.is_phone());
+    // A phone goes to the computer as soon as it keeps it, and would be
+    // refused there as long as it is not kept itself: the computer is first.
+    let mut confirmed = here_is_phone && says_kept(peer).await;
     let name = tokio::task::spawn_blocking(move || {
         files.change(|book| {
             let name = keep_in(book, key, &offered, wanted, found);
@@ -334,11 +337,18 @@ async fn keep(
         let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
     }
     peer.say(&json!({"kept": true})).await?;
-    let confirmed = matches!(
+    if !here_is_phone {
+        confirmed = says_kept(peer).await;
+    }
+    Ok(Paired { name, confirmed })
+}
+
+/// Waits for the other end to say that it kept this one.
+async fn says_kept(peer: &mut Peer) -> bool {
+    matches!(
         tokio::time::timeout(KEPT_PATIENCE, peer.hear()).await,
         Ok(Ok(message)) if message.get("kept").and_then(Value::as_bool) == Some(true)
-    );
-    Ok(Paired { name, confirmed })
+    )
 }
 
 /// Puts the other end in the book, and returns what it is called there.
@@ -762,6 +772,12 @@ async fn as_joining<W: AsyncWrite + Unpin>(
         let mut found = Found::of(&answer);
         if found.addresses.is_empty() {
             found.addresses = known;
+        }
+        // Where it was reached is known to work from here, whatever it says
+        // of itself.
+        if let Some(address) = crate::link::address_of(&peer.connection) {
+            found.addresses.retain(|told| *told != address);
+            found.addresses.insert(0, address);
         }
         keep(link, &mut peer, from, wanted, found).await
     }

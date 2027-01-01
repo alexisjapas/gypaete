@@ -147,7 +147,9 @@ Other computers:
                             Each can then type in the terminals of the other
   pair with <line> [--name <name>]
                             Pair with the computer that shows this line
-  computer list             List the paired computers
+  pair --phone              Show a code that the application of Gypaete on
+                            a phone reads to be paired with this computer
+  computer list             List the paired computers and phones
   computer forget <name>... Forget computers: they are refused at once
   computer accept on|off    Let the paired computers in, or not
   computer offline on|off   No connection either way, or again

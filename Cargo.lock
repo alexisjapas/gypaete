@@ -3176,6 +3176,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "iroh-relay",
  "log",
+ "n0-error",
  "n0-future",
  "rustix",
  "serde_json",

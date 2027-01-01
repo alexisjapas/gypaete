@@ -287,3 +287,27 @@ fn a_stranger_at_the_relay_gets_nothing_from_a_code_that_is_shown() {
     let (_joining, _joined) = phone.join(&line);
     assert!(matches!(next(&told), PairingNews::Code { .. }));
 }
+
+/// The application goes to a computer as soon as the list has it, which is
+/// before its user is told that they are paired.
+#[test]
+fn a_phone_that_goes_to_the_computer_at_once_is_let_in() {
+    let desktop = Computer::new("phone-at-once", "desktop");
+    let phone = Phone::new("phone-at-once", "127.0.0.1");
+    let name = name_of(&desktop);
+    let socket = phone.root.join("run/computers").join(&name);
+    thread::scope(|scope| {
+        let reached = scope.spawn(|| {
+            let since = Instant::now();
+            while since.elapsed() < PATIENCE {
+                if socket.exists() {
+                    return phone.connect_to(&name).map(drop);
+                }
+                thread::yield_now();
+            }
+            Err("the computer never came in the list".to_owned())
+        });
+        pair_phone(&desktop, &phone);
+        reached.join().expect("no panic").expect("let in at once");
+    });
+}

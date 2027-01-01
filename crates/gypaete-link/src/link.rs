@@ -866,7 +866,11 @@ impl Link {
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(self.secret.clone())
             .clear_ip_transports()
-            .dns_resolver(relay::names())
+            .dns_resolver(if self.is_phone() {
+                relay::names_of_the_system()
+            } else {
+                relay::names()
+            })
             .hooks(Gate {
                 book: self.book.subscribe(),
                 pairing: self.pairing_open.subscribe(),
@@ -1126,16 +1130,7 @@ impl Link {
         // The address that worked is kept, first, when this computer dialed:
         // one the other dialed from says nothing of where it accepts.
         let worked = (way == Way::Out)
-            .then(|| {
-                connection
-                    .paths()
-                    .iter()
-                    .find(|path| path.is_selected())
-                    .and_then(|path| match path.remote_addr() {
-                        TransportAddr::Ip(address) => Some(*address),
-                        _ => None,
-                    })
-            })
+            .then(|| address_of(&connection))
             .flatten();
         tokio::spawn(async move {
             let files = link.files.clone();
@@ -1162,6 +1157,10 @@ impl Link {
                 })
             })
             .await;
+            // Nothing watches the file on a phone.
+            if link.is_phone() {
+                link.reload();
+            }
             let reason = tokio::select! {
                 reason = connection.closed() => reason,
                 () = link.tell_and_hear(&key, &connection) => connection.closed().await,
@@ -1284,6 +1283,9 @@ impl Link {
             })
         })
         .await;
+        if is_phone {
+            self.reload();
+        }
     }
 
     /// Tells the paired computers that are not connected where this one can
@@ -1952,6 +1954,16 @@ fn announce_on(endpoint: &Endpoint, what: Option<&str>) {
     match what.unwrap_or_default().parse() {
         Ok(data) => endpoint.set_user_data_for_address_lookup(Some(data)),
         Err(error) => log::warn!("nothing announced on the local network: {error}"),
+    }
+}
+
+/// The address a connection goes to, when it does not go through a relay.
+pub(crate) fn address_of(connection: &Connection) -> Option<SocketAddr> {
+    let paths = connection.paths();
+    let selected = paths.iter().find(|path| path.is_selected())?;
+    match selected.remote_addr() {
+        TransportAddr::Ip(address) => Some(*address),
+        _ => None,
     }
 }
 
