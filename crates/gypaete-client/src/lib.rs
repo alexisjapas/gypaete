@@ -52,13 +52,14 @@ pub use gypaete_proto::{
     Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak, LeakSettings,
     Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether, NamedTest,
     OpenPullRequest, OtherMain, Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer,
-    Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question,
-    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
-    Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
-    SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
-    TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
+    ProgramThere, Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer,
+    Question, QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument,
+    ReadPicture, Readiness, Readme, Remains, RemoteBranch, RepositoryInfo, Review, ReviewNews,
+    ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Setup, SetupAgent,
+    SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession, Status, Tell,
+    Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update,
+    UpdateStep, Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges,
+    WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -790,6 +791,28 @@ impl Client {
             force,
             close: close.to_vec(),
             delete_branch,
+            finished_at: String::new(),
+        })
+    }
+
+    /// Deletes a worktree that is finished with the commit `head`, as
+    /// [`Self::remove_worktree`] does. It is refused when something else is
+    /// left there by now, or when somebody is seen at work.
+    pub fn remove_finished(
+        &self,
+        repository: &str,
+        name: &str,
+        head: &str,
+        close: &[SessionId],
+        delete_branch: bool,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::RemoveWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            force: false,
+            close: close.to_vec(),
+            delete_branch,
+            finished_at: head.to_owned(),
         })
     }
 

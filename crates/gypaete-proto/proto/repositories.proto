@@ -77,10 +77,36 @@ message Worktree {
   // is on each paired computer that has something it lacks (ADR 0053).
   // Empty for the others.
   repeated OtherMain mains = 16;
+  // What is left there, whoever worked in it: what tells that it is finished,
+  // or was left unfinished. Absent for the main working tree, for a worktree
+  // where nothing was done yet, for one that is locked, and when it cannot be
+  // told, as from a daemon that does not look.
+  Remains remains = 17;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.
   Together together = 80;
+}
+
+// What is left in a worktree, as found when it was listed.
+message Remains {
+  // How many commits it has that the main working tree does not.
+  uint64 commits = 1;
+  // How many files hold what is not committed, or are not tracked.
+  uint64 files = 2;
+  // When something last changed there. 0 when unknown.
+  uint64 changed_unix_ms = 3;
+  // It changed too short a while ago to take it that nobody is at work.
+  bool lately = 4;
+  // What runs there. An agent whose own folder is another one is not seen.
+  repeated ProgramThere programs = 5;
+}
+
+message ProgramThere {
+  string name = 1;
+  // The session of Gypaete it was started from, which can be one of another
+  // worktree; empty when it was started elsewhere.
+  string session = 2;
 }
 
 // The branch of a remote that has the name of a local one.
@@ -226,6 +252,11 @@ message RemoveWorktree {
   // is not merged: the error says that the branch stays, and the worktree is
   // gone all the same.
   bool delete_branch = 5;
+  // Only if it is finished, with this commit: everything committed there is
+  // in the main working tree, nothing else is left, and nobody is seen at work
+  // there at this moment. Empty to remove it whatever it holds that is
+  // committed.
+  string finished_at = 6;
 }
 
 // Asks for a name a new worktree of a repository could have, with its

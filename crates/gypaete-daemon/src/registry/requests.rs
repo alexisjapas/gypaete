@@ -257,6 +257,7 @@ impl Registry {
                 force,
                 close,
                 delete_branch,
+                finished_at,
             } => {
                 let events = self.events.clone();
                 // With its branch it is done in two steps.
@@ -272,6 +273,7 @@ impl Registry {
                         merge: None,
                         asked: false,
                         was_merged: false,
+                        finished_at: Some(&*finished_at).filter(|head| !head.is_empty()),
                         force,
                         close: Closing::These(&close),
                         delete_branch,
@@ -310,6 +312,7 @@ impl Registry {
                         merge: Some(&head),
                         asked,
                         was_merged: false,
+                        finished_at: None,
                         force: false,
                         close: Closing::These(&close),
                         delete_branch,

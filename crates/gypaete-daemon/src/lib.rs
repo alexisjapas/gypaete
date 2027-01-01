@@ -39,6 +39,7 @@ mod questions;
 mod ready;
 mod records;
 mod registry;
+mod remains;
 mod remotes;
 mod repositories;
 mod reviews;
