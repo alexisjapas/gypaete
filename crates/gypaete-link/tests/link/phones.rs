@@ -149,9 +149,10 @@ fn a_phone_that_read_the_code_reaches_the_computer_and_is_not_reached() {
     // It is a phone there, and no computer that a client would try.
     let said = LinkStatus::from_json(&status(&desktop)).expect("a status");
     assert!(said.computers.is_empty(), "{said:?}");
-    assert_eq!(said.phones.len(), 1);
-    assert_eq!(said.phones[0].name, "Pixel-9");
-    assert!(said.phones[0].is_connected());
+    let phones = said.phones.expect("this link knows of phones");
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].name, "Pixel-9");
+    assert!(phones[0].is_connected());
     assert!(!desktop.runtime().path().join("computers/Pixel-9").exists());
     let listed = desktop.run(&["computer", "list"]);
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();

@@ -310,6 +310,9 @@ fn pair(words: &[&str]) -> Result<ExitCode, String> {
         Some(line) => json!({"ask": "join", "line": line, "name": name}),
         None => json!({"ask": "pair", "name": name, "phone": for_phone}),
     };
+    if for_phone {
+        knows_phones()?;
+    }
     let mut stream = connect(true)?.ok_or("the link does not run")?;
     let mut request = request;
     request["link"] = json!(control::VERSION);
@@ -463,6 +466,19 @@ fn knows_relays() -> Result<(), String> {
              anywhere and would forget what you say of it. `gypaete daemon restart` replaces it, \
              and the sessions keep running; then `gypaete computer anywhere on` or `off`. \
              Nothing was changed."
+                .to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses to show a code to a phone when the link that runs is of a version
+/// before phones: it would keep one as a computer.
+fn knows_phones() -> Result<(), String> {
+    match ask(json!({"ask": "status"}), false)? {
+        Some(status) if status.get("phones").is_none() => Err(
+            "the link that runs is of an earlier version, which knows of no phone. `gypaete \
+             daemon restart` replaces it, and the sessions keep running; then ask again"
                 .to_owned(),
         ),
         _ => Ok(()),

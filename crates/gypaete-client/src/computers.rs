@@ -319,8 +319,8 @@ pub struct LinkStatus {
     /// none.
     pub relay: Option<String>,
     /// The paired phones (ADR 0070), which reach this computer and are not
-    /// reached.
-    pub phones: Vec<ComputerStatus>,
+    /// reached. `None` for a link that is too old to know of them.
+    pub phones: Option<Vec<ComputerStatus>>,
 }
 
 /// Whether this computer reaches the paired ones, and is reached, from other
@@ -460,7 +460,7 @@ impl LinkStatus {
         let computers = ComputerStatus::list(line.get("computers")?.as_array()?);
         let phones = line.get("phones").and_then(serde_json::Value::as_array);
         Some(Self {
-            phones: phones.map_or_else(Vec::new, |phones| ComputerStatus::list(phones)),
+            phones: phones.map(|phones| ComputerStatus::list(phones)),
             accepting: line.get("accepting").and_then(serde_json::Value::as_bool) == Some(true),
             computers,
             build: line
