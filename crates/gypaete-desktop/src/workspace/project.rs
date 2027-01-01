@@ -24,7 +24,7 @@ mod graph;
 mod home;
 mod light;
 mod setup;
-mod several;
+pub(super) mod several;
 mod topics;
 mod version;
 mod view;
@@ -337,7 +337,12 @@ impl Workspace {
     /// Asks the daemon that has a repository for it at a glance, away from
     /// the UI thread. One question at a time for each. What it answers goes
     /// to its own project, whatever is shown by then.
-    fn read_project(&mut self, repository: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn read_project(
+        &mut self,
+        repository: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.answers(&repository) {
             return;
         }
@@ -377,6 +382,7 @@ impl Workspace {
                         told.overview = Some(overview);
                         told.trouble = None;
                         this.settle_the_topic(&repository);
+                        this.settle_the_topics_asked_about();
                     }
                     Err(error) if error.is_unsupported() => {
                         told.trouble = Some(Trouble::TooOld);
@@ -413,6 +419,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.read_decisions_where_it_changed(computer, before, window, cx);
+        self.read_where_it_would_start(computer, window, cx);
         if self.home_open() {
             self.refresh_home_where_it_changed(computer, before, window, cx);
         } else if self
@@ -420,6 +427,24 @@ impl Workspace {
             .is_some_and(|open| computer_of(open) == computer)
         {
             self.refresh_project(window, cx);
+        }
+    }
+
+    /// What is asked about may be started on that computer, which may have
+    /// other topics by now.
+    fn read_where_it_would_start(
+        &mut self,
+        computer: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = match (&self.said, &self.naming) {
+            (Some(super::Said::Several(several)), _) => several.on(),
+            (_, Some(prompt)) if prompt.topic.is_some() => &prompt.repository,
+            _ => return,
+        };
+        if computer_of(there) == computer && self.project_open() != Some(there) {
+            self.read_project(there.to_owned(), window, cx);
         }
     }
 

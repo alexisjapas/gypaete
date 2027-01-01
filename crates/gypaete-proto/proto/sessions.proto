@@ -193,6 +193,10 @@ message CreateSession {
   // in, or in its repository. Without it a conversation is refused in one
   // they did not say it of before, with `ERROR_CODE_NOT_TRUSTED`.
   bool trusted = 15;
+  // The branch of `worktree` is to be a new one: when there is one of that
+  // name already, the new one gets a number after it. Without it, and with a
+  // daemon from before, that branch is gone on with.
+  bool fresh = 16;
 }
 
 // Goes on with the conversation of an agent that runs or is stopped, in its

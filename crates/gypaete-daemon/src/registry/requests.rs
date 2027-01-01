@@ -96,7 +96,8 @@ impl Registry {
                 self.create_chosen(request, create);
             }
             ClientRequest::CreateSession(create) => {
-                self.create(request, create, false);
+                let fresh = create.fresh;
+                self.create(request, create, fresh);
             }
             ClientRequest::StartSession { session, start } => {
                 self.start_again(request, &session, start);
@@ -535,8 +536,17 @@ impl Registry {
             ClientRequest::Propose { session, proposal } => {
                 self.look_up_proposal(request, session, proposal);
             }
-            ClientRequest::DismissProposal { id, reason } => {
-                let reply = self.dismiss_proposal(id, &reason);
+            ClientRequest::DismissProposal {
+                id,
+                reason,
+                started,
+            } => {
+                let reply = if started {
+                    self.forget_proposal(id);
+                    Ok(())
+                } else {
+                    self.dismiss_proposal(id, &reason)
+                };
                 self.reply(
                     request,
                     reply.map_or_else(ServerReply::Error, |()| ServerReply::Ok),

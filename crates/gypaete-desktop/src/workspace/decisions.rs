@@ -998,7 +998,10 @@ impl Workspace {
         };
         let branch = self.branch_for(&repository, &decision);
         let request = replies::request(&decision, choice, &words);
-        let prompt = WorktreePrompt::new(repository.clone(), runs, &branch).asking(request.clone());
+        let mut prompt =
+            WorktreePrompt::new(repository.clone(), runs, &branch).asking(request.clone());
+        // What is only on a branch is on that computer alone.
+        prompt.stays = !decision.worktree.is_empty();
         self.prompt = None;
         self.renaming = None;
         self.said = None;
@@ -1035,14 +1038,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let starting = &mut self.decisions.starting;
+        let starting = &self.decisions.starting;
+        // The user may have chosen another computer for it.
+        let shown = self.others.shown_as(&info.repository);
         let is_it = |one: &Starting| {
-            info.repository == one.repository && info.args.last() == Some(&one.request)
+            self.others.shown_as(&one.repository) == shown && info.args.last() == Some(&one.request)
         };
         let Some(at) = starting.iter().position(is_it) else {
             return;
         };
-        let one = starting.remove(at);
+        let one = self.decisions.starting.remove(at);
         let answer = AnswerDecision {
             given: true,
             ..self.answer_for(info, &one.decision, one.choice, &one.words)

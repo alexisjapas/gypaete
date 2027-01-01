@@ -10,16 +10,19 @@ use gpui::{
     MouseDownEvent, Pixels, SharedString, Subscription, Window, anchored, deferred, div, point,
     prelude::*,
 };
-use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
+use gypaete_client::{AgentChoice, AgentInfo, CreateSession, InWorktree, Proposal, SessionInfo};
 use gypaete_term::GridSize;
 
+use super::elsewhere::{Can, Candidate};
 use super::look::{Look, button, small};
 use super::menus::menu_box;
 use super::questions::box_inks;
 use super::{Menu, Said, Workspace, session_to_create};
 use crate::choice::{self, Part};
+use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::marks;
+use crate::places::Place;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::zoom::{Px, px};
@@ -69,6 +72,8 @@ fn beginning(message: &str) -> Option<String> {
 #[derive(Clone)]
 pub(super) struct By {
     name: String,
+    /// What the window calls its project.
+    repository: String,
     size: Option<GridSize>,
 }
 
@@ -76,6 +81,7 @@ impl By {
     fn tab(tab: &SessionInfo) -> Self {
         Self {
             name: tab.id.as_str().to_owned(),
+            repository: tab.repository.clone(),
             size: Some(tab.size),
         }
     }
@@ -139,6 +145,7 @@ impl Workspace {
         }
         let by = By {
             name: self.place.repository.clone(),
+            repository: self.place.repository.clone(),
             size: self.tabs().next().map(|tab| tab.size),
         };
         let proposals: Vec<AnyElement> = self
@@ -159,14 +166,25 @@ impl Workspace {
     ) -> AnyElement {
         let colors = look.colors;
         let id = proposal.id;
-        let (proposed, choice) = (choice::proposed(proposal), self.choice_for(proposal));
-        let agent = choice::agent_label(&self.agents, &choice);
+        // Another computer has its own agents.
+        let on = self.chosen_computer(by, proposal);
+        let agents = self.agents_of(on);
+        let proposed = choice::proposed(proposal);
+        let choice = self.choice_for(by, proposal);
+        let agent = choice::agent_label(agents, &choice);
         let what = if proposal.worktree.is_empty() {
             let name = &proposal.name;
             format!("Proposed: {agent} in a new worktree, {name}")
         } else {
             let name = &proposal.worktree;
             format!("Proposed: {agent} in the worktree {name}, which has no agent")
+        };
+        let elsewhere = on != by.repository;
+        let what = if elsewhere {
+            let name = computer_of(on).unwrap_or("this computer");
+            format!("{what}, on {name}")
+        } else {
+            what
         };
         let what = match &*proposal.from_worktree {
             "" => what,
@@ -175,7 +193,10 @@ impl Workspace {
         let what = if choice == proposed {
             what
         } else {
-            format!("{what}. You changed it from {}", self.in_words(&proposed))
+            format!(
+                "{what}. You changed it from {}",
+                self.in_words(self.agents_of(&by.repository), &proposed)
+            )
         };
         let answers = if self.accepted.contains(&id) {
             small("Starting…").ours().text_color(colors.dim)
@@ -198,6 +219,7 @@ impl Workspace {
                 )
                 .child(self.start_button(by, proposal, &choice, look, height, cx))
         };
+        let lacks = elsewhere.then(|| self.lacks_there(&by.repository, on));
         let key = ("message-of-proposal", id);
         div()
             .px(px(20.))
@@ -234,6 +256,7 @@ impl Workspace {
                     )
                     .child(answers.max_w_full().ml_auto()),
             )
+            .children(lacks.flatten().map(small))
             .children(self.message_to_an_agent(key, &proposal.message, look, cx))
             .into_any_element()
     }
@@ -297,25 +320,48 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The project on the computer a proposal is started on: the one the user
+    /// chose, or else that of the agent that proposed it.
+    fn chosen_computer<'a>(&'a self, by: &'a By, proposal: &Proposal) -> &'a str {
+        let chosen = self.chosen_on.get(&proposal.id);
+        chosen.map_or(&by.repository, String::as_str)
+    }
+
     /// What a proposal is started with: what the user chose, or else what was
-    /// proposed.
-    fn choice_for(&self, proposal: &Proposal) -> AgentChoice {
+    /// proposed, as far as the computer has it.
+    fn choice_for(&self, by: &By, proposal: &Proposal) -> AgentChoice {
         let chosen = self.chosen.get(&proposal.id).cloned();
-        chosen.unwrap_or_else(|| choice::proposed(proposal))
+        let choice = chosen.unwrap_or_else(|| choice::proposed(proposal));
+        let on = self.chosen_computer(by, proposal);
+        match self.usual_choice(on) {
+            Some(usual) if on != by.repository => {
+                choice::carried(self.agents_of(on), &choice, &usual)
+            }
+            _ => choice,
+        }
+    }
+
+    /// The computers a proposal could be started on. One for a worktree that
+    /// is there is started where that is.
+    fn computers_for(&self, by: &By, proposal: &Proposal) -> Vec<Candidate> {
+        if proposal.worktree.is_empty() {
+            self.candidates_for_an_agent(&by.repository)
+        } else {
+            Vec::new()
+        }
     }
 
     /// All of what is chosen, in words.
-    fn in_words(&self, choice: &AgentChoice) -> String {
-        let agent = choice::agent_label(&self.agents, choice);
-        match choice::model_and_effort(&self.agents, choice).as_str() {
+    fn in_words(&self, agents: &[AgentInfo], choice: &AgentChoice) -> String {
+        let agent = choice::agent_label(agents, choice);
+        match choice::model_and_effort(agents, choice).as_str() {
             "" => agent,
             rest => format!("{agent}, {rest}"),
         }
     }
 
     /// The button that starts a proposal, which says with what, in the color
-    /// of the agent. Beside it is what changes that: the machine will be
-    /// chosen there too (milestone 4).
+    /// of the agent. Beside it is what changes that, and the computer.
     fn start_button(
         &self,
         by: &By,
@@ -330,10 +376,17 @@ impl Workspace {
             Some(agent) => (agent.full, agent.on_full),
             None => (look.colors.accent, look.colors.on_accent),
         };
-        let words = choice::model_and_effort(&self.agents, choice);
-        let words = format!("Start {words}").trim_end().to_owned();
-        let (by, wanted) = (by.clone(), proposal.clone());
-        let can_be_changed = choice::can_be_changed(&self.agents);
+        let on = self.chosen_computer(by, proposal);
+        let agents = self.agents_of(on);
+        let words = choice::model_and_effort(agents, choice);
+        let mut words = format!("Start {words}").trim_end().to_owned();
+        if on != by.repository {
+            let name = computer_of(on).unwrap_or("this computer");
+            words.push_str(&format!(" on {name}"));
+        }
+        let computers = self.computers_for(by, proposal);
+        let (started_by, wanted) = (by.clone(), proposal.clone());
+        let can_be_changed = choice::can_be_changed(agents) || computers.len() > 1;
         let is_open = self
             .menu
             .as_ref()
@@ -360,7 +413,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |style| style.bg(ink.opacity(0.12)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.start_proposal(&by, &wanted, window, cx);
+                        this.start_proposal(&started_by, &wanted, window, cx);
                     }))
                     .child(SharedString::from(words)),
             )
@@ -393,7 +446,7 @@ impl Workspace {
                 )
             })
             .when(is_open, |start| {
-                start.child(self.choice_menu(proposal, choice, look, height, cx))
+                start.child(self.choice_menu(by, proposal, look, height, cx))
             })
             .into_any_element()
     }
@@ -402,8 +455,8 @@ impl Workspace {
     /// while things are chosen: a click elsewhere closes it, and any key.
     fn choice_menu(
         &self,
+        by: &By,
         proposal: &Proposal,
-        choice: &AgentChoice,
         look: Look,
         height: Pixels,
         cx: &mut Context<Self>,
@@ -434,19 +487,33 @@ impl Workspace {
                 }))
                 .child(SharedString::from(words))
         };
+        let on = self.chosen_computer(by, proposal);
+        let agents = self.agents_of(on);
+        let choice = &self.choice_for(by, proposal);
+        let computers = self.computers_for(by, proposal);
         let mut items = menu_box(look, cx)
             .min_w(px(220.))
             // Not what is written on the button it is under.
             .text_color(colors.text)
             .max_h(height - AROUND_THE_MENU * 2.)
             .overflow_y_scroll();
+        let has_computers = computers.len() > 1;
+        if has_computers {
+            items = items
+                .child(small("Computer").px(px(12.)).text_color(colors.dim))
+                .children(
+                    computers
+                        .iter()
+                        .map(|one| self.computer_item(id, by, one, on, look, cx)),
+                );
+        }
         for (index, part) in Part::ALL.into_iter().enumerate() {
-            if index > 0 {
+            if index > 0 || has_computers {
                 items = items.child(line());
             }
             let heading = small(part.label()).px(px(12.)).text_color(colors.dim);
             items = items.child(heading);
-            for entry in choice::entries(part, &self.agents, choice, &proposed) {
+            for entry in choice::entries(part, agents, choice, &proposed) {
                 let name = format!("choose-{}:{}", part.label(), entry.label);
                 let tick = entry.chosen.then_some("✓");
                 items = items.child(item(name, entry.label, entry.then, cx).children(tick));
@@ -469,6 +536,54 @@ impl Workspace {
             .right_0()
             .bottom_0()
             .child(deferred(menu))
+            .into_any_element()
+    }
+
+    /// A computer a proposal can be started on, or why it cannot be there.
+    fn computer_item(
+        &self,
+        id: u64,
+        by: &By,
+        one: &Candidate,
+        on: &str,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let line = div().px(px(12.)).py(px(3.)).rounded(px(5.));
+        let (Can::Start, Some(there)) = (one.can, one.repository.clone()) else {
+            let why = one.why_not().unwrap_or_default();
+            return line
+                .text_color(colors.dim)
+                .child(small(why))
+                .into_any_element();
+        };
+        let tick = (there == on).then_some("✓");
+        let is_usual = there == by.repository;
+        let name = format!("choose-Computer:{}", one.label());
+        line.id(SharedString::from(name.clone()))
+            .named(&self.drawn, || name)
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(28.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.accent.opacity(0.14)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if is_usual {
+                    this.chosen_on.remove(&id);
+                } else {
+                    this.chosen_on.insert(id, there.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .when(!one.is_this_one(), |name| name.theirs())
+                    .child(SharedString::from(one.label())),
+            )
+            .children(tick)
             .into_any_element()
     }
 
@@ -506,6 +621,7 @@ impl Workspace {
             .flat_map(|worktree| &worktree.proposals);
         let there: Vec<u64> = of_tabs.chain(left).map(|proposal| proposal.id).collect();
         self.chosen.retain(|id, _| there.contains(id));
+        self.chosen_on.retain(|id, _| there.contains(id));
         // Its box goes with it, and the keys it had go back to the terminal.
         let gone = self.reasons.keys().filter(|id| !there.contains(id));
         let gone: Vec<u64> = gone.copied().collect();
@@ -584,11 +700,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // On the computer of the agent that proposed it, with what that
-        // computer offers.
-        let computer = self.computer_of(&by.name);
+        // On the computer of the agent that proposed it unless the user chose
+        // another, with what that computer offers.
+        let on = self.chosen_computer(by, proposal).to_owned();
+        let elsewhere = on != by.repository;
+        let computer = if elsewhere {
+            self.computer_of(&on)
+        } else {
+            self.computer_of(&by.name)
+        };
         let daemons = self.daemons();
         if daemons.client(&computer).is_err() {
+            let name = computer.name().unwrap_or("this computer");
+            let refusal = Said::Refusal {
+                what: format!("{} was not started", proposal.name),
+                why: format!("{name} does not answer"),
+            };
+            self.say(refusal, window, cx);
             return;
         }
         let (id, name) = (proposal.id, proposal.name.clone());
@@ -596,8 +724,8 @@ impl Workspace {
             return;
         }
         cx.notify();
-        let choice = self.choice_for(proposal);
-        let agents = self.agents_of(&by.name);
+        let choice = self.choice_for(by, proposal);
+        let agents = self.agents_of(&on);
         let agent = agents.iter().find(|agent| agent.name == choice.agent);
         let mut create = CreateSession {
             proposal: id,
@@ -613,10 +741,31 @@ impl Workspace {
             // The directory is that of the proposal, there.
             create.cwd.clear();
         }
-        let starting =
-            cx.background_spawn(async move { daemons.create_unattended(&computer, create) });
+        if elsewhere {
+            // The daemon there knows nothing of the proposal: it is told all
+            // that it says.
+            create.proposal = 0;
+            create.args = vec![proposal.message.clone()];
+            create.worktree = Some(InWorktree {
+                repository: on.clone(),
+                branch: proposal.name.clone(),
+                base: String::new(),
+            });
+            create.fresh = true;
+            let main = self.worktree(&Place::new(&on, ""));
+            create.cwd = main.map(|main| main.path.clone()).unwrap_or_default();
+        }
+        let starting = cx.background_spawn(async move {
+            let started = daemons.create_unattended(&computer, create);
+            // Its own daemon forgets it then: it is not started twice.
+            let forgotten = match &started {
+                Ok(_) if elsewhere => daemons.started_elsewhere(id),
+                _ => Ok(()),
+            };
+            (started, forgotten)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let started = starting.await;
+            let (started, forgotten) = starting.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.accepted.remove(&id);
                 // The daemon tells of the new session, and that the proposal
@@ -624,6 +773,13 @@ impl Workspace {
                 if let Err(error) = started {
                     let refusal = Said::Refusal {
                         what: format!("{name} was not started"),
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                }
+                if let Err(error) = forgotten {
+                    let refusal = Said::Refusal {
+                        what: format!("{name} is started, and still proposed here"),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);

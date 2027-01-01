@@ -166,7 +166,7 @@ pub(super) fn write_topic(top: &Path, name: &str, text: &str) {
     std::fs::write(folder.join(format!("{name}.md")), text).expect("it is written");
 }
 
-fn commit_topics(top: &Path) {
+pub(super) fn commit_topics(top: &Path) {
     git(top, &["add", "--all"]);
     git(
         top,
@@ -208,7 +208,7 @@ fn start(harness: &mut Harness) -> std::path::PathBuf {
     add_a_repository(harness, "app")
 }
 
-fn wait_for_topics(harness: &mut Harness, name: &str) {
+pub(super) fn wait_for_topics(harness: &mut Harness, name: &str) {
     let name = name.to_owned();
     harness.wait_for_window("the topics are there", move |window| {
         window.topic_says(&name).is_some()

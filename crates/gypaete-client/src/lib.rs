@@ -1299,6 +1299,17 @@ impl Client {
         self.inner.request_ok(ClientRequest::DismissProposal {
             id,
             reason: reason.to_owned(),
+            started: false,
+        })
+    }
+
+    /// Forgets what an agent proposed, which was started on another
+    /// computer: its agent is told nothing.
+    pub fn started_elsewhere(&self, id: u64) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::DismissProposal {
+            id,
+            reason: String::new(),
+            started: true,
         })
     }
 

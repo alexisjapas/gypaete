@@ -102,7 +102,7 @@ two accounts. The arrow opens a menu, which stays open while things are
 chosen. The owner chose this among three drawings on 2026-12-24.
 
 **The machine will be one more choice behind the same arrow** (milestone 4).
-Nothing is built for it.
+Built since 2027-01-02.
 
 ## Consequences
 

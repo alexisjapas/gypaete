@@ -15,6 +15,7 @@ mod connection;
 mod decisions;
 mod dialogs;
 mod doing;
+mod elsewhere;
 mod ending;
 mod folded;
 mod folds;
@@ -359,6 +360,9 @@ pub(crate) struct Workspace {
     /// What the user chose to start a proposal with, by its number, where it
     /// is not what was proposed.
     chosen: HashMap<u64, AgentChoice>,
+    /// The computer the user chose to start a proposal on, by its number, as
+    /// the name of the project there, where it is not that of its agent.
+    chosen_on: HashMap<u64, String>,
     /// Why the user dismisses a proposal, by its number, from the moment
     /// they click where it is written.
     pub(crate) reasons: HashMap<u64, proposals::Reason>,
@@ -496,6 +500,7 @@ impl Workspace {
             unfolded: HashSet::new(),
             accepted: HashSet::new(),
             chosen: HashMap::new(),
+            chosen_on: HashMap::new(),
             reasons: HashMap::new(),
             company_seen: HashSet::new(),
             moving: None,

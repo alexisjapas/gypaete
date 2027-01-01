@@ -511,6 +511,21 @@ impl Workspace {
         known.takes_a_request.then_some(runs)
     }
 
+    /// Whether the computer of a project is known not to have a topic. One that
+    /// was not asked, or that does not tell of topics, is not.
+    pub(crate) fn lacks_topic(&self, repository: &str, name: &str) -> bool {
+        let told = self.projects.told.get(repository);
+        let known = told.and_then(|told| told.topics.known.as_ref());
+        known.is_some_and(|known| known.iter().all(|topic| topic.name != name))
+    }
+
+    /// Whether the computer of a project was asked for its topics, and did not
+    /// answer yet.
+    pub(in crate::workspace) fn reads_topics(&self, repository: &str) -> bool {
+        let told = self.projects.told.get(repository);
+        told.is_some_and(|told| told.listing.is_busy())
+    }
+
     /// Asks what to call the worktree for a topic, with its name and what its
     /// agent will be asked first: nothing starts until the user agrees.
     pub(super) fn ask_to_start(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,7 +536,11 @@ impl Workspace {
             self.reach_again(&project, window, cx);
             return;
         }
-        let Some(runs) = self.agent_to_start(&project) else {
+        // On this computer, unless no agent can be asked there.
+        let Some(there) = self.where_to_start(&project) else {
+            return;
+        };
+        let Some(runs) = self.agent_to_start(&there) else {
             return;
         };
         let known = self.projects.told.get(&project).and_then(|told| {
@@ -539,8 +558,15 @@ impl Workspace {
             .map(|topic| topic.title())
             .filter(|title| !title.is_empty());
         let request = first_request(name, title.unwrap_or(name), false);
-        let branch = branch.unwrap_or(name).to_owned();
-        self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
+        let goes_on_with = branch.map(|branch| (project.clone(), branch.to_owned()));
+        let mut prompt =
+            WorktreePrompt::new(there.clone(), runs, branch.unwrap_or(name)).asking(request);
+        prompt.topic = Some(name.to_owned());
+        prompt.goes_on_with = goes_on_with;
+        if there != project {
+            self.read_project(there, window, cx);
+        }
+        self.ask_with(prompt, window, cx);
     }
 
     /// Asks what to call the worktree of an agent that is asked something as
@@ -555,6 +581,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let prompt = WorktreePrompt::new(project, runs, branch).asking(request);
+        self.ask_with(prompt, window, cx);
+    }
+
+    fn ask_with(&mut self, prompt: WorktreePrompt, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.renaming = None;
         self.said = None;

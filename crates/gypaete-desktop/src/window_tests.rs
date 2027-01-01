@@ -10,6 +10,7 @@
 
 mod computers;
 mod decisions;
+mod elsewhere;
 mod folds;
 mod home;
 mod project;

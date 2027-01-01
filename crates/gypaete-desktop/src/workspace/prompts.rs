@@ -4,11 +4,14 @@
 use gpui::{ClickEvent, Context, Div, Pixels, SharedString, Window, div, prelude::*};
 use gypaete_client::CreateSession;
 
+use super::elsewhere::{Can, Candidate, Choose};
 use super::look::{Look, asked, button, chip, main_button, small};
 use super::{Said, Workspace, session_to_create};
+use crate::computers::computer_of;
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::menu::Runs;
+use crate::places::Place;
 use crate::task_prompt::{
     self, Named, RenamePrompt, Task as AskedTask, TaskPrompt, Unfinished, WorktreePrompt,
 };
@@ -95,6 +98,12 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Nor where it cannot be, which is said there.
+        let prompt = self.naming.as_ref();
+        if asked.is_some() && prompt.is_some_and(|prompt| self.why_not_there(prompt).is_some()) {
+            cx.notify();
+            return;
+        }
         if let (Some(prompt), Some(name)) = (self.naming.take(), asked)
             && self.can_start_for(&prompt.request, window, cx)
         {
@@ -126,8 +135,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let repository = &task.worktree.repository;
+        let directory = if task.directory.is_empty() {
+            let main = self.worktree(&Place::new(repository, ""));
+            main.map(|main| main.path.clone()).unwrap_or_default()
+        } else {
+            task.directory
+        };
+        if !self.answers(repository) {
+            let refusal = Said::Refusal {
+                what: "The task was not started".to_owned(),
+                why: format!("{repository} is on a computer that does not answer"),
+            };
+            self.say(refusal, window, cx);
+            return;
+        }
         let create = CreateSession {
-            cwd: task.directory,
+            cwd: directory,
             worktree: Some(task.worktree),
             ..session_to_create(&task.program)
         };
@@ -186,6 +210,16 @@ impl Workspace {
             choices
         });
 
+        let place = prompt.place().unwrap_or(&repository.name);
+        let candidates = self.candidates(place, |_| true);
+        let choose: Choose = |this, there, _, _| {
+            if let Some(prompt) = &mut this.prompt {
+                prompt.go_to(there);
+            }
+        };
+        let computers = self.computers_line(&candidates, place, choose, look, cx);
+        let lacks = self.lacks_there(&repository.name, place).map(small);
+
         let line = self.typed(
             prompt.around_cursor(),
             "branch, then a command",
@@ -213,6 +247,8 @@ impl Workspace {
             format!("New task in {}", repository.name),
             asked(look)
                 .children(choices)
+                .children(computers)
+                .children(lacks)
                 .child(line)
                 .child(small(hint).text_color(colors.dim)),
             keys,
@@ -240,8 +276,9 @@ impl Workspace {
             // Whether it has more than its box is known once it was drawn.
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        let why_not = self.why_not_there(prompt);
         let words = if is_all_shown { "Create" } else { "Read on" };
-        let create = button("create", words, true, look)
+        let create = main_button("create", words, why_not.is_none(), false, look)
             .named(&self.drawn, || "create".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let name = this.naming.as_ref().map(|prompt| prompt.text().to_owned());
@@ -252,6 +289,21 @@ impl Workspace {
                 && !known.branch.is_empty()
                 && known.branch == prompt.text()
         });
+        let candidates = self.candidates_for(prompt);
+        let can_change = candidates.iter().any(|one| {
+            one.can == Can::Start && one.repository.as_deref() != Some(&*prompt.repository)
+        });
+        let computers =
+            self.computers_line(&candidates, &prompt.repository, Self::name_it_on, look, cx);
+        let notes = match &why_not {
+            // Said where the computer is chosen.
+            Some(_) if computers.is_some() && !self.answers(&prompt.repository) => Vec::new(),
+            Some(why) => vec![why.clone()],
+            None => self.left_behind(prompt),
+        };
+        // What they take is not for what the agent is asked.
+        let lines = candidates.len().min(2) + 2 * notes.len();
+        let height = height - px(24. * lines as f32);
         let hint = if prompt.text().is_empty() {
             "Without a name, Gypaete gives it one."
         } else if has_a_worktree {
@@ -264,7 +316,10 @@ impl Workspace {
             Runs::Agent { label, .. } => format!("It opens with {label}."),
         };
         Self::dialog_content(
-            format!("New worktree in {}", prompt.repository),
+            format!(
+                "New worktree in {}",
+                self.others.shown_as(&prompt.repository)
+            ),
             asked(look)
                 .child(self.typed(
                     prompt.around_cursor(),
@@ -272,11 +327,21 @@ impl Workspace {
                     prompt.is_untouched(),
                     look,
                 ))
+                .children(computers)
+                .children(notes.into_iter().map(small))
                 .child(small(format!("{hint} {opens}")).text_color(look.colors.dim))
                 .children(
                     (!prompt.request.is_empty()).then(|| self.request_box(prompt, height, look)),
                 ),
-            if is_all_shown {
+            if why_not.is_some() {
+                if can_change {
+                    "Tab changes the computer, Esc cancels"
+                } else {
+                    "Esc cancels"
+                }
+            } else if is_all_shown && can_change {
+                "Enter creates it, Tab changes the computer"
+            } else if is_all_shown {
                 "Enter creates it, Esc cancels"
             } else {
                 "Enter shows the rest, Esc cancels"
@@ -284,6 +349,119 @@ impl Workspace {
             [Some(cancel), Some(create)],
             look,
         )
+    }
+
+    /// The computers the worktree of a prompt can be made on. Only its own
+    /// for what only that one has.
+    fn candidates_for(&self, prompt: &WorktreePrompt) -> Vec<Candidate> {
+        if prompt.stays {
+            return Vec::new();
+        }
+        let asked = !prompt.request.is_empty();
+        self.candidates(&prompt.repository, |there| {
+            self.runs_there(&prompt.runs, asked, &prompt.repository, there)
+                .is_some()
+        })
+    }
+
+    /// Why the worktree of a prompt cannot be made where it would be.
+    fn why_not_there(&self, prompt: &WorktreePrompt) -> Option<String> {
+        let there = &prompt.repository;
+        let computer = computer_of(there);
+        if !self.answers(there) {
+            return Some(match computer {
+                Some(name) => format!("{name} does not answer."),
+                None => "The daemon of this computer does not answer.".to_owned(),
+            });
+        }
+        let topic = prompt.topic.as_deref()?;
+        if !self.lacks_topic(there, topic) {
+            return None;
+        }
+        let name = computer.unwrap_or("This computer");
+        Some(format!(
+            "{name} does not have this topic yet: its main branch has to get it first."
+        ))
+    }
+
+    /// What the worktree of a prompt would be without, on the computer that is
+    /// chosen.
+    fn left_behind(&self, prompt: &WorktreePrompt) -> Vec<String> {
+        let there = &prompt.repository;
+        let mut notes = Vec::new();
+        if let Some((repository, branch)) = &prompt.goes_on_with
+            && repository != there
+            && prompt.text() == branch
+            && !self.has_branch(there, branch)
+        {
+            let on = computer_of(repository).unwrap_or("this computer");
+            notes.push(format!(
+                "What the branch {branch} has stays on {on}: it starts from the main branch."
+            ));
+        }
+        if prompt.topic.is_some() && self.reads_topics(there) {
+            let name = computer_of(there).unwrap_or("this computer");
+            notes.push(format!("Looking at which topics {name} has…"));
+        }
+        notes.extend(self.lacks_there(&self.shown_from(there), there));
+        notes
+    }
+
+    /// Whether a worktree of a project has this branch.
+    pub(super) fn has_branch(&self, repository: &str, branch: &str) -> bool {
+        let mut worktrees = self.worktrees.iter();
+        worktrees.any(|known| known.repository == repository && known.branch == branch)
+    }
+
+    /// Makes the worktree that is being named one of another computer.
+    fn name_it_on(&mut self, there: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.naming.as_ref() else {
+            return;
+        };
+        if prompt.repository == there {
+            return;
+        }
+        let asked = !prompt.request.is_empty();
+        let Some(runs) = self.runs_there(&prompt.runs, asked, &prompt.repository, &there) else {
+            return;
+        };
+        // That name is free where it was proposed.
+        let to_propose = !asked && prompt.is_untouched();
+        let has_a_topic = prompt.topic.is_some();
+        if let Some(prompt) = &mut self.naming {
+            prompt.go_to(there.clone(), runs);
+        }
+        if has_a_topic {
+            self.read_project(there.clone(), window, cx);
+        }
+        if to_propose {
+            let daemons = self.daemons();
+            let asked = there.clone();
+            let proposing = cx.background_spawn(async move { daemons.propose_worktree(&asked) });
+            cx.spawn(async move |this, cx| {
+                let Ok(name) = proposing.await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let prompt = this.naming.as_mut();
+                    if let Some(prompt) = prompt.filter(|prompt| prompt.repository == there) {
+                        prompt.propose(&name);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Goes to the next computer the worktree can be made on.
+    pub(super) fn name_it_on_the_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.naming.as_ref() else {
+            return;
+        };
+        let next = self.next_computer(&self.candidates_for(prompt), &prompt.repository);
+        self.name_it_on(next, window, cx);
     }
 
     /// What an agent is asked as it starts: what is sent for the user is

@@ -803,6 +803,10 @@ pub struct CreateSession {
     /// Without it, a conversation is refused with [`ErrorCode::NotTrusted`]
     /// where they did not say so before.
     pub trusted: bool,
+    /// The branch of [`Self::worktree`] is to be a new one: where there is one
+    /// of that name, the new one gets a number after it. Without it, that
+    /// branch is gone on with.
+    pub fresh: bool,
 }
 
 /// How the conversation of an agent goes on: in its terminal or without it.
@@ -1186,6 +1190,8 @@ pub enum ClientRequest {
         id: u64,
         /// Empty when the user gives none.
         reason: String,
+        /// It was started on another computer: its agent is told nothing.
+        started: bool,
     },
     /// Passes a request of the user on to the agent of another session of
     /// the same repository, which is given it once it is at rest. Answered
@@ -1526,6 +1532,7 @@ impl WireMessage for ClientMessage {
                     choice: create.choice.as_ref().map(choice_to_wire),
                     conversation: create.conversation,
                     trusted: create.trusted,
+                    fresh: create.fresh,
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -1853,11 +1860,16 @@ impl WireMessage for ClientMessage {
                 let (session, body) = questions::request_to_wire(request);
                 (session, Body::Questions(body))
             }
-            ClientRequest::DismissProposal { id, reason } => (
+            ClientRequest::DismissProposal {
+                id,
+                reason,
+                started,
+            } => (
                 None,
                 Body::DismissProposal(wire::DismissProposal {
                     id: *id,
                     reason: reason.clone(),
+                    started: *started,
                 }),
             ),
             ClientRequest::UnmarkReady { directory } => (
@@ -1976,6 +1988,7 @@ impl WireMessage for ClientMessage {
                 choice: create.choice.map(choice_from_wire),
                 conversation: create.conversation,
                 trusted: create.trusted,
+                fresh: create.fresh,
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -2164,6 +2177,7 @@ impl WireMessage for ClientMessage {
             Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal {
                 id: dismiss.id,
                 reason: dismiss.reason,
+                started: dismiss.started,
             },
             Some(Body::HandOver(handed)) => ClientRequest::HandOver {
                 from: session()?,
@@ -3546,6 +3560,7 @@ mod tests {
                 }),
                 conversation: true,
                 trusted: true,
+                fresh: true,
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -3621,6 +3636,7 @@ mod tests {
             ClientRequest::DismissProposal {
                 id: 7,
                 reason: "Done here already.".to_owned(),
+                started: true,
             },
             ClientRequest::HandOver {
                 from: SessionId::new("3"),
