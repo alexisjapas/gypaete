@@ -94,7 +94,10 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
             let ended = "this computer is offline: it pairs once it is open or closed again";
             let _ = lines::write(&mut write, &json!({ "ended": ended })).await;
         }
-        Some("pair") => crate::pairing::ask(link, read, write, name).await,
+        Some("pair") => {
+            let for_phone = request.get("phone").and_then(Value::as_bool) == Some(true);
+            crate::pairing::ask(link, read, write, name, for_phone).await;
+        }
         Some("join") => match text(&request, "line").map(str::parse) {
             Some(Ok(line)) => crate::pairing::join(link, read, write, line, name).await,
             Some(Err(why)) => {
@@ -170,6 +173,7 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
             let _ = lines::write(&mut write, &answer).await;
         }
         Some("forget") => {
+            let is_phone = link.is_phone();
             let answer = match name {
                 Some(name) => {
                     change(&link, move |book| {
@@ -179,6 +183,9 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
                             return Err(format!(
                                 "no computer called {name} is paired with this one"
                             ));
+                        }
+                        if is_phone {
+                            book.follow_relays_of_computers();
                         }
                         Ok(())
                     })

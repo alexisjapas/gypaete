@@ -73,6 +73,9 @@ const CLOSING_WAIT: Duration = Duration::from_millis(100);
 /// one is stays, for a client to use it.
 const TELLING: Duration = Duration::from_secs(10);
 
+/// How long the code for a phone waits for this computer to be at a relay.
+const RELAY_FOR_A_CODE: Duration = Duration::from_secs(5);
+
 /// How long passes, at least, before what a computer says of where it is,
 /// or that it connected again, is written once more: it can say it as often
 /// as it likes, and each time the book is written and read again.
@@ -284,7 +287,19 @@ impl Held {
     }
 }
 
+/// What a link runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Computer,
+    /// It reaches computers, and lets nobody in (ADR 0070).
+    Phone,
+}
+
 pub(crate) struct Link {
+    pub(crate) kind: Kind,
+    /// Whether the application of the phone is out of sight: no connection
+    /// is kept, and nothing goes on the network.
+    resting: watch::Sender<bool>,
     pub(crate) runtime: RuntimeDir,
     pub(crate) files: Files,
     pub(crate) secret: SecretKey,
@@ -359,8 +374,11 @@ impl Link {
         secret: SecretKey,
         host_name: String,
         daemon: Daemon,
+        kind: Kind,
     ) -> Arc<Self> {
         let link = Arc::new(Self {
+            kind,
+            resting: watch::Sender::new(false),
             runtime,
             files,
             secret,
@@ -460,6 +478,34 @@ impl Link {
         }
     }
 
+    /// Whether this is the link of a phone.
+    pub(crate) fn is_phone(&self) -> bool {
+        self.kind == Kind::Phone
+    }
+
+    /// Lets go of the network, or takes it again: for a phone whose
+    /// application is out of sight, and comes back.
+    pub(crate) fn rest(&self, rests: bool) {
+        self.resting.send_if_modified(|resting| {
+            let changed = *resting != rests;
+            *resting = rests;
+            changed
+        });
+    }
+
+    /// The system says that the network is another one, where iroh cannot
+    /// see it by itself.
+    pub(crate) async fn network_changed(&self) {
+        let endpoint = self
+            .endpoint
+            .borrow()
+            .as_ref()
+            .map(|(_, endpoint)| endpoint.clone());
+        if let Some(endpoint) = endpoint {
+            endpoint.network_change().await;
+        }
+    }
+
     /// Finds where the paired computers can find this one, and has them told
     /// if it changed: those that are connected, and the others as well when
     /// the list did, or when this computer `came` to a relay, for they may
@@ -470,7 +516,8 @@ impl Link {
     fn find_whereabouts(&self, came: bool) {
         let list = {
             let book = self.book.borrow();
-            if book.anywhere == Some(true) {
+            // Nobody has to find a phone.
+            if book.anywhere == Some(true) && !self.is_phone() {
                 book.relays()
             } else {
                 Vec::new()
@@ -501,6 +548,18 @@ impl Link {
     pub(crate) fn whereabouts(&self) -> Vec<String> {
         let whereabouts = self.whereabouts.borrow();
         whereabouts.1.iter().map(ToString::to_string).collect()
+    }
+
+    /// The same, for the code a phone reads: waited for when this computer
+    /// uses relays, for it may just have started to. None when none answers
+    /// soon: the phone is then paired on the network of this computer.
+    pub(crate) async fn relay_to_be_found_at(&self) -> Option<RelayUrl> {
+        if !matches!(&*self.endpoint.borrow(), Some((bound, _)) if bound.relays) {
+            return None;
+        }
+        let mut relay = self.relay.subscribe();
+        let there = tokio::time::timeout(RELAY_FOR_A_CODE, relay.wait_for(Option::is_some));
+        there.await.ok()?.ok()?.clone()
     }
 
     pub(crate) fn stop(&self) {
@@ -543,7 +602,7 @@ impl Link {
     /// Nothing while this computer is offline.
     fn wanted(&self) -> Option<Bound> {
         let book = self.book.borrow();
-        if book.offline {
+        if book.offline || *self.resting.borrow() {
             return None;
         }
         let pages = self.pages.borrow();
@@ -556,7 +615,12 @@ impl Link {
         Some(Bound {
             accepting,
             local_network: book.local_network && listens,
-            relays: book.uses_relays(),
+            relays: match self.kind {
+                Kind::Computer => {
+                    book.uses_relays() || (self.waits_for_a_phone() && book.would_use_relays())
+                }
+                Kind::Phone => book.reaches_through_relays(),
+            },
             addresses: book.bind_addresses(port),
         })
     }
@@ -567,6 +631,7 @@ impl Link {
         let mut open = self.pairing_open.subscribe();
         let mut busy = self.pairing_busy.subscribe();
         let mut pages = self.pages.subscribe();
+        let mut resting = self.resting.subscribe();
         let mut stopping = self.stopping.subscribe();
         // The port, while another program has it.
         let mut held: Option<Held> = None;
@@ -610,7 +675,7 @@ impl Link {
                 }
                 let endpoint = match wanted {
                     None => {
-                        log::info!("this computer is offline");
+                        log::info!("nothing goes on the network for now");
                         self.port_is(None);
                         None
                     }
@@ -654,6 +719,7 @@ impl Link {
                 _ = open.changed() => {}
                 _ = busy.changed() => {}
                 _ = pages.changed() => {}
+                _ = resting.changed() => {}
                 () = self.port_asked.notified() => if let Some(held) = &mut held {
                     held.waits = 0;
                     held.wait();
@@ -858,6 +924,24 @@ impl Link {
         }
     }
 
+    /// The endpoint to reach the computer of a line from: one that uses
+    /// relays when the line names some. A phone that was never paired has
+    /// none that does, and no reason to keep one: it gets one for this.
+    pub(crate) async fn endpoint_to_pair(&self, needs_relays: bool) -> Result<Endpoint, String> {
+        let uses_relays = matches!(&*self.endpoint.borrow(), Some((bound, _)) if bound.relays);
+        if !needs_relays || uses_relays || !self.is_phone() {
+            return self.endpoint().await;
+        }
+        let addresses = self.book.borrow().bind_addresses(0);
+        self.bind(&Bound {
+            accepting: false,
+            local_network: false,
+            relays: true,
+            addresses,
+        })
+        .await
+    }
+
     /// The endpoint once it accepts, for a pairing that waits for it.
     pub(crate) async fn accepting_endpoint(&self) -> Result<Endpoint, String> {
         let mut endpoint = self.endpoint.subscribe();
@@ -906,8 +990,12 @@ impl Link {
                 IncomingAddr::Relay { endpoint_id, .. } => Some(endpoint_id),
                 _ => None,
             };
+            // While a phone is waited for, one that is not paired is heard:
+            // it may be on another network, and only who has the secret of
+            // the code goes further (ADR 0070).
             if let Some(key) = relayed
                 && self.book.borrow().computer(&key).is_none()
+                && !self.waits_for_a_phone()
             {
                 incoming.ignore();
                 refusals.say("gave no answer to a computer it does not know, through a relay");
@@ -935,12 +1023,21 @@ impl Link {
                     PAGE_ALPN if relayed.is_some() => {
                         connection.close(code(close::NOT_SHOWN), b"not shown to a relay");
                     }
-                    PAIR_ALPN => crate::pairing::asked(link, connection).await,
+                    PAIR_ALPN => {
+                        crate::pairing::asked(link, connection, relayed.is_some()).await;
+                    }
                     PAGE_ALPN => crate::page::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
                 }
             });
         }
+    }
+
+    /// Whether a code is shown here for a phone to read.
+    fn waits_for_a_phone(&self) -> bool {
+        lock(&self.window)
+            .as_ref()
+            .is_some_and(Window::is_for_phone)
     }
 
     /// A paired computer that dialed this one: each of its streams is a
@@ -1174,11 +1271,14 @@ impl Link {
         if known.is_none_or(|computer| computer.relays == relays) {
             return;
         }
-        let (files, key) = (self.files.clone(), *key);
+        let (files, key, is_phone) = (self.files.clone(), *key, self.is_phone());
         let _ = tokio::task::spawn_blocking(move || {
             files.change(|book| {
                 if let Some(computer) = book.computers.iter_mut().find(|c| c.key == key) {
                     computer.relays = relays;
+                }
+                if is_phone {
+                    book.follow_relays_of_computers();
                 }
                 Ok(())
             })
@@ -1223,6 +1323,11 @@ impl Link {
     /// Nothing is done when somebody dials it already, or has just: the
     /// connection that comes of it tells as much.
     async fn tell(self: Arc<Self>, key: PublicKey) {
+        // A phone has nothing to tell, and is not reached.
+        let is_phone = |computer: &Computer| computer.phone;
+        if self.is_phone() || self.book.borrow().computer(&key).is_some_and(is_phone) {
+            return;
+        }
         let slot = Arc::clone(lock(&self.outgoing).entry(key).or_default());
         if slot.try_lock().is_err() {
             return;
@@ -1263,6 +1368,7 @@ impl Link {
                 .borrow_and_update()
                 .computers
                 .iter()
+                .filter(|computer| !computer.phone)
                 .map(|computer| (computer.name.clone(), computer.key))
                 .collect();
             listening.retain(|name, (key, task)| {
@@ -1709,7 +1815,9 @@ impl Link {
                 .collect()
         };
         let connections = lock(&self.connections);
-        let computers: Vec<Value> = book
+        // The phones are told apart: a client would take one of the
+        // computers for another daemon to reach (ADR 0070).
+        let (phones, computers): (Vec<Value>, Vec<Value>) = book
             .computers
             .iter()
             .map(|computer| {
@@ -1736,9 +1844,10 @@ impl Link {
                     "refused": refusals.get(&computer.key),
                     "nearby": nearby.contains_key(&computer.key),
                     "disconnected": computer.disconnected,
+                    "phone": computer.phone,
                 })
             })
-            .collect();
+            .partition(|computer| computer["phone"] == json!(true));
         let (accepting, addresses) = match &bound {
             Some((bound, endpoint)) if bound.accepting => (
                 true,
@@ -1759,6 +1868,7 @@ impl Link {
             "relay": self.relay.borrow().as_ref().map(relay::name),
             "addresses": addresses,
             "computers": computers,
+            "phones": phones,
             "build": self.build,
             "name": self.host_name,
             "key": self.public().to_string(),

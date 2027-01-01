@@ -10,6 +10,7 @@
 mod computers;
 pub mod names;
 mod notices;
+mod qr;
 mod report;
 mod settings;
 mod sizing;
@@ -70,6 +71,7 @@ pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     waits_for_an_answer, worktree_label,
 };
+pub use crate::qr::QrCode;
 pub use crate::report::{report, report_usage, report_with_note};
 pub use crate::settings::{animations_in, settings_file};
 pub use crate::sizing::Holding;

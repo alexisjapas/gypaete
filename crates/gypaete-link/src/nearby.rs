@@ -47,6 +47,7 @@ impl Near {
         Some(Line {
             key,
             addresses: self.addresses.clone(),
+            relays: Vec::new(),
             secret: self.secret?,
         })
     }
