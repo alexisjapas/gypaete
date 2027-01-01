@@ -1049,6 +1049,9 @@ flowchart LR
 - **What Gypaete tells an agent** is said in the conversation, where it would be
   typed in a terminal. The status, the title and the identifier of the
   conversation still come from the [hooks](#status-from-hooks).
+- **Who it says it is.** Claude Code names by itself how it is run
+  (`CLAUDE_CODE_ENTRYPOINT`, which 2.1.358 sets to `sdk-cli` there, whatever it
+  is given). Gypaete neither sets nor changes it, and reads no login.
 - **Trust.** Claude Code does not ask whether a folder is trusted when it has no
   terminal, and runs the hooks of its project. The daemon refuses to start one
   there with `NotTrusted` until a client says that the user agreed, once for a
@@ -2875,7 +2878,9 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   writes the script that runs the tests.
 - The button "Merge 2 together" is not in the folded list.
 - An agent without its terminal is Claude Code only, and was tried on one
-  computer only. Files are not dropped on its page, and what is written in its
+  computer only. It has no tool to publish artifacts, which the same Claude Code
+  2.1.358 has in its terminal in the same folder; the connectors of claude.ai are
+  there. Files are not dropped on its page, and what is written in its
   box is lost when it goes on in its terminal. The agents that review, repair or
   are started by auto-mode always have a terminal. The
   questions that Claude Code asks with its own tool are above the box, and those

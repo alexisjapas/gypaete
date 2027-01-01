@@ -871,8 +871,9 @@ is not shown on the page afterwards, which says so; the agent does remember it.
 
 The terminal is still needed to sign in, and for what is not on the page:
 `/rewind`, `/status`, `/memory`, `/permissions`, `/resume`, a command typed after
-`!`, your status line and the voice of Claude Code. Files cannot be dropped on
-the page yet, nor is there a page on the phone.
+`!`, your status line and the voice of Claude Code. An agent without its
+terminal cannot publish artifacts either, while your connectors of claude.ai are
+there. Files cannot be dropped on the page yet, nor is there a page on the phone.
 
 `gypaete new --detached --conversation -- claude` starts one from a terminal. The
 window shows it; `gypaete attach` only says that it does.
