@@ -816,6 +816,24 @@ passes it on with `gypaete propose` instead of mixing the two.
 - Otherwise a session in a new worktree is proposed, made from what the main
   working tree has checked out.
 
+**One agent for each topic.** An agent that proposes a session says which
+[topic](#worktrees) it is for. When an agent, a worktree or another proposal is on
+that topic already, here or on a paired computer that answers, the proposal is
+refused at once: you see nothing of it. The agent that made it is told who is on
+the topic, where and what they are at, and decides what becomes of what it
+wanted: it gives it to that agent, goes on in that worktree, or leaves it there.
+It closes no session and deletes no worktree: that stays with you.
+
+The same holds the other way round. When you start an agent on a topic from its
+card, with "Start several" or in auto-mode while a proposal for that topic
+waits, the proposal goes away, and the agent that made it is told once it is at
+rest, with the message it had written. If it cannot be told, because its session
+is stopped or closed, the proposal stays, and says who is on the topic.
+
+An agent can still propose a second one for a topic, when it says that it is on
+purpose: the proposal then says who is on the topic already. The worktree you
+start from the card of a topic belongs to that topic whatever you call it.
+
 A proposal is shown at the top of the terminal of the agent that made it, as
 wide as that terminal, under its bar: when several share a page, the others
 keep all their room. While that terminal is not on the screen, its tab says

@@ -387,6 +387,16 @@ pub struct Proposal {
     /// The worktree of the session it was proposed from, once that session
     /// is closed and it waits in the main working tree. Empty otherwise.
     pub from_worktree: String,
+    /// The topic of the repository it is for, by its name. Empty for none: a
+    /// request that says none is for the topic that has the name of the
+    /// worktree, if there is one. It is refused while somebody is on that
+    /// topic.
+    pub topic: String,
+    /// It is for that topic all the same, beside whoever is on it.
+    pub beside: bool,
+    /// Said by the daemon: who is on that topic, in a few words for a person.
+    /// Empty when nobody is.
+    pub taken_by: String,
 }
 
 /// A coding agent that can be started by its name: one of the programs
@@ -527,6 +537,10 @@ pub struct WorktreeInfo {
     /// tree, where nothing was done yet, for one that is locked, and when it
     /// cannot be told.
     pub remains: Option<Remains>,
+    /// The topic an agent was last started on there, by its name. Empty when
+    /// none was, and from a daemon of before. What the files of the topics
+    /// say of its branch comes first.
+    pub topic: String,
 }
 
 /// What is left in a worktree, as found when it was listed.
@@ -803,6 +817,9 @@ pub struct CreateSession {
     /// Without it, a conversation is refused with [`ErrorCode::NotTrusted`]
     /// where they did not say so before.
     pub trusted: bool,
+    /// The topic of the repository that the agent is started on, by its name:
+    /// the worktree it starts in is for it. Empty for none.
+    pub topic: String,
 }
 
 /// How the conversation of an agent goes on: in its terminal or without it.
@@ -1526,6 +1543,7 @@ impl WireMessage for ClientMessage {
                     choice: create.choice.as_ref().map(choice_to_wire),
                     conversation: create.conversation,
                     trusted: create.trusted,
+                    topic: create.topic.clone(),
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -1976,6 +1994,7 @@ impl WireMessage for ClientMessage {
                 choice: create.choice.map(choice_from_wire),
                 conversation: create.conversation,
                 trusted: create.trusted,
+                topic: create.topic,
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -2370,6 +2389,7 @@ impl WireMessage for ServerMessage {
                                     .map(pull_request_to_wire),
                                 by_pull_request: worktree.by_pull_request,
                                 remains: worktree.remains.as_ref().map(remains_to_wire),
+                                topic: worktree.topic.clone(),
                                 mains: worktree
                                     .mains
                                     .iter()
@@ -2592,6 +2612,7 @@ impl WireMessage for ServerMessage {
                         pull_request: worktree.pull_request.map(pull_request_from_wire),
                         by_pull_request: worktree.by_pull_request,
                         remains: worktree.remains.map(remains_from_wire),
+                        topic: worktree.topic,
                         mains: worktree
                             .mains
                             .into_iter()
@@ -2962,6 +2983,9 @@ fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
         effort: proposal.effort.clone(),
         worktree: proposal.worktree.clone(),
         from_worktree: proposal.from_worktree.clone(),
+        topic: proposal.topic.clone(),
+        beside: proposal.beside,
+        taken_by: proposal.taken_by.clone(),
     }
 }
 
@@ -2976,6 +3000,9 @@ fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
         effort: proposal.effort,
         worktree: proposal.worktree,
         from_worktree: proposal.from_worktree,
+        topic: proposal.topic,
+        beside: proposal.beside,
+        taken_by: proposal.taken_by,
     }
 }
 
@@ -3388,6 +3415,9 @@ mod tests {
                 effort: "high".to_owned(),
                 worktree: "falling-bones".to_owned(),
                 from_worktree: "scroll".to_owned(),
+                topic: "bones".to_owned(),
+                beside: true,
+                taken_by: "an agent in wings".to_owned(),
             }],
             handovers: [
                 HandoverStep::Held("its agent is at work".to_owned()),
@@ -3546,6 +3576,7 @@ mod tests {
                 }),
                 conversation: true,
                 trusted: true,
+                topic: "wheel".to_owned(),
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -4416,6 +4447,7 @@ mod tests {
                     pull_request: None,
                     by_pull_request: false,
                     remains: None,
+                    topic: "wheel".to_owned(),
                     mains: vec![OtherMain {
                         computer: "desktop".to_owned(),
                         ahead: 2,
@@ -4482,6 +4514,7 @@ mod tests {
                     leaks: None,
                     pull_request: None,
                     by_pull_request: false,
+                    topic: String::new(),
                     remains: Some(Remains {
                         commits: 2,
                         files: 1,

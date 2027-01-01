@@ -31,6 +31,17 @@ message Proposal {
   // The worktree of the session it was proposed from, once that session is
   // closed and it waits in the main working tree (ADR 0061). Empty otherwise.
   string from_worktree = 9;
+  // The topic of the repository it is for, by its name. Empty for none, and
+  // from a client that says none: the daemon then takes the topic that has
+  // the name of the worktree, if there is one. It is refused while an agent,
+  // a worktree that is not merged or another proposal is on that topic. A
+  // daemon from before refuses nothing.
+  string topic = 10;
+  // It is for that topic all the same, beside whoever is on it.
+  bool beside = 11;
+  // Said by the daemon: who is on that topic, in a few words for a person.
+  // Empty when nobody is.
+  string taken_by = 12;
 }
 
 // Forgets what an agent proposed, and tells it so. A daemon before the

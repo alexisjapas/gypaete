@@ -94,11 +94,20 @@ impl Registry {
                 return false;
             }
         };
+        if !create.topic.is_empty() && !gypaete_topics::is_name(&create.topic) {
+            let why = format!("{:?} cannot be the name of a topic", create.topic);
+            self.fail(request, ErrorCode::Invalid, why);
+            return false;
+        }
         // What a worktree is not to be removed under, until the session is
         // there to tell where it runs.
         let pending = Pending {
             cwd: cwd.to_string_lossy().into_owned(),
             branch: create.worktree.as_ref().map(|asked| asked.branch.clone()),
+            topic: create.worktree.as_ref().map_or_else(String::new, |asked| {
+                // As a proposal says it, to tell two starts on one topic.
+                topic_in(&asked.repository, &create.topic)
+            }),
         };
         let (Some(socket), Some(agent_dir)) = (
             self.directory.host_socket(&id),
@@ -147,6 +156,7 @@ impl Registry {
             agent,
             agent_dir,
             worktree: create.worktree,
+            topic: create.topic,
             conversation,
             setup: None,
             fresh,
@@ -322,6 +332,7 @@ impl Registry {
         let pending = Pending {
             cwd: record.cwd.clone(),
             branch: None,
+            topic: String::new(),
         };
         let starting = Starting {
             launch: Launch {
@@ -354,6 +365,7 @@ impl Registry {
             agent_dir,
             // Where it runs is there already, set up as it was.
             worktree: None,
+            topic: String::new(),
             conversation,
             setup: None,
             fresh: false,
@@ -508,6 +520,8 @@ pub(super) struct Starting {
     /// Where what the agent is started with is written.
     pub(super) agent_dir: PathBuf,
     pub(super) worktree: Option<InWorktree>,
+    /// The topic the agent is started on, by its name, or nothing.
+    pub(super) topic: String,
     /// The agent is started without its terminal.
     pub(super) conversation: Option<Talking>,
     /// The script that sets up the directory it starts in, when that was just
@@ -559,6 +573,7 @@ impl Starting {
             agent,
             agent_dir,
             worktree,
+            topic,
             conversation,
             mut setup,
             fresh,
@@ -661,6 +676,12 @@ impl Starting {
             env.retain(|(name, _)| name != REPOSITORY_VARIABLE && name != WORKTREE_VARIABLE);
         }
         let attached = place.as_ref().is_some_and(|place| place.root != place.path);
+        // The worktree is for that topic, whatever it is called.
+        if let Some(place) = place.as_ref().filter(|_| attached && !topic.is_empty())
+            && let Err(error) = repositories.started_on.set(&place.path, &topic)
+        {
+            log::warn!("{}", error.message);
+        }
         let command = &mut launch.config.command;
         if let Some(place) = place {
             command.env.extend([
@@ -788,6 +809,15 @@ impl Starting {
                 .map_or(info.created_unix_ms, |again| again.record.created_unix_ms),
         };
         Ok((host, reader, record))
+    }
+}
+
+/// A topic of a repository in one text, for what is being started. Nothing for
+/// no topic.
+pub(super) fn topic_in(repository: &str, topic: &str) -> String {
+    match topic {
+        "" => String::new(),
+        topic => format!("{repository}:{topic}"),
     }
 }
 

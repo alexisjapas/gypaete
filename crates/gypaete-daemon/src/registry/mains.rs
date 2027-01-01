@@ -8,7 +8,7 @@ use std::thread;
 
 use gypaete_proto::{MainBranch, ServerEvent, ServerMessage, ServerReply, WorktreeInfo};
 
-use crate::others::{self, OtherComputers, PairedComputer, Refresher, Word};
+use crate::others::{self, Asker, OtherComputers, PairedComputer, Refresher, Word};
 
 use super::updates::Listing;
 use super::{Event, Registry, Request};
@@ -32,6 +32,8 @@ pub(super) struct Mains {
     /// The requests it answers, and those that came since it began.
     asked: Vec<Request>,
     waiting: Vec<Request>,
+    /// The other computers tell when an agent appears there.
+    watching: bool,
 }
 
 impl Drop for Mains {
@@ -53,6 +55,21 @@ impl Mains {
     pub(super) fn refresher(&self) -> Refresher {
         let words = |follower: &Follower| follower.words.clone();
         Refresher(self.followers.values().map(words).collect())
+    }
+
+    /// Asks the other computers who is at work there.
+    pub(super) fn asker(&self) -> Asker {
+        let words = |follower: &Follower| follower.words.clone();
+        Asker(self.followers.values().map(words).collect())
+    }
+
+    /// Has the other computers tell when an agent appears there. It is only
+    /// asked once something here depends on it: what they tell crosses the
+    /// network each time one of their sessions changes.
+    pub(super) fn watch_agents(&mut self) {
+        if !std::mem::replace(&mut self.watching, true) {
+            self.tell(|| Word::Watch);
+        }
     }
 
     fn tell(&self, word: impl Fn() -> Word) {
@@ -126,6 +143,9 @@ impl Registry {
         else {
             return;
         };
+        if self.mains.watching {
+            let _ = words.send(Word::Watch);
+        }
         if !computer.closed {
             let _ = words.send(Word::Reach);
         }

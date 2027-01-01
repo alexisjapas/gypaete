@@ -193,6 +193,9 @@ message CreateSession {
   // in, or in its repository. Without it a conversation is refused in one
   // they did not say it of before, with `ERROR_CODE_NOT_TRUSTED`.
   bool trusted = 15;
+  // The topic of the repository that the agent is started on, by its name.
+  // The daemon keeps that the worktree it starts in is for it. Empty for none.
+  string topic = 17;
 }
 
 // Goes on with the conversation of an agent that runs or is stopped, in its

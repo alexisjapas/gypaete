@@ -27,7 +27,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
-use gypaete_agents::{Agent, foresee, review};
+use gypaete_agents::{Agent, foresee, review, shorten};
 use gypaete_client::{
     AgentEventKind, Card, Client, ClientError, ClientEvent, Comparison, CreateSession, Document,
     ErrorCode, ForeseenTopic, InWorktree, JoinedMain, OtherMain, PointAnswer, Proposal, Readiness,
@@ -390,6 +390,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Propose {
             destination,
+            topic,
+            beside,
             choice,
             summary,
         } => {
@@ -424,6 +426,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 model: choice.model,
                 effort: choice.effort,
                 worktree,
+                topic,
+                beside,
                 ..Proposal::default()
             };
             client.propose(&session, proposal).map_err(explain)?;
@@ -1759,18 +1763,6 @@ fn shown(word: &std::ffi::OsStr) -> String {
     }
 }
 
-/// Cuts a text to `length` characters, ending it with an ellipsis, and
-/// leaves out what would break a line.
-fn shorten(text: &str, length: usize) -> String {
-    let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
-    if text.chars().count() <= length {
-        return text;
-    }
-    let mut short: String = text.chars().take(length.saturating_sub(1)).collect();
-    short.push('…');
-    short
-}
-
 /// Minimal logger, to standard error: for the daemon and the hosts, whose
 /// warnings would otherwise be lost.
 mod logger {
@@ -2177,13 +2169,5 @@ app         wren      wren    -         /data/wren   to update after ibex
             Some("merged")
         );
         assert_eq!(remains_in_words(&left(2, 1), &["4"]), None);
-    }
-
-    #[test]
-    fn long_or_odd_texts_do_not_break_the_table() {
-        assert_eq!(shorten("short", 8), "short");
-        assert_eq!(shorten("exactly8", 8), "exactly8");
-        assert_eq!(shorten("more than eight", 8), "more th…");
-        assert_eq!(shorten("two\nlines\x1b[31m", 20), "twolines[31m");
     }
 }

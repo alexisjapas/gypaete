@@ -411,7 +411,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `dry-run.jsonl` | The worktrees that the user merged, one JSON object a line, the oldest first ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): when, the repository and the worktree, the commits it goes from and to, how many files and reviews, whether the check ran on it, and whether it would have gone without the user by the rule that is tried, or why not. Only added to, under the lock `dry-run.lock`. Nothing in Gypaete reads it. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)), and what the user answers to what the files of a repository leave to them. For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. A file that cannot be read is put aside as `questions.json.unusable`; an entry that cannot is left out alone, and is no longer there once the file is written again. |
-| `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
+| `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet, nor of the proposals that went away because an agent came on their topic first. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
+| `worktree-topics.json` | The topic an agent was last started on in each worktree, by the path of the worktree, for it to belong to that topic whatever its branch is called. Forgotten with the worktree. Written beside itself and renamed. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/<session>.conversation` | What was said in a session that is a conversation ([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md)). Added to as the conversation goes on. For the user alone. Removed when the session is closed. |
@@ -560,7 +561,7 @@ it, and has the agent that proposed it told so, with the reason the user gives
 if any: a daemon of before ignores the reason and tells nothing. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
 request of the user on from one session to the agent of another, which the
 daemon holds until it can write it, and tells of in both sessions;
-`EndHandover` withdraws it, or puts away one that is over. A client that subscribed is told
+`EndHandover` withdraws it, or puts away one that is over. A proposal says its topic, whether it is to be beside what is on it, and who is there; a daemon of before ignores the first two and refuses nothing. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
 agent of a session in a repository ends its turn, without being told what
 changed: it asks for the list again.
@@ -1799,6 +1800,24 @@ command line, and from the window for what is said at the end:
   What it is still to be told is kept in `proposals.json` too, and a daemon
   that starts holds again the messages of a reason.
 
+  One agent for each topic: `--topic <name>` says which one a proposal is for,
+  and a new worktree that has the name of a topic is for it without that. Who
+  is on a topic is said in one place, `topic_of_worktree` of `gypaete-topics`,
+  for the daemon and the window: the worktree whose branch the files of the
+  topics tie to it, or else the one an agent was started in from that topic,
+  which `CreateSession` names and `started_on.rs` keeps. `on_topic.rs` has who
+  is there: agents, stopped ones too, worktrees without one that are not merged,
+  and what is proposed. A thread looks them up before a proposal is taken in,
+  here and on the paired computers, which are given two seconds: one that does
+  not answer does not count. With somebody there the proposal is refused, and
+  the answer says who and what the agent can do, unless it gave `--beside`: the
+  user is then told who is on it. What waits is looked at again when an agent
+  appears or a session is closed, here or there: a proposal whose topic an agent
+  came on is taken away, and `messages.rs` has its agent told, with all that it
+  had written. The other computers are asked to tell of their sessions only
+  once a proposal for a topic waits, since that crosses the network each time
+  one of them changes.
+
 - **What waits for the user**
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
   `gypaete ask`, typed by an agent in its session, reads a context and one to
@@ -1956,7 +1975,7 @@ one that is shown is brought into sight. From the list and the tabs:
   the main working tree. It has half of that height at most, and scrolls
   beyond; in a narrow tile its buttons go under what it is about. It shows
   what it is about, the agent, the name of the worktree and the whole
-  message. The button that starts it says
+  message, and, when somebody is on its topic already, who. The button that starts it says
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
   menu to change the agent, the model and the effort, for this proposal only,
@@ -2911,6 +2930,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - A proposal of a session that was closed waits in the main working tree of
   its repository, where a window of before does not show it. One of a
   repository that is removed from Gypaete stays in `proposals.json`, unseen.
+- An agent on another computer that is on the topic of a proposal cannot be given
+  a message from here: the one that proposed is told to tell the user. Two
+  proposals for one topic made on two computers at the same moment are both
+  taken in.
 - Only Claude Code can be handed one: for a worktree where
   another agent works, `gypaete propose` says to tell the user.
 - Only Claude Code is told of `gypaete ask`, and can be given an answer. That

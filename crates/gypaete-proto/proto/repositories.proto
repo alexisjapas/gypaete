@@ -83,6 +83,10 @@ message Worktree {
   // where nothing was done yet, for one that is locked, and when it cannot be
   // told, as from a daemon that does not look.
   Remains remains = 17;
+  // The topic an agent was last started on there, by its name. Empty when
+  // none was, and from a daemon of before. What the files of the topics say of
+  // its branch comes first.
+  string topic = 18;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.

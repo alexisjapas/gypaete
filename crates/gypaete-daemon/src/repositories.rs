@@ -36,6 +36,7 @@ use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next, Since};
 use crate::setup::{self, Audits, Histories, Programs};
+use crate::started_on::StartedOn;
 use crate::together::Merge;
 
 const FILE_NAME: &str = "repositories.json";
@@ -147,6 +148,9 @@ pub(crate) struct Pending {
     pub(crate) cwd: String,
     /// The branch in whose worktree it was asked to run, if it was.
     pub(crate) branch: Option<String>,
+    /// The repository and the topic it is started on, in one text. Empty for
+    /// none.
+    pub(crate) topic: String,
 }
 
 /// A worktree that is to be deleted.
@@ -268,6 +272,8 @@ pub(crate) struct Repositories {
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
     ready: Marks,
+    /// The topic an agent was last started on in each worktree.
+    pub(crate) started_on: StartedOn,
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
     /// What the forge last said of the pull requests of the worktrees.
@@ -309,6 +315,7 @@ impl Repositories {
             git,
             forge,
             ready: Marks::new(data_dir.clone()),
+            started_on: StartedOn::new(data_dir.clone()),
             remotes: Remotes::default(),
             pull_requests: PullRequests::open(&data_dir),
             mains: Mains::default(),
@@ -750,6 +757,7 @@ impl Repositories {
             log::warn!("{}", error.message);
             Vec::new()
         });
+        let started_on = self.started_on.load();
         let mut worktrees = Vec::new();
         for known in repositories {
             match self.git.worktrees(&known.path) {
@@ -788,6 +796,7 @@ impl Repositories {
                             },
                             leaks: Some(known.leaks),
                             remains: None,
+                            topic: started_on.get(&worktree.path).cloned().unwrap_or_default(),
                             // Said by whoever runs it.
                             auto: None,
                         }
@@ -1030,6 +1039,10 @@ impl Repositories {
         self.git
             .add_worktree(&known.path, &path, checkout)
             .map_err(git_error)?;
+        // What was started in another one that was there says nothing of it.
+        if let Err(error) = self.started_on.forget(&path) {
+            log::warn!("{}", error.message);
+        }
         // It goes last, also after those that nobody listed yet. It is there
         // whether this is written or not.
         let last = self.change_order(&known.name, |order| {
@@ -1793,6 +1806,9 @@ impl Repositories {
         // in the same place would start from a commit of its own.
         self.pull_requests.forget(&worktree.path);
         if let Err(error) = self.ready.forget(&worktree.path) {
+            log::warn!("{}", error.message);
+        }
+        if let Err(error) = self.started_on.forget(&worktree.path) {
             log::warn!("{}", error.message);
         }
         let gone = name_of(1, worktree);
@@ -2650,6 +2666,7 @@ mod tests {
         let pending = |cwd: &str, branch: Option<&str>| Pending {
             cwd: cwd.to_owned(),
             branch: branch.map(str::to_owned),
+            topic: String::new(),
         };
         for on_its_way in [
             pending("/code/app", Some("fix")),

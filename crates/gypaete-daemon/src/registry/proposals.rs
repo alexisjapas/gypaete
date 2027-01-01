@@ -10,17 +10,21 @@ use gypaete_proto::{
 
 use crate::handovers::can_be_handed_one;
 use crate::proposals::{Waiting, checked_choice, choose};
+use crate::repositories::Pending;
 
+use super::on_topic::Looked;
+use super::starting::topic_in;
 use super::{Event, Registry, Request};
 
 /// What an agent proposes, with what it takes to say whether it can be: the
-/// agents, and the worktrees of the repository when it is in one of them.
+/// agents, and what there is in the repository here and on the other computers.
 pub(crate) struct Proposed {
     request: Request,
     session: SessionId,
     proposal: Proposal,
     agents: Result<Vec<AgentInfo>, ErrorReply>,
-    worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
+    /// Who can be on the topics of its repository.
+    looked: Result<Looked, ErrorReply>,
 }
 
 impl Registry {
@@ -42,20 +46,17 @@ impl Registry {
         let events = self.events.clone();
         let agents = Arc::clone(&self.agents);
         let repositories = Arc::clone(&self.repositories);
+        let others = self.mains.asker();
         let spawned = thread::Builder::new()
             .name("gypaete-git".to_owned())
             .spawn(move || {
-                let worktrees = if proposal.worktree.is_empty() {
-                    Ok(Vec::new())
-                } else {
-                    repositories.worktrees(&repository)
-                };
+                let looked = Looked::at(&repository, &repositories, others);
                 let _ = events.send(Event::Proposed(Box::new(Proposed {
                     request,
                     session,
                     proposal,
                     agents: agents.to_propose(),
-                    worktrees,
+                    looked,
                 })));
             });
         if let Err(error) = spawned {
@@ -71,23 +72,27 @@ impl Registry {
             session,
             mut proposal,
             agents,
-            worktrees,
+            looked,
         } = proposed;
         let taken = agents.and_then(|agents| {
-            let worktrees = worktrees?;
+            let looked = looked?;
             // It may have ended meanwhile.
-            let by = self.sessions.get(&session).map(|by| by.info.agent.as_str());
-            let Some(by) = by else {
+            let by = self.sessions.get(&session).map(|by| {
+                let info = &by.info;
+                (info.agent.as_str(), info.repository.clone())
+            });
+            let Some((by, repository)) = by else {
                 return Err(ErrorReply::new(
                     ErrorCode::NotFound,
                     "this is not typed in a session",
                 ));
             };
             choose(&mut proposal, by, &agents)?;
+            self.check_topic(&session, &repository, &mut proposal, &looked)?;
             if proposal.worktree.is_empty() {
                 self.propose(&session, proposal, "")
             } else {
-                self.propose_there(&session, proposal, &worktrees)
+                self.propose_there(&session, proposal, looked.worktrees())
             }
         });
         let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
@@ -149,6 +154,8 @@ impl Registry {
         self.proposals
             .add(session, (&repository, &worktree), proposal, directory)?;
         self.tell_proposals(session);
+        // An agent may have come on its topic while it was looked up.
+        self.look_at_topics();
         Ok(())
     }
 
@@ -158,6 +165,7 @@ impl Registry {
         if self.proposals.closed(id, &mut self.messages) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
+        self.look_at_topics();
     }
 
     /// Forgets what the user dismissed, and has its agent told so: at once
@@ -188,7 +196,7 @@ impl Registry {
 
     /// Tells what is proposed now where one was: from a session, or in the
     /// main working tree when that session was closed.
-    fn tell_where(&mut self, session: &SessionId, is_left: bool) {
+    pub(super) fn tell_where(&mut self, session: &SessionId, is_left: bool) {
         if is_left {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         } else {
@@ -269,6 +277,14 @@ impl Registry {
             );
             return;
         };
+        let topic = topic_in(&repository, &proposal.topic);
+        let is_taken = |pending: &Pending| !topic.is_empty() && pending.topic == topic;
+        let mut starting = self.starting.iter();
+        if !proposal.beside && starting.any(|(_, _, pending)| is_taken(pending)) {
+            let why = "an agent is being started on its topic already";
+            self.fail(request, ErrorCode::Failed, why);
+            return;
+        }
         // What the user chose instead, or what was proposed.
         let choice = choice.unwrap_or_else(|| AgentChoice {
             agent: proposal.agent.clone(),
@@ -287,6 +303,7 @@ impl Registry {
             args: agent.first_request(&choice.model, &choice.effort, &proposal.message),
             cwd: directory,
             agent: agent.name().to_owned(),
+            topic: proposal.topic,
             worktree: is_new.then(|| InWorktree {
                 repository,
                 branch: proposal.name,

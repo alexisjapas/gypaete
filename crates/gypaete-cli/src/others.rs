@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gypaete_client::{Client, ClientEvent, LinkStatus, MainBranch, Waiting, watch_link};
+use gypaete_client::{
+    Client, ClientEvent, LinkStatus, MainBranch, SessionInfo, Waiting, WorktreeInfo, watch_link,
+};
 use gypaete_daemon::{Following, FromComputer, OtherComputers, PairedComputer, Reaching, Source};
 use gypaete_proto::local::RuntimeDir;
 
@@ -30,6 +32,18 @@ impl Following for Connected {
             }
         })
     }
+
+    fn place(&self, repository: &str) -> Result<(Vec<SessionInfo>, Vec<WorktreeInfo>), String> {
+        let sessions = self.0.list_sessions().map_err(explain)?;
+        Ok((
+            sessions,
+            self.0.list_worktrees(repository).map_err(explain)?,
+        ))
+    }
+
+    fn watch(&self) -> Result<(), String> {
+        self.0.subscribe().map_err(explain)
+    }
 }
 
 struct Reached(Waiting);
@@ -41,6 +55,9 @@ impl Reaching for Reached {
     ) -> Result<Box<dyn Following>, String> {
         let on_event = move |event| match event {
             ClientEvent::MainsChanged(mains) => told(FromComputer::Mains(mains)),
+            ClientEvent::SessionAdded(session) if !session.agent.is_empty() => {
+                told(FromComputer::Started);
+            }
             ClientEvent::Disconnected => told(FromComputer::Gone),
             _ => {}
         };

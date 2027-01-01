@@ -257,3 +257,22 @@ fn what_is_wrong_with_needs_is_said_once_for_each() {
         ]
     );
 }
+
+#[test]
+fn a_worktree_is_for_what_is_written_or_else_for_what_it_was_started_on() {
+    let named = Topic::read("# T\n\n- Stage: development\n- Branch: local-speech\n");
+    let known = [
+        Known::in_main("phone", topic("idea", &[])),
+        Known::in_main("voice", named),
+    ];
+    let of = |branch: &str, started_on: &str| {
+        topic_of_worktree(&known, branch, started_on).map(|topic| topic.name.as_str())
+    };
+    assert_eq!(of("voice", ""), Some("voice"));
+    assert_eq!(of("local-speech", "phone"), Some("voice"));
+    assert_eq!(of("voice-2", "voice"), Some("voice"));
+    assert_eq!(of("", "voice"), Some("voice"));
+    assert_eq!(of("voice-2", ""), None);
+    // The file of the topic is gone.
+    assert_eq!(of("other", "other"), None);
+}

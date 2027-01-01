@@ -107,6 +107,15 @@ Repositories and worktrees:
                                 which has none
       -n, --name <name>         Propose to start one in a new worktree, which
                                 is called this, with its branch
+      -T, --topic <topic>       The topic it is for, one of those that
+                                topic list shows: always say it when there is
+                                one. With nobody on it, --name can be left
+                                out. It is refused when an agent, a worktree
+                                or a proposal is on that topic already, here
+                                or on a paired computer: you are told which,
+                                and what you can do
+          --beside              Propose it all the same, for a second agent
+                                that is really wanted on that topic
       -a, --agent <agent>       What it runs with. With --in and --name all
       -m, --model <model>       three are needed: the user reads them before
       -e, --effort <effort>     they start it, and can change them
@@ -267,6 +276,10 @@ pub(crate) enum Command {
     Elsewhere,
     Propose {
         destination: Destination,
+        /// The topic it is for; empty for none, or for that of its worktree.
+        topic: String,
+        /// To be proposed also where somebody is on that topic.
+        beside: bool,
         /// Empty for a session that is there: its agent runs already.
         choice: AgentChoice,
         summary: String,
@@ -698,6 +711,7 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
         return Ok(Command::Elsewhere);
     }
     let mut destinations = Vec::new();
+    let (mut topic, mut beside) = (String::new(), false);
     let mut choice = AgentChoice::default();
     let mut words = Vec::new();
     let mut args = Arguments::new("propose", args);
@@ -713,6 +727,8 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
                 "-n" | "--name" => {
                     destinations.push(Destination::New(args.value(&option, inline)?));
                 }
+                "-T" | "--topic" => topic = args.value(&option, inline)?,
+                "--beside" => beside = true,
                 "-a" | "--agent" => choice.agent = args.value(&option, inline)?,
                 "-m" | "--model" => choice.model = args.value(&option, inline)?,
                 "-e" | "--effort" => choice.effort = args.value(&option, inline)?,
@@ -724,9 +740,11 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
     }
     let destination = match destinations.pop() {
         Some(destination) if destinations.is_empty() => destination,
+        // Its worktree is called as it is.
+        None if !topic.is_empty() => Destination::New(topic.clone()),
         _ => {
             return Err(
-                "propose expects one of --to, --in and --name: alone, it lists where a request \
+                "propose expects one of --to, --in, --name and --topic: alone, it lists where a request \
                  can go"
                     .to_owned(),
             );
@@ -739,12 +757,18 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
                     .to_owned(),
             );
         }
+        if beside || !topic.is_empty() {
+            return Err(
+                "propose takes no --topic and no --beside with --to: that agent is on its topic"
+                    .to_owned(),
+            );
+        }
     } else if [&choice.agent, &choice.model, &choice.effort]
         .iter()
         .any(|part| part.is_empty())
     {
         return Err(
-            "propose expects --agent, --model and --effort with --in and --name, for the user to \
+            "propose expects --agent, --model and --effort with --in, --name and --topic, for the user to \
              know what they start: alone, it lists what there is to choose from"
                 .to_owned(),
         );
@@ -754,6 +778,8 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
     }
     Ok(Command::Propose {
         destination,
+        topic,
+        beside,
         choice,
         summary: words.join(" "),
     })
@@ -1208,6 +1234,8 @@ mod tests {
             parse_words(&["propose", "--to", "3", "Draw", "bones"]),
             Ok(Command::Propose {
                 destination: Destination::Session("3".to_owned()),
+                topic: String::new(),
+                beside: false,
                 choice: AgentChoice::default(),
                 summary: "Draw bones".to_owned(),
             })
@@ -1224,6 +1252,8 @@ mod tests {
                 with(option, &all),
                 Ok(Command::Propose {
                     destination,
+                    topic: String::new(),
+                    beside: false,
                     choice: AgentChoice {
                         agent: "claude".to_owned(),
                         model: "opus".to_owned(),
@@ -1237,6 +1267,29 @@ mod tests {
             assert!(with(option, &all[..4]).is_err());
             assert!(with(option, &all[2..]).is_err());
         }
+        // The worktree of a topic is called as it is, unless it is said.
+        let on = |options: &[&str]| match parse_words(
+            &[&["propose"], options, &all, &["Draw"]].concat(),
+        ) {
+            Ok(Command::Propose {
+                destination,
+                topic,
+                beside,
+                ..
+            }) => Ok((destination, topic, beside)),
+            other => Err(format!("{other:?}")),
+        };
+        let new = |name: &str| Destination::New(name.to_owned());
+        assert_eq!(
+            on(&["--topic", "voice"]),
+            Ok((new("voice"), "voice".to_owned(), false))
+        );
+        assert_eq!(
+            on(&["-T", "voice", "-n", "speech", "--beside"]),
+            Ok((new("speech"), "voice".to_owned(), true))
+        );
+        assert!(parse_words(&["propose", "--to", "3", "--topic", "voice", "Draw"]).is_err());
+        assert!(parse_words(&["propose", "--to", "3", "--beside", "Draw"]).is_err());
         assert_eq!(parse_words(&["propose"]), Ok(Command::Elsewhere));
         assert!(parse_words(&["propose", "--to", "3", "--name", "bones", "Draw"]).is_err());
         assert!(parse_words(&["propose", "--to", "3", "-m", "opus", "Draw"]).is_err());

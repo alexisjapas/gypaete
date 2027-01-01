@@ -84,6 +84,22 @@ pub fn is_tied<'a>(
     name == branch.replace('/', "-") || named.any(|named| named == branch)
 }
 
+/// The topic that a worktree is for, among those of its project: the one its
+/// `branch` works on, or else the one an agent was last started on there,
+/// `started_on`. What the files say comes first: an agent writes there what it
+/// went on to. This is the only place that says it, for the window, the daemon
+/// and auto-mode not to disagree on who is on a topic.
+#[must_use]
+pub fn topic_of_worktree<'a>(
+    known: &'a [Known],
+    branch: &str,
+    started_on: &str,
+) -> Option<&'a Known> {
+    let mut all = known.iter();
+    let tied = all.find(|topic| !branch.is_empty() && topic.is_worked_on_by(branch));
+    tied.or_else(|| known.iter().find(|topic| topic.name == started_on))
+}
+
 /// What is known of the agents of a topic, which is not in its file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Live {

@@ -16,6 +16,7 @@ mod conversation;
 mod doing;
 pub mod foresee;
 mod options;
+mod others;
 mod prompt;
 pub mod pull_request;
 pub mod review;
@@ -24,6 +25,7 @@ pub mod topic;
 
 pub use crate::conversation::Conversation;
 pub use crate::doing::is_shown;
+pub use crate::others::{agent_in_words, shorten};
 pub use crate::thread::Thread;
 
 use std::ffi::OsStr;
@@ -631,6 +633,22 @@ impl Agent {
         let words =
             format!("The user dismissed {what}. There is nothing to do again for it: {then}:");
         (words, parts.join("\n\n"))
+    }
+
+    /// The line that tells an agent that so many of the sessions it proposed
+    /// are not proposed any more, because another agent came on their topic
+    /// first. What goes with it says who, and what it had written.
+    pub fn overtaken(count: usize) -> String {
+        let (what, their) = if count == 1 {
+            ("The session you proposed in Gypaete is", "its topic")
+        } else {
+            ("Sessions you proposed in Gypaete are", "their topics")
+        };
+        format!(
+            "{what} not proposed any more: another agent came on {their} before the user \
+             answered. They did not dismiss it. Decide what becomes of what you had written, \
+             which is here with who is on it:"
+        )
     }
 
     /// What an agent is told of the answer to a `question`: the line that

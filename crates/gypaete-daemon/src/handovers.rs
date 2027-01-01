@@ -358,13 +358,13 @@ pub(crate) fn can_be_handed_one(session: &SessionInfo) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gypaete_proto::Status;
     use gypaete_term::GridSize;
 
     use super::*;
 
-    fn session(id: &str, worktree: &str) -> SessionInfo {
+    pub(crate) fn session(id: &str, worktree: &str) -> SessionInfo {
         SessionInfo {
             id: SessionId::new(id),
             name: String::new(),

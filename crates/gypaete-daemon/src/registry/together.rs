@@ -1249,6 +1249,7 @@ impl Registry {
             agent: None,
             agent_dir,
             worktree: None,
+            topic: String::new(),
             conversation: None,
             setup: (set_up && setup.is_file()).then_some(setup),
             fresh: false,
@@ -1263,6 +1264,7 @@ impl Registry {
         let pending = Pending {
             cwd: folder.to_string_lossy().into_owned(),
             branch: None,
+            topic: String::new(),
         };
         if self.launch(request, pending, starting) {
             Ok(id)
