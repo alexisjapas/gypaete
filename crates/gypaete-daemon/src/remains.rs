@@ -159,8 +159,11 @@ impl Repositories {
         let Some(remains) = remains else {
             return refused("it cannot be told that what was done there is merged");
         };
-        if !remains.is_finished() {
-            return refused("it holds work that is not merged");
+        if remains.files > 0 {
+            return refused("it holds work that is not committed");
+        }
+        if remains.commits > 0 {
+            return refused("it holds commits that are not merged");
         }
         if remains.lately {
             return refused("something changed there a moment ago");

@@ -251,6 +251,22 @@ impl Daemons {
         client.remove_worktree(repository, name, force, &close, delete_branch)
     }
 
+    pub(crate) fn remove_finished(
+        &self,
+        repository: &str,
+        name: &str,
+        head: &str,
+        close: &[SessionId],
+        delete_branch: bool,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        let close: Vec<SessionId> = close
+            .iter()
+            .map(|id| SessionId::new(bare(id.as_str())))
+            .collect();
+        client.remove_finished(repository, name, head, &close, delete_branch)
+    }
+
     pub(crate) fn propose_worktree(&self, repository: &str) -> Result<String, ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.propose_worktree(repository)

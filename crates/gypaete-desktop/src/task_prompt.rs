@@ -213,13 +213,8 @@ impl WorktreePrompt {
     }
 
     /// The program it opens with, and its arguments; nothing for the shell.
-    /// Nothing in what it is asked is read as an option.
     pub(crate) fn program(&self) -> Vec<String> {
-        let mut program = self.runs.program();
-        if !program.is_empty() && !self.request.is_empty() {
-            program.extend(["--".to_owned(), self.request.clone()]);
-        }
-        program
+        self.runs.asking(&self.request)
     }
 
     /// The name as it is typed so far.

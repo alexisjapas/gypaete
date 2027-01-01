@@ -27,6 +27,12 @@ What is known of the reasons:
 - A topic is tied to a worktree by the name of its branch, or by the `Branch:`
   line of its file. Its stage and its steps move when somebody writes them.
 
+What is there since 2027-01-01, for the worktrees such an agent leaves: whether
+one is finished or was left unfinished, and the programs that have their folder
+there, read when the worktrees are listed. It tells that somebody is there, not
+which agent nor what it does. An agent that works there from another folder is
+only seen by what it runs and what it changes.
+
 ## To think about
 
 - For a worktree where something works unseen, a line that says what is

@@ -59,6 +59,13 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            if matches!(self.said, Some(Said::Clearing(_)))
+                && let key @ ("up" | "down") = event.keystroke.key.as_str()
+            {
+                self.step_through_boxes(key == "down", cx);
+                cx.stop_propagation();
+                return;
+            }
             // Space is for the box, where there is one to tick.
             if event.keystroke.key == "space" && !held.modified() && self.toggle_box(cx) {
                 cx.stop_propagation();
@@ -71,6 +78,9 @@ impl Workspace {
                 self.answer(agreed, window, cx);
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.said.is_none() && self.writes_what_is_told(&event.keystroke.key, window, cx) {
             return;
         }
         // While a name is asked for, every key is for its prompt.

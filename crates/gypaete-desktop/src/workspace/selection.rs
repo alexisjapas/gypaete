@@ -44,6 +44,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_tab_asking(place, runs, "", window, cx);
+    }
+
+    /// The same, for an agent that is asked something as it starts; nothing
+    /// for an empty request.
+    pub(super) fn open_tab_asking(
+        &mut self,
+        place: &Place,
+        runs: &Runs,
+        request: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.is_missing(place) {
             self.select_place(place.clone(), window, cx);
             return;
@@ -68,7 +81,7 @@ impl Workspace {
         self.place = place.clone();
         let create = CreateSession {
             cwd,
-            ..session_to_create(&runs.program())
+            ..session_to_create(&runs.asking(request))
         };
         self.start(create, None, window, cx);
     }
@@ -316,7 +329,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let places = places::places(&self.rows());
+        let places = places::places(&self.rows_shown());
         let current = places.iter().position(|place| *place == self.place);
         if let Some(next) = neighbour(places.len(), current, step) {
             self.select_place(places[next].clone(), window, cx);
@@ -454,6 +467,9 @@ impl Workspace {
         }
         // What is typed goes to what is shown, unless the window is asking
         // something: the answer has the keys until it is given.
+        if self.keep_what_is_told(window, cx) {
+            return;
+        }
         let asking = self.prompt.is_some()
             || self.naming.is_some()
             || self.renaming.is_some()

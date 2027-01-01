@@ -22,6 +22,7 @@ use super::list::{tie, tree_line};
 use super::look::{
     Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
+use super::repositories::Removing;
 use super::{End, Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
@@ -1235,7 +1236,7 @@ impl Workspace {
         if self.is_alone(picks, &going) && !self.goes_in_turn(picks, &going) {
             let (name, head) = (going[0].name.clone(), going[0].head.clone());
             let delete = picks.delete_branches;
-            self.remove_worktree(repository, name, Some(head), delete, window, cx);
+            self.remove_worktree(repository, name, Removing::Merge(head), delete, window, cx);
             return;
         }
         if !has_check {

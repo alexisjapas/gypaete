@@ -30,9 +30,9 @@ use std::time::Duration;
 use gypaete_agents::{Agent, review};
 use gypaete_client::{
     AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
-    JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession,
-    Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
-    replace_daemon,
+    JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, Remains, SessionId, SessionInfo,
+    StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of,
+    daemon_program, replace_daemon,
 };
 use gypaete_daemon::{
     Daemon, DaemonConfig, DaemonError, GhCli, GitCli, LeakTools, ProcessLauncher, Report,
@@ -1355,12 +1355,14 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
                 .map(together_in_words)
                 .or_else(|| worktree.update.as_ref().and_then(update_in_words))
                 .or_else(|| worktree.readiness.as_ref().map(readiness_in_words))
+                .or_else(|| remains_in_words(worktree.remains.as_ref()?, &there))
                 .or_else(|| parted_in_words(&worktree.mains))
                 .unwrap_or_default(),
         ]
     }));
     if worktrees.iter().any(|worktree| {
         worktree.readiness.is_some()
+            || worktree.remains.is_some()
             || worktree.update.is_some()
             || worktree.together.is_some()
             || parted_in_words(&worktree.mains).is_some()
@@ -1424,6 +1426,37 @@ fn parted_in_words(mains: &[OtherMain]) -> Option<String> {
         })
         .collect();
     (!parted.is_empty()).then(|| parted.join(", "))
+}
+
+/// What is left in a worktree that nobody said to be ready: nothing while
+/// somebody may be at work there, unless its work is merged.
+fn remains_in_words(remains: &Remains, sessions: &[&str]) -> Option<String> {
+    let is_ours = |id: &SessionId| sessions.contains(&id.as_str());
+    let others: Vec<&str> = remains
+        .programs
+        .iter()
+        .filter(|program| !program.session.as_ref().is_some_and(is_ours))
+        .map(|program| program.name.as_str())
+        .collect();
+    if remains.is_finished() {
+        return Some(match others[..] {
+            [] if remains.lately => "merged, changed a moment ago".to_owned(),
+            [] => "merged".to_owned(),
+            _ => format!("merged, still in use by {}", others.join(", ")),
+        });
+    }
+    if remains.lately || !others.is_empty() || !sessions.is_empty() {
+        return None;
+    }
+    let files = match remains.files {
+        1 => "1 file not committed".to_owned(),
+        files => format!("{files} files not committed"),
+    };
+    Some(match (remains.commits, remains.files) {
+        (_, 0) => format!("left unfinished: {}", commits(remains.commits)),
+        (0, _) => format!("left unfinished: {files}"),
+        _ => format!("left unfinished: {}, {files}", commits(remains.commits)),
+    })
 }
 
 fn readiness_in_words(readiness: &Readiness) -> String {
@@ -1759,7 +1792,7 @@ mod logger {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Exit, TogetherMember};
+    use gypaete_client::{Exit, ProgramThere, TogetherMember};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -2079,6 +2112,44 @@ app         wren      wren    -         /data/wren   to update after ibex
             ready.starts_with("Gypaete runs the tests again now."),
             "{ready}"
         );
+    }
+
+    #[test]
+    fn what_is_left_in_a_worktree_is_said_unless_somebody_may_work_there() {
+        let left = |commits, files| Remains {
+            commits,
+            files,
+            ..Remains::default()
+        };
+        let said = |remains: &Remains| remains_in_words(remains, &[]);
+        assert_eq!(said(&left(0, 0)).as_deref(), Some("merged"));
+        assert_eq!(
+            said(&left(2, 1)).as_deref(),
+            Some("left unfinished: 2 commits, 1 file not committed")
+        );
+        assert_eq!(
+            said(&left(1, 0)).as_deref(),
+            Some("left unfinished: 1 commit")
+        );
+        let program = |session: Option<&str>| ProgramThere {
+            name: "cargo".to_owned(),
+            session: session.map(SessionId::new),
+        };
+        let busy = |remains, session| Remains {
+            programs: vec![program(session)],
+            ..remains
+        };
+        assert_eq!(
+            said(&busy(left(0, 0), None)).as_deref(),
+            Some("merged, still in use by cargo")
+        );
+        assert_eq!(said(&busy(left(2, 1), None)), None);
+        // What runs in a session of the worktree is not somebody else.
+        assert_eq!(
+            remains_in_words(&busy(left(0, 0), Some("4")), &["4"]).as_deref(),
+            Some("merged")
+        );
+        assert_eq!(remains_in_words(&left(2, 1), &["4"]), None);
     }
 
     #[test]

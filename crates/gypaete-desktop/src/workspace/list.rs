@@ -16,6 +16,7 @@ use super::look::{
     TERMINALS, TEXT_SIZE, Tip, arrow, gold_count, mark_color, plus, small, small_said, touched,
 };
 use super::project::NAME_PADDING;
+use super::remains::TAKE_UP;
 use super::together::{self, Thread};
 use super::{DaemonBuild, End, ListEdge, Workspace, order, remotes};
 use crate::drawn::Named as _;
@@ -256,6 +257,9 @@ impl Workspace {
         if let Some(words) = self.mains_in_words(place, tabs) {
             return Some(words);
         }
+        if let Some(words) = self.remains_in_words(place) {
+            return Some(words);
+        }
         let readiness = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref());
@@ -402,14 +406,19 @@ impl Workspace {
             .pt(above)
             .pb(under);
         list = self.notes_the_pointer(Self::takes_places(list, cx), cx);
-        let rows = self.rows();
+        let rows = self.rows_shown();
         if look.folded {
             return list
                 .children(self.folded_list(rows, look, window, cx))
                 .child(self.empty_part_of_the_list(look, cx));
         }
         for (index, row) in rows.into_iter().enumerate() {
-            if matches!(&row, Row::Worktree(line) if self.is_folded(&line.place.repository)) {
+            let of = match &row {
+                Row::Worktree(line) => &line.place.repository,
+                Row::Finished { repository, .. } => repository,
+                _ => "",
+            };
+            if self.is_folded(of) {
                 continue;
             }
             let onto = self.repository_at(&row).map(str::to_owned);
@@ -417,6 +426,7 @@ impl Workspace {
                 Row::Terminals | Row::Separator => (false, false),
                 Row::Repository { .. } => (true, false),
                 Row::Worktree(line) => (false, line.last),
+                Row::Finished { last, .. } => (false, *last),
             };
             let onto_worktree = self.worktree_at(&row);
             let own = match &row {
@@ -450,6 +460,13 @@ impl Workspace {
                     .repository_row(index, name, listed, look, cx)
                     .into_any_element(),
                 Row::Worktree(line) => self.place_row(index, &line, look, cx).into_any_element(),
+                Row::Finished {
+                    repository,
+                    places,
+                    last,
+                } => self
+                    .finished_row(index, &repository, &places, last, look, cx)
+                    .into_any_element(),
             };
             let line = div().flex_shrink_0().child(line);
             let line = self.gives_its_place(line, onto.as_deref(), ends, look, cx);
@@ -469,6 +486,7 @@ impl Workspace {
             Row::Terminals | Row::Separator => return order.first().copied(),
             Row::Repository { name, .. } => name.as_str(),
             Row::Worktree(line) => line.place.repository.as_str(),
+            Row::Finished { repository, .. } => repository.as_str(),
         };
         let known = order.iter().find(|known| **known == name);
         known.or(order.last()).copied()
@@ -482,6 +500,7 @@ impl Workspace {
         let (repository, name) = match row {
             Row::Terminals | Row::Separator => (self.repository_at(row)?, ""),
             Row::Repository { name, .. } => (name.as_str(), ""),
+            Row::Finished { repository, .. } => return self.last_worktree_of(repository),
             Row::Worktree(Line { place, .. }) => {
                 (place.repository.as_str(), place.worktree.as_str())
             }
@@ -614,7 +633,7 @@ impl Workspace {
         // above and below.
         let brand = Self::brand_width(self.has_pill());
         let footer = footer_in_words(window);
-        let rows = self.rows();
+        let rows = self.rows_shown();
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
@@ -625,6 +644,10 @@ impl Workspace {
                         + px(4. + 20. + 18.);
                 }
                 Row::Terminals => (Place::default(), None),
+                Row::Finished { places, .. } => {
+                    let wide = |words: &Voices, weight| wide(words, TEXT_FONT, weight, TEXT_SIZE);
+                    return Self::width_of_finished(places.len(), wide, small);
+                }
                 Row::Worktree(line) => (line.place.clone(), line.listed),
             };
             let further = match row {
@@ -674,6 +697,11 @@ impl Workspace {
             let join = self.words_of_join(&place).map_or(Pixels::ZERO, |words| {
                 small(&Voices::ours(words)) + px(16. + 9.)
             });
+            let take_up = if self.can_take_up(&place) {
+                small(&Voices::ours(TAKE_UP)) + px(16. + 9.)
+            } else {
+                Pixels::ZERO
+            };
             (name + distance).max(badge)
                 + count
                 + tie
@@ -681,6 +709,7 @@ impl Workspace {
                 + end
                 + together
                 + join
+                + take_up
                 + px(16. + 20. + 16. + 9.)
         });
         lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
@@ -878,6 +907,7 @@ impl Workspace {
         );
         let together = self.group_button(index, place, selected, look, cx);
         let join = self.join_button(index, place, selected, look, cx);
+        let take_up = self.take_up_button(index, place, selected, look, cx);
         let thread_of_place = self.thread_of(place);
         let lit = self.is_lit(place);
         let bold = selected || waiting;
@@ -989,6 +1019,7 @@ impl Workspace {
             .children(end)
             .children(together)
             .children(join)
+            .children(take_up)
             .children(noted)
             // A terminal outside of the repositories is opened from its
             // line, on its computer.

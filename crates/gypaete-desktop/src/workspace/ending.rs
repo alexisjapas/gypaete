@@ -2,12 +2,15 @@
 //! with git itself, and how it goes then, with its tabs.
 
 use gpui::{ClickEvent, Context, Div, ElementId, Stateful, Window, div, prelude::*};
-use gypaete_client::{AgentInfo, Review, ReviewStep, SessionId, SessionInfo, WorktreeInfo};
+use gypaete_client::{
+    AgentInfo, Readiness, Review, ReviewStep, SessionId, SessionInfo, WorktreeInfo,
+};
 
 use super::look::{
     BEING_REVIEWED, Look, MERGE, MERGES_ONCE_REVIEWED, REVIEW, Tip, small, touched,
     under_the_pointer,
 };
+use super::repositories::Removing;
 use super::{Said, Workspace};
 use crate::drawn::Named as _;
 use crate::marks;
@@ -23,7 +26,8 @@ use crate::zoom::px;
 pub(crate) enum End {
     /// Its work is ready to be merged.
     Ready,
-    /// Its work was said to be ready, and the main working tree has it.
+    /// The main working tree has its work, whoever merged it, and nobody is
+    /// seen at work there.
     Merged,
     /// It was removed with git itself: only its tabs are left.
     Removed,
@@ -49,11 +53,13 @@ impl Workspace {
         }
         let end = match self.worktree(place) {
             Some(worktree) => {
-                let readiness = worktree.readiness.as_ref()?;
-                if readiness.is_merged() {
-                    Some(End::Merged)
+                let readiness = worktree.readiness.as_ref();
+                let is = |so: fn(&Readiness) -> bool| readiness.is_some_and(so);
+                if is(Readiness::is_merged) || self.is_merged_by_git(place) {
+                    // Nobody is to lose the folder they work in.
+                    (!self.others_may_work_in(place)).then_some(End::Merged)
                 } else {
-                    readiness.is_ready().then_some(End::Ready)
+                    is(Readiness::is_ready).then_some(End::Ready)
                 }
             }
             None => self
@@ -119,6 +125,7 @@ impl Workspace {
     /// changed since.
     pub(super) fn withdraw_what_goes_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.withdraw_what_is_merged(window, cx);
+        self.withdraw_what_is_cleared(window, cx);
         let Some(Said::Ending {
             repository,
             worktree,
@@ -157,11 +164,20 @@ impl Workspace {
                 self.merge_with_main(repository, worktree, head, delete_branch, window, cx);
             }
             Some(End::Ready) => {
-                let merge = Some(head);
-                self.remove_worktree(repository, worktree, merge, delete_branch, window, cx);
+                let how = Removing::Merge(head);
+                self.remove_worktree(repository, worktree, how, delete_branch, window, cx);
             }
             Some(End::Merged) => {
-                self.remove_worktree(repository, worktree, None, delete_branch, window, cx);
+                // A daemon that is older than this window does not tell.
+                let place = Place::new(&repository, &worktree);
+                let how = match self
+                    .worktree(&place)
+                    .and_then(|known| known.remains.as_ref())
+                {
+                    Some(_) => Removing::Finished(head),
+                    None => Removing::Asked,
+                };
+                self.remove_worktree(repository, worktree, how, delete_branch, window, cx);
             }
             Some(End::Removed) => {
                 let (active, inactive) = self.inside(&repository, &worktree);

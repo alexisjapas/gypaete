@@ -10771,7 +10771,7 @@ fn a_finished_worktree_is_only_removed_while_nobody_is_seen_there() {
         assert!(refusal.message.contains(why), "{refusal:?}");
         assert!(fix.exists());
     };
-    refused(&mut client, &head, "work that is not merged");
+    refused(&mut client, &head, "commits that are not merged");
     git(&app, &["merge", "--quiet", "fix"]);
     refused(&mut client, "1090fda", "another commit");
 
@@ -10795,7 +10795,7 @@ fn a_finished_worktree_is_only_removed_while_nobody_is_seen_there() {
 
     // Something changed since it was listed.
     std::fs::write(fix.join("notes"), "more\n").expect("write a file");
-    refused(&mut client, &head, "work that is not merged");
+    refused(&mut client, &head, "work that is not committed");
     std::fs::remove_file(fix.join("notes")).expect("removed");
     let index = git(&fix, &["rev-parse", "--absolute-git-dir"]) + "/index";
     std::fs::File::open(index)

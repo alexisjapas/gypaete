@@ -64,7 +64,7 @@ impl Help {
 
 impl Workspace {
     /// The branch the main working tree of a repository has checked out.
-    fn base_of(&self, repository: &str) -> String {
+    pub(super) fn base_of(&self, repository: &str) -> String {
         self.worktree(&Place::new(repository, ""))
             .map(|main| main.branch.clone())
             .filter(|branch| !branch.is_empty())
