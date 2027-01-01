@@ -3,12 +3,14 @@
 //!
 //! The only program of Gypaete with an engine that recognizes speech, and
 //! the only one that opens a microphone: when its user presses Enter in its
-//! terminal, and until they press it again. What it hears stays in memory,
-//! for as long as it takes to write it. It is what `gypaete voice` runs.
+//! terminal, or dictates in the window, and until they say that they are
+//! done. What it hears stays in memory, for as long as it takes to write it.
+//! It is what `gypaete voice` runs, and what the window does.
 
 mod engine;
 mod models;
 mod record;
+mod serve;
 mod store;
 mod trial;
 
@@ -23,6 +25,7 @@ use gypaete_proto::local::data_dir_from_env;
 use crate::engine::Recognizer;
 use crate::models::{Model, size};
 use crate::record::Recording;
+use crate::serve::Serves;
 use crate::store::Store;
 use crate::trial::{Contender, Heard, Trial};
 
@@ -66,6 +69,16 @@ fn main() -> ExitCode {
         ["remove", names @ ..] if !names.is_empty() => {
             named(names).and_then(|models| remove(&store, &models))
         }
+        // What the window asks: it is not for a terminal, nor in the usage.
+        ["list"] => {
+            println!("{}", serve::list(&store));
+            Ok(())
+        }
+        ["fetch", name] => {
+            models::find(name).and_then(|model| serve::fetch(&store, model, &mut io::stdout()))
+        }
+        ["serve", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
+            .and_then(|asked| serve_the_window(&store, asked)),
         ["try", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
             .and_then(|asked| try_models(&store, &asked)),
         [] | ["help" | "-h" | "--help"] => {
@@ -213,6 +226,27 @@ impl Asked {
         }
         Ok(asked)
     }
+}
+
+/// Writes what the window has it listen to, with the model it names.
+fn serve_the_window(store: &Store, asked: Asked) -> Result<(), String> {
+    let [name] = asked.models.as_slice() else {
+        return Err("`serve` takes the name of a model".to_owned());
+    };
+    let model = models::find(name)?;
+    let path = store
+        .path(model)
+        .ok_or_else(|| format!("{} is not on this computer", model.title))?;
+    let serves = Serves {
+        path: std::env::var_os("PATH").unwrap_or_default(),
+        language: asked.language,
+        words: asked.words,
+    };
+    serves.run(
+        move || Recognizer::load(&path, asked.processor),
+        io::BufReader::new(io::stdin()),
+        &mut io::stdout(),
+    )
 }
 
 fn try_models(store: &Store, asked: &Asked) -> Result<(), String> {
