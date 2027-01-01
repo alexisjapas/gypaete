@@ -262,3 +262,27 @@ fn work_that_was_left_is_taken_up_by_an_agent_that_is_told_of_it() {
     });
     assert!(!is_drawn(&mut harness, &button));
 }
+
+/// Another computer has the repository too: the finished ones stay under the
+/// main working tree they are of.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_finished_stays_with_the_main_working_tree_of_its_computer() {
+    let (mut harness, _) = left_behind();
+    harness.act(|window, _, cx| {
+        let there = gypaete_client::WorktreeInfo {
+            repository: "desktop/app".to_owned(),
+            branch: "main".to_owned(),
+            ..gypaete_client::WorktreeInfo::default()
+        };
+        window.worktrees.push(there);
+        let same = ("desktop/app".to_owned(), "app".to_owned());
+        window.others.same.extend([same]);
+        cx.notify();
+    });
+    harness.draw();
+    let finished = harness.part("finished:app");
+    let there = harness.part(&place("desktop/app", ""));
+    assert!(finished.bottom() <= there.top(), "{finished:?} {there:?}");
+    harness.picture("remains-two-computers");
+}

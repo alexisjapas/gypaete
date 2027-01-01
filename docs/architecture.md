@@ -775,17 +775,17 @@ client.
   another computer. `window.json` keeps these names: what it has without a
   computer is of this one, as before.
   A repository of another computer with a first commit in common with one of
-  this computer is shown under it, the one of the same name first; its main
-  working tree is that of this computer. A computer whose connection is lost
+  this computer is shown under it, the one of the same name first: its main
+  working tree, whether anything runs there or not, then its worktrees, which
+  are tied to it. In the folded list that main working tree has a square as
+  small as those of worktrees. A computer whose connection is lost
   keeps its lines as they were, and is tried again only when the link hears
   it on the local network, when the link has a connection to it, when it is
   connected again after it was disconnected, when the link starts again, or
-  when the user clicks on something of it. The main working tree of the
-  other computer has a line of its own once the two main branches parted.
-  What waits on every computer is in one panel. The window tells of the
-  other computers too when no icon does. Opened on a session of another
-  computer, as the icon does, it shows that session once its computer
-  answers.
+  when the user clicks on something of it. What waits on every computer is in
+  one panel. The window tells of the other computers too when no icon does.
+  Opened on a session of another computer, as the icon does, it shows that
+  session once its computer answers.
 - **In the icon.** `gypaete-tray` holds a connection per paired computer in
   the same way: the names, how a computer is reached and what makes it worth
   trying again are in `gypaete-client`, for the window and the icon. It

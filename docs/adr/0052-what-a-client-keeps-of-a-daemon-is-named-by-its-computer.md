@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-25
+- Note: since 2027-01-01 the main working tree of another computer always has
+  its line in the window, and no longer only when the two main branches parted:
+  work is started there
 - Refines: [ADR-0018](0018-git-is-the-record-of-worktrees.md),
   [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md),
   [ADR-0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md),

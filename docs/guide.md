@@ -208,7 +208,8 @@ by side.
   It is told by Claude Code only: another agent is shown as at work.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
-  be merged. Beside its name are how many working trees it hides and, if you
+  be merged. One that two computers have is active when it is on either, and
+  folds whole. Beside its name are how many working trees it hides and, if you
   folded it while an agent works or waits there, that agent's mark. Its `+`
   stays. A click on the small arrow before its name folds or unfolds it. What
   you choose lasts until
@@ -1018,8 +1019,10 @@ gypaete computer relays set https://relay.example.org public
 Once they are paired, the window of each shows the other too:
 
 - A repository that both have, one with the same first commit, is shown once,
-  under the name this computer gives it. The worktrees of the other computer
-  come below those of this one, with its name at the end of their line. A
+  under the name this computer gives it. Below the worktrees of this computer
+  come the main branch of the other one, as soon as it is connected, and its
+  worktrees, with its name at the end of their line. A click on that main
+  branch offers a terminal or an agent there, as on the one of this computer. A
   repository only the other has is shown with its name beside.
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on

@@ -174,14 +174,18 @@ impl Workspace {
                 } else {
                     Row::Worktree(line.clone())
                 });
-                let cell = self.place_cell(cells, line, look, cx);
+                let is_first = first.as_ref() == Some(&line.place);
+                let cell = self.place_cell(cells, line, is_first, look, cx);
                 let cell = div().relative().flex_shrink_0().child(cell);
                 let cell = self.gives_its_place_among(cell, onto, cx);
                 if line.place.is_attached() {
                     let shown = self.landing_beside(&line.place, true, look);
                     attached.push(cell.children(shown).into_any_element());
-                } else {
+                } else if first.as_ref() == Some(&line.place) {
                     main = Some(cell.into_any_element());
+                } else {
+                    // That of another computer is among what is under it.
+                    attached.push(cell.into_any_element());
                 }
                 cells += 1;
             }
@@ -358,13 +362,14 @@ impl Workspace {
         &self,
         index: usize,
         line: &Line,
+        is_first: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = look.colors;
         let place = &line.place;
         let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
-        let name = name_of_line(place, worktree);
+        let name = self.name_with_its_computer(line);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         let mark = self.mark_of(place, &tabs);
         let selected = self.shows_place(place);
@@ -387,11 +392,11 @@ impl Workspace {
             Some(worktree) => self.actions_of_worktree(worktree, self.agents_of(&place.repository)),
             None => menu::to_start(place, self.agents_of(&place.repository)),
         };
-        // A worktree is smaller than the working tree it is attached to.
-        let (cell, side, corner) = if place.is_attached() {
-            (SMALL_CELL, SMALL_MARK.on_screen(), px(5.))
-        } else {
+        // What is under the main working tree of this computer is smaller.
+        let (cell, side, corner) = if is_first {
             (CELL, MAIN_MARK.on_screen().round(), px(8.))
+        } else {
+            (SMALL_CELL, SMALL_MARK.on_screen(), px(5.))
         };
         let to_show = place.clone();
         div()
@@ -417,6 +422,7 @@ impl Workspace {
             })
             .tooltip(Tip::of(tip, look))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.reach_again(&to_show.repository, window, cx);
                 this.visit(to_show.clone(), window, cx);
             }))
             .on_mouse_down(
@@ -446,7 +452,20 @@ impl Workspace {
             Some(Mark::Working) => 2,
             Some(Mark::Stopped) => 4,
             Some(_) => 3,
+            // Where work is started on another computer.
+            None if !place.is_attached() => 3,
             None => 5,
+        }
+    }
+
+    /// What the line of a place is called, and on which computer when it is
+    /// another one: nothing else says it in a folded list.
+    fn name_with_its_computer(&self, line: &Line) -> String {
+        let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
+        let name = name_of_line(&line.place, worktree);
+        match self.computer_label(&line.place.repository) {
+            Some(computer) => format!("{name} on {computer}"),
+            None => name,
         }
     }
 
@@ -466,10 +485,7 @@ impl Workspace {
             .collect();
         let names: Vec<String> = hidden
             .iter()
-            .map(|line| {
-                let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
-                name_of_line(&line.place, worktree)
-            })
+            .map(|line| self.name_with_its_computer(line))
             .collect();
         div()
             .id(("more-places", index))
