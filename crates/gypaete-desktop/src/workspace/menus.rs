@@ -126,6 +126,10 @@ impl Workspace {
             }
             Action::NewVersion { repository } => self.show_new_version(&repository, window, cx),
             Action::SetLeaks { repository, on } => self.set_leaks(repository, on, window, cx),
+            Action::Switch {
+                session,
+                conversation,
+            } => self.switch_session(&session, conversation, window, cx),
         }
     }
 

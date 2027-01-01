@@ -184,6 +184,9 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        if self.agents.iter().any(|agent| agent.converses) {
+            agents.push(self.conversations_setting(look, cx));
+        }
         let window = vec![
             self.frame_setting(look, cx),
             self.animations_setting(look, cx),
@@ -292,6 +295,28 @@ impl Workspace {
         }))
         .child(chooses().child(tick_box(look.moves, look)))
         .into_any_element()
+    }
+
+    fn conversations_setting(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let can = self.agents.iter().filter(|agent| agent.converses);
+        let can: Vec<&str> = can.map(|agent| agent.label.as_str()).collect();
+        let about = format!(
+            "On trial. {} starts without its terminal, and Gypaete draws what it says and does. A \
+             button shows its terminal.",
+            can.join(", ")
+        );
+        ticked_by_a_click(setting("Draw the conversation", about, look), look)
+            .id("conversations")
+            .named(&self.drawn, || "conversations".to_owned())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.set(
+                    |settings| settings.conversations = !settings.conversations,
+                    window,
+                    cx,
+                );
+            }))
+            .child(chooses().child(tick_box(settings::current(cx).conversations, look)))
+            .into_any_element()
     }
 
     fn fetches_setting(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {

@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Window, prelude::*};
-use gypaete_client::{CreateSession, SessionId};
+use gpui::{App, Context, Focusable as _, Window, prelude::*};
+use gypaete_client::{AgentInfo, CreateSession, SessionId, SessionInfo};
 
 use super::look::ALL_PROJECTS;
 use super::{Said, Selection, Shown, WINDOW_TITLE, Workspace, session_to_create};
-use crate::menu::Runs;
+use crate::menu::{Action, Runs};
 use crate::places::{self, Place};
 use crate::split::Zone;
 use crate::terminal_view::{Open, TerminalView};
@@ -267,10 +267,59 @@ impl Workspace {
             self.reach_again(session.as_str(), window, cx);
             return;
         }
-        let daemons = self.daemons();
-        let metrics = self.metrics.clone();
         let open = Open::Start(session.clone());
-        let view = cx.new(|cx| TerminalView::new(daemons, open, None, metrics, window, cx));
+        self.show_in_a_new_view(session, open, window, cx);
+    }
+
+    /// Whether the agent of a session can go on without its terminal, and
+    /// with it: what its computer says of it. The one that reviews the work
+    /// of another has its terminal.
+    pub(super) fn converses(&self, session: &SessionInfo) -> bool {
+        let agents = self.agents_of(&session.repository);
+        let can = |agent: &AgentInfo| agent.name == session.agent && agent.converses;
+        !session.is_reviewer() && agents.iter().any(can)
+    }
+
+    /// What its menu offers of it, when it can.
+    pub(super) fn to_switch(&self, session: &SessionInfo) -> Option<Action> {
+        let can = session.exit.is_none() && !session.stopped && self.converses(session);
+        can.then(|| Action::Switch {
+            session: session.id.clone(),
+            conversation: !session.conversation,
+        })
+    }
+
+    /// Has the agent of a session go on in its terminal, or without it. Its
+    /// program ends, and is started again with the same conversation.
+    pub(crate) fn switch_session(
+        &mut self,
+        session: &SessionId,
+        conversation: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.answers(session.as_str()) {
+            return;
+        }
+        let open = Open::Switch {
+            session: session.clone(),
+            conversation,
+            trusted: false,
+        };
+        self.select(session.clone(), window, cx);
+        self.show_in_a_new_view(session.clone(), open, window, cx);
+    }
+
+    /// Shows a session in a view that is not attached to it yet.
+    fn show_in_a_new_view(
+        &mut self,
+        session: SessionId,
+        open: Open,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (daemons, drawn) = (self.daemons(), (self.metrics.clone(), self.drawn.clone()));
+        let view = cx.new(|cx| TerminalView::new(daemons, open, None, drawn, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         self.views.insert(
             session,
@@ -441,10 +490,10 @@ impl Workspace {
             {
                 continue;
             }
-            let metrics = self.metrics.clone();
+            let drawn = (self.metrics.clone(), self.drawn.clone());
             let open = Open::Attach(session.clone());
             let daemons = daemons.clone();
-            let view = cx.new(|cx| TerminalView::new(daemons, open, None, metrics, window, cx));
+            let view = cx.new(|cx| TerminalView::new(daemons, open, None, drawn, window, cx));
             let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
             self.views.insert(
                 session,
@@ -476,7 +525,7 @@ impl Workspace {
             || (self.said.is_some() && !self.leaves_the_keys())
             || self.menu.is_some()
             || self.in_page();
-        let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());
+        let terminal = || Some(self.shown_view()?.focus_handle(cx));
         let focus = (!asking)
             .then(|| self.focus_of_side(cx).or_else(terminal))
             .flatten()

@@ -81,6 +81,14 @@ pub(crate) enum Align {
     Right,
 }
 
+/// Words as they were typed, where nothing is a mark.
+pub(crate) fn plain(text: &str) -> Words {
+    Words {
+        text: text.to_owned(),
+        parts: Vec::new(),
+    }
+}
+
 /// Cuts a text into its blocks.
 pub(crate) fn parse(text: &str) -> Vec<Block> {
     let mut reading = Reading::default();

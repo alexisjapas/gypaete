@@ -815,7 +815,12 @@ impl Workspace {
 
     /// The agents the computer of a name of the window offers.
     pub(crate) fn agents_of(&self, name: &str) -> &[AgentInfo] {
-        match computer_of(name) {
+        self.agents_on(computer_of(name))
+    }
+
+    /// The same, by the name of the computer: none for this one.
+    pub(super) fn agents_on(&self, computer: Option<&str>) -> &[AgentInfo] {
+        match computer {
             None => &self.agents,
             Some(computer) => self
                 .others

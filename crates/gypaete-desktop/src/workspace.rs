@@ -45,6 +45,7 @@ mod selection;
 mod settings_page;
 mod sheets;
 mod tabs;
+pub(crate) mod talk;
 mod together;
 mod updates;
 mod usage;
@@ -744,6 +745,7 @@ impl Workspace {
                 };
                 let place = Place::of(&info);
                 // What it did may be committed.
+                let comes_back = !info.stopped && before.is_some_and(|before| before.stopped);
                 let turned = before.is_some_and(|before| {
                     before.status == Status::Working && info.status != Status::Working
                 });
@@ -767,7 +769,9 @@ impl Workspace {
                 self.remember(info);
                 self.follow();
                 self.show_what_a_merge_started(window, cx);
-                if selected && stopped {
+                // One that goes on another way is stopped, then started
+                // again, and its view may have gone with the first.
+                if (selected && stopped) || comes_back {
                     self.show_selection(window, cx);
                 } else if selected {
                     self.show_title(window);
@@ -905,7 +909,7 @@ impl Workspace {
     /// repository a worktree is made of for it, when one is.
     fn start_for(
         &mut self,
-        create: CreateSession,
+        mut create: CreateSession,
         bench_typing: Option<u32>,
         making: Option<String>,
         window: &mut Window,
@@ -922,6 +926,11 @@ impl Workspace {
         if daemons.client(&computer).is_err() {
             return;
         }
+        create.conversation = settings::current(cx).conversations
+            && self
+                .agents_on(computer.name())
+                .iter()
+                .any(|agent| agent.converses && agent.program == create.program);
         self.leave_pages();
         // A worktree that is being made has no changes to be beside.
         if making.is_some() {
@@ -932,13 +941,13 @@ impl Workspace {
         // What is started has a page of its own, unless it is asked for
         // beside a terminal after this.
         self.starting_beside = None;
-        let metrics = self.metrics.clone();
+        let drawn = (self.metrics.clone(), self.drawn.clone());
         let view = cx.new(|cx| {
             TerminalView::new(
                 daemons,
                 Open::Create(Box::new(create), computer),
                 bench_typing,
-                metrics,
+                drawn,
                 window,
                 cx,
             )
@@ -1141,6 +1150,17 @@ impl Workspace {
                 }
                 // It may be that its directory is gone.
                 self.list_worktrees(window, cx);
+            }
+            ViewEvent::NotSwitched(reason) => {
+                let refusal = Said::Refusal {
+                    what: "The session goes on as it was".to_owned(),
+                    why: reason.clone(),
+                };
+                self.say(refusal, window, cx);
+            }
+            ViewEvent::ShowChanges => {
+                let place = self.place.clone();
+                self.open_review(&place, window, cx);
             }
             ViewEvent::BenchDone => {
                 self.report_metrics();

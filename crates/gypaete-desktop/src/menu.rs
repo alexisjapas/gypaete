@@ -199,6 +199,12 @@ pub(crate) enum Action {
     NewVersion {
         repository: String,
     },
+    /// Has the agent of a session go on in its terminal, or without it, as
+    /// a conversation that the window draws.
+    Switch {
+        session: SessionId,
+        conversation: bool,
+    },
     /// Has what a merge or a push of a repository would add looked at for
     /// what should not leave the computer, or not.
     SetLeaks {
@@ -277,6 +283,10 @@ impl Action {
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
             Self::SetLeaks { on: true, .. } => "Look for leaks before a merge or a push".to_owned(),
             Self::SetLeaks { on: false, .. } => "Stop looking for leaks".to_owned(),
+            Self::Switch {
+                conversation: true, ..
+            } => "Draw the conversation".to_owned(),
+            Self::Switch { .. } => "Show its terminal".to_owned(),
         }
     }
 
@@ -333,6 +343,7 @@ impl Action {
             Self::NewTab { .. }
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
+            | Self::Switch { .. }
             | Self::ShowChanges(_)
             | Self::Push { .. }
             | Self::Pull { .. }

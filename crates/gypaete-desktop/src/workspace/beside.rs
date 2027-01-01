@@ -6,8 +6,8 @@
 //! for both only has it.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, DragMoveEvent, EmptyView, FocusHandle, Pixels, Stateful,
-    Window, div, prelude::*,
+    AnyElement, ClickEvent, Context, Div, DragMoveEvent, EmptyView, FocusHandle, Focusable as _,
+    Pixels, Stateful, Window, div, prelude::*,
 };
 
 use super::look::{DIVIDER_WIDTH, Ground, Look, TEXT_SIZE, Tip, gold_count, touched};
@@ -224,8 +224,7 @@ impl Workspace {
             Some(Side::Sheet) => self.sheets.is_focused(window),
         };
         let terminal = self.shown_view();
-        let is_typed_into =
-            terminal.is_some_and(|view| view.read(cx).focus_handle.is_focused(window));
+        let is_typed_into = terminal.is_some_and(|view| view.focus_handle(cx).is_focused(window));
         if is_focused {
             self.beside.has_keys = true;
         } else if is_typed_into {

@@ -1,7 +1,7 @@
 //! What the keys do in the window, before the terminal that is shown has
 //! them.
 
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Context, Focusable as _, KeyDownEvent, Window};
 
 use super::{Said, Workspace};
 use crate::menu::Runs;
@@ -228,7 +228,7 @@ impl Workspace {
                     || self.focus_handle.is_focused(window)
                     || self
                         .shown_view()
-                        .is_some_and(|view| view.read(cx).focus_handle.is_focused(window)));
+                        .is_some_and(|view| view.focus_handle(cx).is_focused(window)));
             if terminal_has_keys && self.select_towards(zone, window, cx) {
                 cx.stop_propagation();
             }

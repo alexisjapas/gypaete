@@ -529,7 +529,8 @@ impl Workspace {
             .child(grip);
         if session.is_some() {
             let to_select = tab.clone();
-            let actions = menu::of_bar(tab);
+            let actions = session.and_then(|session| self.to_switch(session));
+            let actions: Vec<_> = actions.into_iter().chain(menu::of_bar(tab)).collect();
             let dragged = DraggedTab {
                 tab: tab.clone(),
                 whole: false,

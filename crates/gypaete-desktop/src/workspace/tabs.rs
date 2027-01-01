@@ -12,7 +12,7 @@ use gpui::{
 use gypaete_client::SessionId;
 
 use super::beside::Side;
-use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, Tip, plus, small};
+use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, Tip, button, plus, small};
 use super::panes::DraggedTab;
 use super::{End, Selection, Workspace};
 use crate::drawn::Named as _;
@@ -23,7 +23,7 @@ use crate::status::{self, Mark, READY_BUT_ANSWERED, READY_BUT_WAITS};
 use crate::theme::{TITLE_FONT, Words};
 use crate::voices::Voices;
 use crate::zoom::{Px, px};
-use crate::{menu, places};
+use crate::{menu, places, settings};
 
 /// Tabs that have less room than this next to the list keep it for
 /// themselves: what the list says already is not said again above them.
@@ -285,7 +285,8 @@ impl Workspace {
             let to_open = tab.id.clone();
             let is_selected =
                 !is_covered && shown_page.is_some_and(|shown| std::ptr::eq(shown, *page));
-            let actions = menu::of_tab(&tab.id, several);
+            let actions = self.to_switch(tab).into_iter();
+            let actions: Vec<_> = actions.chain(menu::of_tab(&tab.id, several)).collect();
             // Its mark is the only one: that of the title says the same.
             let label = SharedString::from(status::label_without_sign(tab).to_owned());
             // The model the agent runs, for an old one to be seen: said of
@@ -545,7 +546,50 @@ impl Workspace {
                     .text_color(colors.dim_on_stone),
             );
         }
-        bar.children(self.window_buttons(window.window_controls(), look))
+        bar.children(self.switch_button(look, cx))
+            .children(self.window_buttons(window.window_controls(), look))
+    }
+
+    /// What shows the terminal of an agent whose conversation is drawn, and
+    /// draws it again.
+    fn switch_button(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let colors = look.colors;
+        if self.is_side_whole() || self.project_open().is_some() {
+            return None;
+        }
+        let session = self.session(self.selected()?)?;
+        let action = self.to_switch(session)?;
+        let (words, tip) = if session.conversation {
+            ("Terminal", "Go on in the terminal of the agent")
+        } else if settings::current(cx).conversations {
+            ("Conversation", "Go on without the terminal of the agent")
+        } else {
+            return None;
+        };
+        let button = button("switch", "", false, look)
+            .named(&self.drawn, || "switch".to_owned())
+            .relative()
+            .px(px(10.))
+            .py(px(3.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .text_size(px(14.))
+            .tooltip(Tip::ours(tip.to_owned(), look))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.choose(action.clone(), window, cx);
+            }))
+            .child(self.sized_mark(MARK * 0.8, Mark::Program, colors.text, look))
+            .child(words);
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .pl(px(6.))
+                .pr(px(14.))
+                .child(button),
+        )
     }
 }
 

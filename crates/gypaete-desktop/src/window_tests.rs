@@ -19,6 +19,7 @@ mod review;
 mod reviewer;
 mod setup;
 mod sizes;
+mod talk;
 mod together;
 mod topics;
 mod updates;

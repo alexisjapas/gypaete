@@ -239,6 +239,18 @@ impl TextBox {
         self.changed(cx);
     }
 
+    /// Puts something in the place of what is written.
+    pub(crate) fn write(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text = Text::holding("");
+        self.text.insert(None, text);
+        self.changed(cx);
+    }
+
+    /// Changes what is said in an empty one.
+    pub(crate) fn hint(&mut self, hint: impl Into<SharedString>) {
+        self.hint = hint.into();
+    }
+
     /// Takes the colors of this frame.
     pub(crate) fn fit(&mut self, inks: Inks) {
         self.inks = inks;

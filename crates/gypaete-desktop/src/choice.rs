@@ -205,6 +205,7 @@ mod tests {
             installed: true,
             offered,
             takes_a_request: name != "vibe",
+            converses: name == "claude",
             models,
             ..AgentInfo::default()
         }

@@ -169,6 +169,22 @@ impl Render for Dragged {
 }
 
 impl Look {
+    /// For a part of the window that draws itself. `turn` is how far what
+    /// turns is, from 0 to 1.
+    pub(super) fn of(window: &Window, turn: f32, cx: &App) -> Self {
+        let theme = theme::current(cx);
+        let settings = settings::current(cx);
+        Self {
+            theme,
+            colors: theme.colors(),
+            compact: window.viewport_size().height < COMPACT_HEIGHT,
+            folded: false,
+            around: Around::of(window, settings.frame, cx),
+            moves: settings.animations,
+            turn,
+        }
+    }
+
     /// How high what is above the terminal is.
     pub(super) fn tabs_height(self) -> Pixels {
         if self.compact {
@@ -496,20 +512,11 @@ impl Workspace {
 impl Workspace {
     /// The colors and the room there is, for the window as it is now.
     pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
-        let theme = theme::current(cx);
-        let settings = settings::current(cx);
+        let moves = settings::current(cx).animations;
+        let turn = if moves { self.turn(cx) } else { 0. };
         Look {
-            theme,
-            colors: theme.colors(),
-            compact: window.viewport_size().height < COMPACT_HEIGHT,
             folded: self.panel.is_folded(),
-            around: Around::of(window, settings.frame, cx),
-            moves: settings.animations,
-            turn: if settings.animations {
-                self.turn(cx)
-            } else {
-                0.
-            },
+            ..Look::of(window, turn, cx)
         }
     }
 }

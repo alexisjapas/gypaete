@@ -10,7 +10,7 @@ use gpui::{
     MouseDownEvent, Pixels, SharedString, Subscription, Window, anchored, deferred, div, point,
     prelude::*,
 };
-use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
+use gypaete_client::{AgentChoice, ClientError, CreateSession, ErrorCode, Proposal, SessionInfo};
 use gypaete_term::GridSize;
 
 use super::look::{Look, button, small};
@@ -18,12 +18,12 @@ use super::menus::menu_box;
 use super::questions::box_inks;
 use super::{Menu, Said, Workspace, session_to_create};
 use crate::choice::{self, Part};
-use crate::describe;
 use crate::drawn::Named as _;
 use crate::marks;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::zoom::{Px, px};
+use crate::{describe, settings};
 
 /// How much of what the new agent is asked is shown at first, in
 /// characters, and how high all of it can be before it is scrolled.
@@ -603,6 +603,8 @@ impl Workspace {
             proposal: id,
             choice: Some(choice.clone()),
             program: agent.map(|agent| agent.program.clone()).unwrap_or_default(),
+            conversation: settings::current(cx).conversations
+                && agent.is_some_and(|agent| agent.converses),
             // As that of the agent that proposed it, until it is shown.
             size: by.size.unwrap_or_default(),
             ..session_to_create(&[])
@@ -611,8 +613,18 @@ impl Workspace {
             // The directory is that of the proposal, there.
             create.cwd.clear();
         }
-        let starting =
-            cx.background_spawn(async move { daemons.create_session(&computer, create) });
+        let starting = cx.background_spawn(async move {
+            match daemons.create_session(&computer, create.clone()) {
+                // Nobody said that its files can be trusted, and nobody
+                // is there to be asked: in its terminal, the agent asks
+                // it.
+                Err(ClientError::Refused(refusal)) if refusal.code == ErrorCode::NotTrusted => {
+                    create.conversation = false;
+                    daemons.create_session(&computer, create)
+                }
+                started => started,
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let started = starting.await;
             let _ = this.update_in(cx, |this, window, cx| {

@@ -13,23 +13,25 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    Font, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, SharedString, Subscription, Task, UTF16Selection, Window, div,
-    font, prelude::*,
+    App, Bounds, ClickEvent, ClipboardItem, Context, Div, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, Font, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Subscription, Task,
+    UTF16Selection, Window, div, font, prelude::*,
 };
 use gypaete_client::{
-    ClientError, CreateSession, Holding, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
-    StartSession,
+    ClientError, CreateSession, ErrorCode, Holding, RemoteEvent, RemoteTerminal, SessionId,
+    SessionInfo, StartSession, SwitchSession,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
 use gypaete_term::{GridSize, Modes, Snapshot};
 
 use self::selecting::{Selecting, Target};
 use crate::computers::{Computer, Daemons};
+use crate::drawn::{Drawn, Named as _};
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
-use crate::theme;
+use crate::theme::{self, Words as _};
+use crate::workspace::talk::{TalkEvent, TalkView};
 use crate::zoom::{Px, px};
 
 /// Monospace fonts tried in order when `GYPAETE_FONT` is not set. A bundled
@@ -53,6 +55,10 @@ pub(crate) const PADDING: Px = Px(12.);
 /// The height of the line that says, at the bottom of the view, that its
 /// session is used from another window.
 pub(crate) const AWAY_LINE: Px = Px(26.);
+/// What is at stake when the files of a project are trusted.
+const TRUST: &str = "An agent runs what the settings of a project say, such as its hooks. In its \
+                     terminal it asks this by itself the first time; as a conversation it does \
+                     not, so Gypaete asks it, once for each project.";
 const AWAY: &str = "Has the size of another window. Click or type to use it here.";
 
 /// Delay between two characters typed by `--bench-typing`: long enough for
@@ -76,6 +82,14 @@ pub(crate) enum Open {
     /// A session that is stopped: it is started again, in a terminal of
     /// the size of the view, which then shows it.
     Start(SessionId),
+    /// A session whose agent is to go on in its terminal, or without it
+    /// (ADR 0070): `conversation` is which, and `trusted` whether the user
+    /// said that the files of the project can be trusted.
+    Switch {
+        session: SessionId,
+        conversation: bool,
+        trusted: bool,
+    },
 }
 
 /// What a view tells whoever holds it.
@@ -87,6 +101,10 @@ pub(crate) enum ViewEvent {
     Started(Box<SessionInfo>),
     /// The view cannot show its session; it shows why instead.
     Failed(String),
+    /// The session goes on as it was: why it could not be switched.
+    NotSwitched(String),
+    /// The user wants to see what changed where the session works.
+    ShowChanges,
     /// `--bench-typing` has typed its last character.
     BenchDone,
 }
@@ -98,14 +116,21 @@ enum State {
     Unstarted(Open),
     /// The daemon was asked for the session and has not answered yet.
     Opening,
-    Attached(RemoteTerminal),
+    Attached(Rc<RemoteTerminal>),
     Failed(String),
+    /// An agent without its terminal does not ask whether the files of a
+    /// project can be trusted, and runs what they say: it is asked here,
+    /// once for each project, before this is done.
+    Untrusted(Open),
 }
 
 pub(crate) struct TerminalView {
     /// What the session is asked of: the daemon of its computer.
     daemons: Daemons,
     state: State,
+    /// What is drawn in the place of a terminal, for a session whose agent
+    /// runs without one.
+    talk: Option<(Entity<TalkView>, Subscription)>,
     /// The session, as the window names it, once the view opened it.
     session: Option<SessionId>,
     /// Asks the daemon for the session, then hands over what the session
@@ -154,6 +179,8 @@ pub(crate) struct TerminalView {
     /// What tells the view that the focus moved.
     _focus: [Subscription; 3],
     pub(crate) metrics: SharedMetrics,
+    /// Where the parts of the window were drawn.
+    drawn: Drawn,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: Pixels,
 }
@@ -167,7 +194,7 @@ impl TerminalView {
         daemons: Daemons,
         open: Open,
         bench_typing: Option<u32>,
-        metrics: SharedMetrics,
+        (metrics, drawn): (SharedMetrics, Drawn),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -180,6 +207,7 @@ impl TerminalView {
         let mut view = Self {
             daemons,
             state: State::Opening,
+            talk: None,
             session: None,
             session_task: None,
             bench_typing,
@@ -209,11 +237,12 @@ impl TerminalView {
             told_focus: false,
             _focus: focus,
             metrics,
+            drawn,
             scroll_remainder: px(0.),
         };
         match open {
             Open::Attach(session) => view.open(Open::Attach(session), window, cx),
-            open @ (Open::Create(..) | Open::Start(_)) => view.state = State::Unstarted(open),
+            open => view.state = State::Unstarted(open),
         }
         view
     }
@@ -230,6 +259,12 @@ impl TerminalView {
             State::Failed(reason) => Some(reason),
             _ => None,
         }
+    }
+
+    /// The conversation it shows, if it is not a terminal.
+    #[cfg(test)]
+    pub(crate) fn talk(&self) -> Option<&Entity<TalkView>> {
+        self.talk.as_ref().map(|(talk, _)| talk)
     }
 
     /// How wide and how high a cell of its grid is, in pixels, once it was
@@ -249,7 +284,7 @@ impl TerminalView {
         self.daemons = daemons;
         self.held = self
             .terminal()
-            .map(RemoteTerminal::holding)
+            .map(|terminal| terminal.holding())
             .unwrap_or_default();
         if let Some(session) = self.session().cloned() {
             self.open(Open::Attach(session), window, cx);
@@ -282,7 +317,7 @@ impl TerminalView {
                 let open = open.clone();
                 self.open(open, window, cx);
             }
-            State::Opening | State::Failed(_) => {}
+            State::Opening | State::Failed(_) | State::Untrusted(_) => {}
         }
     }
 
@@ -305,7 +340,7 @@ impl TerminalView {
     fn keeps_mouse(&self, held: gpui::Modifiers) -> bool {
         let modes = self
             .terminal()
-            .map_or_else(Modes::default, RemoteTerminal::modes);
+            .map_or_else(Modes::default, |terminal| terminal.modes());
         held.shift || !modes.intersects(Modes::MOUSE)
     }
 
@@ -326,10 +361,12 @@ impl TerminalView {
         // listens on the UI thread.
         let (sender, events) = async_channel::unbounded();
         let daemons = self.daemons.clone();
+        let opened = open.clone();
         // What a session that is started again is started with: the size
         // of this view, and the environment a new session would have, which
         // another computer is not given.
-        let start = matches!(open, Open::Start(_)).then(|| {
+        let starts = matches!(open, Open::Start(_) | Open::Switch { .. });
+        let start = starts.then(|| {
             let (size, cell_pixels) = self.grid.unwrap_or_default();
             StartSession {
                 env: crate::environment::for_a_session(),
@@ -339,14 +376,28 @@ impl TerminalView {
             }
         });
         let opening = cx.background_spawn(async move {
-            let (began, session) = match open {
+            let start = start.unwrap_or_default();
+            let (began, session) = match opened {
                 Open::Create(create, computer) => {
                     let info = daemons.create_session(&computer, *create)?;
                     let session = info.id.clone();
                     (Some(ViewEvent::Created(Box::new(info))), session)
                 }
                 Open::Start(session) => {
-                    let info = daemons.start_session(&session, start.unwrap_or_default())?;
+                    let info = daemons.start_session(&session, start)?;
+                    (Some(ViewEvent::Started(Box::new(info))), session)
+                }
+                Open::Switch {
+                    session,
+                    conversation,
+                    trusted,
+                } => {
+                    let switch = SwitchSession {
+                        conversation,
+                        start,
+                        trusted,
+                    };
+                    let info = daemons.switch_session(&session, switch)?;
                     (Some(ViewEvent::Started(Box::new(info))), session)
                 }
                 Open::Attach(session) => (None, session),
@@ -371,7 +422,9 @@ impl TerminalView {
                     }
                 }
                 Err(error) => {
-                    let _ = this.update(cx, |this, cx| this.failed(&error, cx));
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.not_opened(open, &error, window, cx);
+                    });
                     return;
                 }
             }
@@ -393,6 +446,12 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let terminal = Rc::new(terminal);
+        if terminal.is_conversation() {
+            self.show_talk(&terminal, window, cx);
+        } else {
+            self.talk = None;
+        }
         let held = std::mem::take(&mut self.held);
         if !std::mem::take(&mut self.takes) {
             terminal.resume(held);
@@ -410,6 +469,89 @@ impl TerminalView {
         if let Some(keystrokes) = self.bench_typing.take() {
             self.bench_task = Some(Self::bench(keystrokes, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Shows the conversation of a session that has one. It is the same page
+    /// over another connection: what is being written stays.
+    fn show_talk(
+        &mut self,
+        terminal: &Rc<RemoteTerminal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((talk, _)) = &self.talk {
+            talk.update(cx, |talk, cx| talk.reconnect(Rc::clone(terminal), cx));
+            return;
+        }
+        let typed = std::mem::take(&mut self.typed_ahead);
+        let typed = String::from_utf8_lossy(&typed).into_owned();
+        let id = self.session.as_ref().map_or("", |session| session.as_str());
+        let elsewhere = crate::computers::computer_of(id).is_some();
+        let family = self.font.family.clone();
+        let (terminal, drawn) = (Rc::clone(terminal), self.drawn.clone());
+        let talk =
+            cx.new(|cx| TalkView::new((terminal, elsewhere), &typed, family, drawn, window, cx));
+        let heard = cx.subscribe(&talk, |_, _, event, cx| match event {
+            TalkEvent::ShowChanges => cx.emit(ViewEvent::ShowChanges),
+        });
+        if self.focus_handle.is_focused(window) {
+            window.focus(&talk.focus_handle(cx), cx);
+        }
+        self.talk = Some((talk, heard));
+    }
+
+    /// The session could not be had: says why, or asks what is missing.
+    fn not_opened(
+        &mut self,
+        open: Open,
+        error: &ClientError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_untrusted = matches!(error, ClientError::Refused(refusal)
+            if refusal.code == ErrorCode::NotTrusted);
+        if is_untrusted {
+            self.state = State::Untrusted(open);
+            cx.notify();
+            return;
+        }
+        // It runs as it did.
+        if let Open::Switch { session, .. } = open {
+            cx.emit(ViewEvent::NotSwitched(crate::describe(error)));
+            self.open(Open::Attach(session), window, cx);
+            return;
+        }
+        self.failed(error, cx);
+    }
+
+    /// What the user answered when asked whether the files of a project can
+    /// be trusted: if not, the agent runs in its terminal, which asks by
+    /// itself.
+    fn trust(&mut self, trusts: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Untrusted(open) = &self.state else {
+            return;
+        };
+        let open = match open.clone() {
+            Open::Create(mut create, computer) => {
+                create.conversation = trusts;
+                create.trusted = trusts;
+                Open::Create(create, computer)
+            }
+            Open::Switch { session, .. } if !trusts => Open::Attach(session),
+            Open::Switch {
+                session,
+                conversation,
+                ..
+            } => Open::Switch {
+                session,
+                conversation,
+                trusted: true,
+            },
+            open => open,
+        };
+        self.open(open, window, cx);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -454,7 +596,7 @@ impl TerminalView {
                 self.takes = true;
                 false
             }
-            State::Failed(_) => false,
+            State::Failed(_) | State::Untrusted(_) => false,
         }
     }
 
@@ -492,6 +634,11 @@ impl TerminalView {
                 }
                 cx.notify();
             }
+            RemoteEvent::Conversation => {
+                if let Some((talk, _)) = &self.talk {
+                    talk.update(cx, TalkView::news);
+                }
+            }
             RemoteEvent::ClipboardStore(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -517,14 +664,14 @@ impl TerminalView {
             // Opening a session takes a moment, and nobody waits for it
             // before typing.
             State::Unstarted(_) | State::Opening => self.typed_ahead.extend(bytes),
-            State::Failed(_) => {}
+            State::Failed(_) | State::Untrusted(_) => {}
         }
     }
 
     fn paste(&mut self, text: &str) {
         let modes = self
             .terminal()
-            .map_or_else(Modes::default, RemoteTerminal::modes);
+            .map_or_else(Modes::default, |terminal| terminal.modes());
         self.send_input(input::encode_paste(text, modes));
     }
 
@@ -557,7 +704,7 @@ impl TerminalView {
         // that asked for nothing, which is what one that just started is.
         let modes = self
             .terminal()
-            .map_or_else(Modes::default, RemoteTerminal::modes);
+            .map_or_else(Modes::default, |terminal| terminal.modes());
         if let Some(terminal) = self.terminal()
             && held.shift
             && !modes.contains(Modes::ALT_SCREEN)
@@ -591,8 +738,10 @@ impl TerminalView {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         // No frame yet means nothing to scroll.
-        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(RemoteTerminal::modes))
-        else {
+        let (Some(layout), Some(modes)) = (
+            self.layout,
+            self.terminal().map(|terminal| terminal.modes()),
+        ) else {
             return;
         };
         let line_height = layout.cell.height;
@@ -628,6 +777,13 @@ impl TerminalView {
 
     /// The focus moved, in the window or to and from the window.
     fn focus_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((talk, _)) = &self.talk {
+            // What has the keys is the box that is written in.
+            if self.focus_handle.is_focused(window) {
+                window.focus(&talk.focus_handle(cx), cx);
+            }
+            return;
+        }
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         if std::mem::replace(&mut self.focused, focused) == focused {
             return;
@@ -640,7 +796,7 @@ impl TerminalView {
     /// Tells the program whether its terminal has the focus, if it asked
     /// to be told.
     fn report_focus(&mut self) {
-        let Some(modes) = self.terminal().map(RemoteTerminal::modes) else {
+        let Some(modes) = self.terminal().map(|terminal| terminal.modes()) else {
             return;
         };
         if let Some(bytes) = input::encode_focus(self.focused, modes) {
@@ -656,8 +812,10 @@ impl TerminalView {
         position: Point<Pixels>,
         held: gpui::Modifiers,
     ) {
-        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(RemoteTerminal::modes))
-        else {
+        let (Some(layout), Some(modes)) = (
+            self.layout,
+            self.terminal().map(|terminal| terminal.modes()),
+        ) else {
             return;
         };
         let (col, row) = layout.cell_at(position);
@@ -742,7 +900,7 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.away = self.terminal().is_some_and(RemoteTerminal::is_taken);
+        self.away = self.terminal().is_some_and(|terminal| terminal.is_taken());
         if let State::Failed(reason) = &self.state {
             // In place of the session, the reason there is none to show.
             let colors = theme::current(cx).colors();
@@ -770,6 +928,16 @@ impl Render for TerminalView {
                         .text_color(colors.dim)
                         .child(SharedString::from(format!("{reason}."))),
                 );
+        }
+
+        if matches!(self.state, State::Untrusted(_)) {
+            return self.trust_question(cx);
+        }
+        if let Some((talk, _)) = &self.talk {
+            return div()
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .child(talk.clone());
         }
 
         let mut root = div()
@@ -812,9 +980,93 @@ impl Render for TerminalView {
     }
 }
 
+impl TerminalView {
+    /// Asked in the place of the session, before its agent runs without its
+    /// terminal where nobody said that the files can be trusted.
+    fn trust_question(&self, cx: &mut Context<Self>) -> Div {
+        let colors = theme::current(cx).colors();
+        let directory = match &self.state {
+            State::Untrusted(Open::Create(create, _)) => create.cwd.clone(),
+            _ => String::new(),
+        };
+        let button = |id: &'static str, words: &'static str, main: bool| {
+            let (ground, text, border) = if main {
+                (colors.accent, colors.on_accent, colors.accent)
+            } else {
+                (colors.raised, colors.text, colors.line)
+            };
+            div()
+                .id(id)
+                .named(&self.drawn, || id.to_owned())
+                .relative()
+                .px(px(14.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(ground)
+                .text_color(text)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(colors.accent))
+                .ours()
+                .child(words)
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .p(px(16.))
+            .text_center()
+            .bg(colors.background)
+            .text_color(colors.text)
+            .track_focus(&self.focus_handle)
+            .child(
+                div()
+                    .font_family(theme::TITLE_FONT)
+                    .text_size(theme::PAGE_TITLE_SIZE)
+                    .child("Do you trust the files of this project?"),
+            )
+            .children((!directory.is_empty()).then(|| {
+                div()
+                    .font_family(self.font.family.clone())
+                    .text_size(px(13.))
+                    .child(SharedString::from(directory))
+            }))
+            .child(div().max_w(px(560.)).text_color(colors.dim).child(TRUST))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(10.))
+                    .child(button("trust", "Trust them", true).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.trust(true, window, cx)
+                        }),
+                    ))
+                    .child(
+                        button("in-its-terminal", "Use its terminal", false).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.trust(false, window, cx);
+                            },
+                        )),
+                    ),
+            )
+    }
+}
+
 impl Focusable for TerminalView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    /// What has the keys while the session is shown: its terminal, or the box
+    /// of its conversation.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.talk {
+            Some((talk, _)) => talk.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
     }
 }
 

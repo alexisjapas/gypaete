@@ -14,8 +14,8 @@ use gypaete_client::{
     Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain, Leaks, LookForLeaks,
     OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer, QuestionChange,
     QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
-    VersionPlan, WorktreeChanges, WorktreeInfo,
+    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, SwitchSession,
+    VersionMade, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -144,6 +144,22 @@ impl Daemons {
         }
         let (client, id) = self.of_session(session)?;
         let mut info = client.start_session(&id, start)?;
+        computer.name_session(&mut info);
+        Ok(info)
+    }
+
+    /// Has the agent of a session go on in its terminal, or without it.
+    pub(crate) fn switch_session(
+        &self,
+        session: &SessionId,
+        mut switch: SwitchSession,
+    ) -> Result<SessionInfo, ClientError> {
+        let computer = self.computer(computer_of(session.as_str()));
+        if !computer.is_here() {
+            switch.start.env.clear();
+        }
+        let (client, id) = self.of_session(session)?;
+        let mut info = client.switch_session(&id, switch)?;
         computer.name_session(&mut info);
         Ok(info)
     }

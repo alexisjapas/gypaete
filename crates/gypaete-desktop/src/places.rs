@@ -806,6 +806,7 @@ pub(crate) mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
             review: None,
+            conversation: false,
         }
     }
 
