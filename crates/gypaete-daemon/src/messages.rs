@@ -9,16 +9,25 @@
 //! when something happened, and the screen is followed as a client follows
 //! it, only while a message is held for an agent at rest.
 //!
+//! An agent that runs without its terminal (ADR 0070) has no such line: it is
+//! given the message as one, once it is at rest.
+//!
 //! This knows nothing of what a message is about: whoever [`Messages::post`]s
 //! one names its [`Topic`], and hears from [`Messages::advance`] when it was
 //! written.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gypaete_agents::Agent;
-use gypaete_proto::{AgentEventKind, Frame, HostRequest, Input, SessionId, SessionInfo, Status};
+use gypaete_proto::{
+    AgentEventKind, ConversationRequest, Frame, HostRequest, Input, Say, SessionId, SessionInfo,
+    Status,
+};
 use gypaete_term::input::encode_paste;
 use gypaete_term::{Modes, Snapshot};
+
+use crate::registry::now_ms;
 
 /// What a message is about. One is held at a time for each, in a session: a
 /// new one takes the place of the one before.
@@ -162,6 +171,23 @@ enum Line {
     /// A request was sent, and the agent has not said that it began. The
     /// line is empty by then, and the agent still seems to be at rest.
     Sent,
+}
+
+/// What has an agent that runs without its terminal (ADR 0070) told
+/// something, as a message of its user. Nobody waits for an answer.
+pub(crate) fn told_by_gypaete(words: &str, besides: &str) -> HostRequest {
+    static SAID: AtomicU64 = AtomicU64::new(1);
+    let number = SAID.fetch_add(1, Ordering::Relaxed);
+    HostRequest::Conversation {
+        subscription: 0,
+        ticket: 0,
+        request: ConversationRequest::Say(Say {
+            // Not the one of a message of a daemon before this one.
+            key: format!("gypaete-{}-{number}", now_ms()),
+            text: format!("{words}\n\n{besides}").trim_end().to_owned(),
+            pictures: Vec::new(),
+        }),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -333,6 +359,11 @@ impl Messages {
         if self.lines.get(session) == Some(&Line::Sent) {
             return Some(Held::Sent);
         }
+        // There is no line that the user types in: what they write is in
+        // their window until they send it.
+        if info.conversation {
+            return None;
+        }
         let look = match self.looks.get(session) {
             Some(look) if look.seen == Seen::Now => look,
             Some(look) if look.typed => return Some(Held::Typed),
@@ -374,6 +405,15 @@ impl Messages {
             }
             return advance;
         };
+        if held.is_none() && info.is_some_and(|info| info.conversation) {
+            let message = self.held.remove(first);
+            advance
+                .requests
+                .push(told_by_gypaete(&message.text, &message.besides));
+            advance.written = Some(message.topic);
+            self.lines.insert(session.clone(), Line::Sent);
+            return advance;
+        }
         if held.is_none()
             && let Some(look) = self.looks.remove(session)
         {
@@ -528,6 +568,7 @@ mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
             review: None,
+            conversation: false,
         }
     }
 

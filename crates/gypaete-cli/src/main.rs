@@ -1139,6 +1139,7 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
             cell_pixels,
             name: new.name,
             agent: new.agent,
+            conversation: new.conversation,
             // The repository, when none is named, is the one of `cwd`.
             worktree: new.worktree.map(|branch| InWorktree {
                 repository: new.repository,
@@ -1546,6 +1547,7 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
     environment.load();
     let mut setup = std::process::Command::new(&script);
     environment.apply(&mut setup);
+    setup.stdin(tty::only_if_typed());
     match setup.status() {
         Ok(status) if status.success() => {}
         Ok(status) => {
@@ -1816,6 +1818,7 @@ mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
             review: None,
+            conversation: false,
         }
     }
 

@@ -8,6 +8,7 @@
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
 mod computers;
+mod conversation;
 pub mod names;
 mod notices;
 mod report;
@@ -44,22 +45,25 @@ pub use gypaete_proto::local::{
 };
 pub use gypaete_proto::software;
 pub use gypaete_proto::{
-    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, AnswerDecision,
-    AnswerStep, Apart, Approval, Ask, Asked, Audience, BranchOverview, Candidate, Card,
+    Activity, AgentChoice, AgentCommand, AgentEvent, AgentEventKind, AgentInfo, AgentModel,
+    AgentRequest, AnswerDecision, AnswerStep, Apart, Approval, Ask, Asked, AskedChoice,
+    AskedQuestion, AskedStep, Audience, BackgroundTask, BranchOverview, Candidate, Card,
     ChangedFile, ChangedLine, ChangedLines, ChangedScene, Check, CheckLog, CheckOutcome,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision,
-    DecisionAnswer, DecisionChoice, DecisionList, Discussion, DiscussionWords, Document, ErrorCode,
-    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak, LeakSettings,
-    Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether, NamedTest,
-    OpenPullRequest, OtherMain, Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer,
-    ProgramThere, Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer,
-    Question, QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument,
-    ReadPicture, Readiness, Readme, Remains, RemoteBranch, RepositoryInfo, Review, ReviewNews,
-    ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Setup, SetupAgent,
-    SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession, Status, Tell,
-    Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update,
-    UpdateStep, Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges,
-    WorktreeInfo,
+    ChosenAnswer, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
+    ConversationAbilities, ConversationState, CreateSession, Decision, DecisionAnswer,
+    DecisionChoice, DecisionList, Discussion, DiscussionWords, Document, Entry, EntryKind,
+    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak,
+    LeakSettings, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether,
+    MergedTogether, Mode, NamedTest, NoticeKind, OpenPullRequest, OtherMain, Outcome, Overview,
+    Pictures, PicturesStep, Point, PointAnswer, ProgramThere, Proposal, PullRequest,
+    PullRequestDraft, PullRequestState, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme, Remains,
+    RemoteBranch, RepositoryInfo, RequestAnswer, RequestKind, Review, ReviewNews, ReviewStep,
+    ReviewedTests, SaidByUser, SaidPicture, Say, SessionId, SessionInfo, SessionReview, Setup,
+    SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession,
+    Status, Step, StepChange, StepKind, StepState, SwitchSession, Tell, Together, TogetherMember,
+    TogetherRequest, TogetherStep, TopicFile, TopicFiles, TurnEnd, Update, UpdateStep, Usage,
+    UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -67,6 +71,7 @@ pub use crate::computers::{
     Pairing, PairingNews, ask_link, fetch_through_link, link_is_running, link_program,
     reach_computer, replace_link, start_link, watch_link,
 };
+pub use crate::conversation::{Block, Conversation, OneStep, Steps, Talker};
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     waits_for_an_answer, worktree_label,
@@ -298,6 +303,8 @@ enum Waiter {
     ),
     /// A terminal that asked for its next frame.
     Terminal(Weak<Shared>),
+    /// One that asked for what is new in its conversation.
+    Conversation(Weak<Shared>),
     /// Whoever is told what the agents are doing.
     Activity,
 }
@@ -541,6 +548,28 @@ impl Client {
         };
         match self.inner.request(request)? {
             ServerReply::Session(session) => Ok(*session),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has the conversation of an agent go on in its terminal, or without it
+    /// (ADR 0070). Its program is stopped, and started again: whoever is
+    /// attached to the session hears that it is stopped, and attaches again.
+    /// Refused while the agent is at work.
+    pub fn switch_session(
+        &self,
+        session: &SessionId,
+        mut switch: SwitchSession,
+    ) -> Result<SessionInfo, ClientError> {
+        if switch.start.palette.is_none() {
+            switch.start.palette = self.inner.palette.lock().clone();
+        }
+        let request = ClientRequest::SwitchSession {
+            session: session.clone(),
+            switch,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Session(info) => Ok(*info),
             other => Err(unexpected(other)),
         }
     }
@@ -1563,8 +1592,9 @@ impl Client {
                         palette,
                     });
                 }
-                // The first frame is on its way before anyone draws.
-                terminal.request_frame();
+                // The first frame, or what was said, is on its way before
+                // anyone draws.
+                terminal.request_first();
                 Ok(terminal)
             }
             None => Err(unexpected(reply)),
@@ -1608,7 +1638,7 @@ impl Inner {
         }
     }
 
-    fn refused(&self, reply: ErrorReply) -> ClientError {
+    pub(crate) fn refused(&self, reply: ErrorReply) -> ClientError {
         match &self.computer {
             Some(computer) if reply.code == ErrorCode::Unsupported => {
                 let there = software::Release::of(&self.daemon);
@@ -1639,6 +1669,17 @@ impl Inner {
     ) -> Result<(), ClientError> {
         let id = self.next_id();
         self.wait_for(id, Waiter::Terminal(terminal))?;
+        self.send(id, request).inspect_err(|_| self.forget(id))
+    }
+
+    /// The same, for what is new in a conversation.
+    pub(crate) fn request_for_conversation(
+        &self,
+        request: ClientRequest,
+        terminal: Weak<Shared>,
+    ) -> Result<(), ClientError> {
+        let id = self.next_id();
+        self.wait_for(id, Waiter::Conversation(terminal))?;
         self.send(id, request).inspect_err(|_| self.forget(id))
     }
 
@@ -1710,6 +1751,11 @@ impl Inner {
                     Some(Waiter::Terminal(terminal)) => {
                         if let Some(terminal) = terminal.upgrade() {
                             terminal.frame_arrived(reply);
+                        }
+                    }
+                    Some(Waiter::Conversation(terminal)) => {
+                        if let Some(terminal) = terminal.upgrade() {
+                            terminal.conversation_arrived(reply);
                         }
                     }
                     // An older daemon refuses: nothing is told, once.

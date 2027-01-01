@@ -12,7 +12,7 @@ use gypaete_proto::SessionId;
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize, Palette, Rgb};
 
-use crate::{Asked, HostConfig};
+use crate::{Asked, Conversing, HostConfig};
 
 impl HostConfig {
     /// The arguments that make a host run this session, to be parsed by
@@ -37,6 +37,15 @@ impl HostConfig {
         }
         if let Some(file) = &self.terminal_file {
             option("--terminal-file", file.clone().into());
+        }
+        if let Some(conversation) = &self.conversation {
+            option("--conversation", conversation.first.clone().into());
+            if let Some(file) = &conversation.file {
+                option("--conversation-file", file.clone().into());
+            }
+            if conversation.from_terminal {
+                option("--conversation-from", "terminal".into());
+            }
         }
         option("--cols", self.size.cols.to_string().into());
         option("--rows", self.size.rows.to_string().into());
@@ -77,6 +86,7 @@ impl HostConfig {
         let mut repository = String::new();
         let mut worktree = String::new();
         let mut terminal_file = None;
+        let mut conversation: Option<Conversing> = None;
         let mut size = GridSize::default();
         let mut cell_pixels = (0, 0);
         let mut emulator = EmulatorConfig::default();
@@ -105,6 +115,15 @@ impl HostConfig {
                 "--repository" => repository = text(option, value)?,
                 "--worktree" => worktree = text(option, value)?,
                 "--terminal-file" => terminal_file = Some(PathBuf::from(value)),
+                "--conversation" => {
+                    conversation.get_or_insert_default().first = text(option, value)?;
+                }
+                "--conversation-file" => {
+                    conversation.get_or_insert_default().file = Some(PathBuf::from(value));
+                }
+                "--conversation-from" => {
+                    conversation.get_or_insert_default().from_terminal = true;
+                }
                 "--asked-program" => asked_program = Some(value),
                 "--cols" => size.cols = number(option, value)?,
                 "--rows" => size.rows = number(option, value)?,
@@ -146,6 +165,7 @@ impl HostConfig {
             emulator,
             build: String::new(),
             terminal_file,
+            conversation,
         })
     }
 }
@@ -220,6 +240,11 @@ mod tests {
             },
             // Not an argument: a host is not told which build it is.
             build: String::new(),
+            conversation: Some(Conversing {
+                first: "-- repair it\nthen test".to_owned(),
+                file: Some(PathBuf::from("/home/someone/7.conversation")),
+                from_terminal: true,
+            }),
             terminal_file: Some(PathBuf::from(
                 "/home/someone/.local/share/gypaete/7.terminal",
             )),
@@ -237,6 +262,7 @@ mod tests {
         assert_eq!(left.repository, right.repository);
         assert_eq!(left.worktree, right.worktree);
         assert_eq!(left.terminal_file, right.terminal_file);
+        assert_eq!(left.conversation, right.conversation);
         assert_eq!(left.size, right.size);
         assert_eq!(left.cell_pixels, right.cell_pixels);
         assert_eq!(
@@ -261,6 +287,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             terminal_file: None,
+            conversation: None,
             emulator: EmulatorConfig::default(),
             ..config.clone()
         };
@@ -273,6 +300,8 @@ mod tests {
         let asked_a_shell = HostConfig {
             asked: Some(Asked::default()),
             worktree: String::new(),
+            // Nothing is said of a conversation but that it is one.
+            conversation: Some(Conversing::default()),
             ..config
         };
         let parsed = HostConfig::from_args(asked_a_shell.to_args()).expect("parses");

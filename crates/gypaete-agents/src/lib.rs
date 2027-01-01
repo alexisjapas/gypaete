@@ -12,13 +12,17 @@
 
 mod claude;
 mod codex;
+mod conversation;
 mod doing;
 mod options;
 mod prompt;
 pub mod pull_request;
 pub mod review;
+mod thread;
 
+pub use crate::conversation::Conversation;
 pub use crate::doing::is_shown;
+pub use crate::thread::Thread;
 
 use std::ffi::OsStr;
 use std::io;
@@ -143,6 +147,16 @@ pub struct Start<'a> {
     pub conversation: &'a str,
 }
 
+/// How an agent is started without its terminal
+/// ([`Agent::prepare_conversation`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversing {
+    pub args: Vec<String>,
+    /// What it was to be started on, which is said to it once it runs; empty
+    /// when it was started on nothing.
+    pub first: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareError {
     #[error("failed to write {path}")]
@@ -228,6 +242,25 @@ impl Agent {
         match self {
             Agent::Claude => claude::prepare(start),
             Agent::Codex => codex::prepare(start),
+        }
+    }
+
+    /// Whether it can run without its terminal, and be given and give a
+    /// conversation by messages ([`Conversation`], ADR 0070): only Claude
+    /// Code so far.
+    pub fn converses(self) -> bool {
+        self == Agent::Claude
+    }
+
+    /// As [`Self::prepare`], for the agent to run without its terminal.
+    /// `None` for one that does not ([`Self::converses`]).
+    pub fn prepare_conversation(
+        self,
+        start: Start<'_>,
+    ) -> Option<Result<Conversing, PrepareError>> {
+        match self {
+            Agent::Claude => Some(claude::prepare_conversation(start)),
+            Agent::Codex => None,
         }
     }
 

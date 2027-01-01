@@ -5,8 +5,10 @@ syntax = "proto3";
 package gypaete;
 
 import "agents.proto";
+import "conversation.proto";
 import "sessions.proto";
 import "terminal.proto";
+import "usage.proto";
 
 // Daemon to host.
 message ToHost {
@@ -31,16 +33,30 @@ message ToHost {
     Palette set_palette = 17;
     // Answered with `FromHost.lines`, each in its turn.
     ReadLines read_lines = 18;
+    // Only for a session that is a conversation (ADR 0070). Answered with
+    // `FromHost.conversation`.
+    ConversationAsked conversation = 19;
   }
 }
 
 message Unsubscribe {}
 
+message ConversationAsked {
+  // Given back with the answer. 0 when none is wanted.
+  uint64 ticket = 1;
+  ConversationRequest request = 2;
+}
+
+message ConversationAnswered {
+  uint64 ticket = 1;
+  ConversationReply reply = 2;
+}
+
 message Close {}
 
 // Host to daemon.
 message FromHost {
-  // For `frame` and `lines`: the subscription that asked.
+  // For `frame`, `lines` and `conversation`: the subscription that asked.
   uint64 subscription = 1;
 
   oneof body {
@@ -51,5 +67,8 @@ message FromHost {
     Bell bell = 12;
     string clipboard_store = 13;
     Lines lines = 14;
+    ConversationAnswered conversation = 15;
+    // What the agent of a conversation says of the limits of its account.
+    Usage usage = 16;
   }
 }

@@ -48,6 +48,9 @@ impl Registry {
         let code = self
             .sessions
             .get(id)
+            // There is no terminal to go away with what ran in it, and what
+            // was said is there to be read.
+            .filter(|session| !session.info.conversation)
             .and_then(|session| session.info.exit)
             .and_then(|exit| exit.code);
         let left = code
@@ -222,5 +225,6 @@ impl Registry {
             None => self.announce(&ServerEvent::SessionRemoved(id.clone()), attached),
         }
         self.tell_handovers(changed);
+        self.switch_once_gone(id, closed);
     }
 }

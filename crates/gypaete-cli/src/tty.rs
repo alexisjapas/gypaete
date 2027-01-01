@@ -3,6 +3,7 @@
 //! `rustix` and `signal-hook`, which nothing else in the program names.
 
 use std::io::{self, IsTerminal as _};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
@@ -15,6 +16,17 @@ use signal_hook::iterator::Signals;
 /// Whether both ends of the conversation with the user are a terminal.
 pub(crate) fn is_interactive() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// The input of this program for another one that it runs before the agent:
+/// only if it is what someone types. An agent that runs without its terminal
+/// is told everything there, and what is for it is not to be read by others.
+pub(crate) fn only_if_typed() -> Stdio {
+    if io::stdin().is_terminal() {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    }
 }
 
 /// The size of the terminal, in cells, and of one cell in pixels where the

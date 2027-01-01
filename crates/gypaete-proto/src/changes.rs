@@ -298,7 +298,21 @@ pub(crate) fn commit_from_wire(commit: wire::CommitChanges) -> CommitChanges {
 }
 
 pub(crate) fn lines_to_wire(lines: &ChangedLines) -> wire::ChangedLines {
-    let line = |line: &ChangedLine| wire::ChangedLine {
+    wire::ChangedLines {
+        lines: lines.lines.iter().map(line_to_wire).collect(),
+        more: lines.more,
+    }
+}
+
+pub(crate) fn lines_from_wire(lines: wire::ChangedLines) -> ChangedLines {
+    ChangedLines {
+        lines: lines.lines.into_iter().map(line_from_wire).collect(),
+        more: lines.more,
+    }
+}
+
+pub(crate) fn line_to_wire(line: &ChangedLine) -> wire::ChangedLine {
+    wire::ChangedLine {
         kind: match line.kind {
             LineChange::Context => wire::LineChange::Unspecified,
             LineChange::Added => wire::LineChange::Added,
@@ -310,15 +324,11 @@ pub(crate) fn lines_to_wire(lines: &ChangedLines) -> wire::ChangedLines {
         new: line.new,
         text: line.text.clone(),
         cut: line.cut,
-    };
-    wire::ChangedLines {
-        lines: lines.lines.iter().map(line).collect(),
-        more: lines.more,
     }
 }
 
-pub(crate) fn lines_from_wire(lines: wire::ChangedLines) -> ChangedLines {
-    let line = |line: wire::ChangedLine| ChangedLine {
+pub(crate) fn line_from_wire(line: wire::ChangedLine) -> ChangedLine {
+    ChangedLine {
         kind: match wire::LineChange::try_from(line.kind) {
             Ok(wire::LineChange::Unspecified) => LineChange::Context,
             Ok(wire::LineChange::Added) => LineChange::Added,
@@ -331,9 +341,5 @@ pub(crate) fn lines_from_wire(lines: wire::ChangedLines) -> ChangedLines {
         new: line.new,
         text: line.text,
         cut: line.cut,
-    };
-    ChangedLines {
-        lines: lines.lines.into_iter().map(line).collect(),
-        more: lines.more,
     }
 }

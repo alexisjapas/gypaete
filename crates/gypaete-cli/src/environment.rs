@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use gypaete_proto::local::{ENVIRONMENT_FILE, REPOSITORY_VARIABLE, WORKTREE_VARIABLE};
 use serde_json::Value;
 
-use crate::say;
+use crate::{say, tty};
 
 pub(crate) const DIRENV: &str = "direnv";
 
@@ -117,7 +117,7 @@ impl Environment {
         let mut direnv = Command::new(DIRENV);
         direnv.args(["export", "json"]).stderr(Stdio::inherit());
         self.apply(&mut direnv);
-        let output = match direnv.stdin(Stdio::inherit()).output() {
+        let output = match direnv.stdin(tty::only_if_typed()).output() {
             Ok(output) => output,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(format!("direnv cannot be run: {error}")),

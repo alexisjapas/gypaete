@@ -102,6 +102,12 @@ pub(crate) fn attach(client: &Client, session: &SessionId) -> Result<Ending, Str
             })
             .map_err(|error| error.to_string())?
     };
+    if terminal.is_conversation() {
+        return Err(format!(
+            "the agent of session {session} runs without its terminal: the window shows its \
+             conversation, and can have it go on in a terminal"
+        ));
+    }
     {
         let sender = sender.clone();
         tty::watch_signals(move |signal| {
@@ -132,6 +138,7 @@ pub(crate) fn attach(client: &Client, session: &SessionId) -> Result<Ending, Str
                 terminal.snapshot(&mut screen);
                 outer.draw(&screen)?;
             }
+            Event::Remote(RemoteEvent::Conversation) => {}
             Event::Remote(RemoteEvent::Title(title)) => show_title(&terminal, &title, &mut outer)?,
             Event::Remote(RemoteEvent::Bell) => {
                 outer.out.push(0x07);

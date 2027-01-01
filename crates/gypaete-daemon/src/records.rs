@@ -15,6 +15,7 @@
 //! ```text
 //! <data directory>/sessions/<runtime directory, as a name>/sessions.json
 //!                                                         /<id>.terminal
+//!                                                         /<id>.conversation
 //! ```
 //!
 //! One daemon runs on a runtime directory at a time, and only the thread
@@ -64,6 +65,8 @@ pub(crate) struct Record {
     pub(crate) agent: String,
     /// The conversation the agent last said it is in, in its own words.
     pub(crate) conversation: String,
+    /// It runs without its terminal (ADR 0070).
+    pub(crate) converses: bool,
     /// Where the session runs: the directory of its worktree, if it was
     /// started in one.
     pub(crate) cwd: String,
@@ -93,6 +96,7 @@ impl Record {
             title: info.title.clone(),
             agent: info.agent.clone(),
             conversation: String::new(),
+            converses: info.conversation,
             cwd: info.cwd.clone(),
             repository: info.repository.clone(),
             worktree: info.worktree.clone(),
@@ -128,6 +132,7 @@ impl Record {
             proposals: Vec::new(),
             handovers: Vec::new(),
             review: None,
+            conversation: self.converses,
         }
     }
 }
@@ -180,6 +185,12 @@ impl Records {
         is_plain(id).then(|| self.directory.join(format!("{id}.terminal")))
     }
 
+    /// Where it keeps the conversation with an agent that runs without its
+    /// terminal, as [`Self::terminal_file`].
+    pub(crate) fn conversation_file(&self, id: &SessionId) -> Option<PathBuf> {
+        is_plain(id).then(|| self.directory.join(format!("{id}.conversation")))
+    }
+
     /// Keeps a session, in place of what was kept under its identifier.
     pub(crate) fn put(&mut self, record: Record) {
         if self.known.get(&record.id) == Some(&record) {
@@ -217,7 +228,7 @@ impl Records {
         }
     }
 
-    /// Forgets a session, and what its terminal showed.
+    /// Forgets a session, and what its terminal showed or its agent said.
     pub(crate) fn forget(&mut self, id: &SessionId) {
         self.forget_terminal(id);
         if self.known.remove(id).is_some() {
@@ -225,10 +236,12 @@ impl Records {
         }
     }
 
-    /// Removes what the terminal of a session showed: before a session is
-    /// created, so that it does not start from what another one left.
+    /// Removes what the terminal of a session showed, and its conversation:
+    /// before a session is created, so that it does not start from what
+    /// another one left.
     pub(crate) fn forget_terminal(&self, id: &SessionId) {
-        if let Some(file) = self.terminal_file(id) {
+        let files = [self.terminal_file(id), self.conversation_file(id)];
+        for file in files.into_iter().flatten() {
             let _ = std::fs::remove_file(file);
         }
     }
@@ -381,6 +394,10 @@ fn parse(text: &str) -> Result<Vec<Record>, String> {
                 title: text("title"),
                 agent: text("agent"),
                 conversation: text("conversation"),
+                converses: entry
+                    .get("converses")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 cwd: text("cwd"),
                 repository: text("repository"),
                 worktree: text("worktree"),
@@ -405,6 +422,7 @@ fn render<'a>(records: impl Iterator<Item = &'a Record>) -> String {
                 "title": record.title,
                 "agent": record.agent,
                 "conversation": record.conversation,
+                "converses": record.converses,
                 "cwd": record.cwd,
                 "repository": record.repository,
                 "worktree": record.worktree,
@@ -459,6 +477,7 @@ mod tests {
             title: "✳ Review the parser".to_owned(),
             agent: "claude".to_owned(),
             conversation: "bd1928a8-ced5-4400-81de-0b47fdcbde8e".to_owned(),
+            converses: true,
             cwd: "/home/someone/code/api".to_owned(),
             repository: "api".to_owned(),
             worktree: "fix-scroll".to_owned(),
@@ -476,6 +495,7 @@ mod tests {
             title: String::new(),
             agent: String::new(),
             conversation: String::new(),
+            converses: false,
             cwd: "/home/someone".to_owned(),
             repository: String::new(),
             worktree: String::new(),

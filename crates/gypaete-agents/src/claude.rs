@@ -12,6 +12,8 @@
 //! What is relied on here was observed with Claude Code 2.1.347; the tests
 //! hold what it sent, and its options are those its `--help` listed.
 
+pub(crate) mod stream;
+
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -20,8 +22,8 @@ use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel, Usage, UsageLimit};
 use serde_json::{Map, Value, json};
 
 use crate::doing::doing;
-use crate::options::{Takes, kept};
-use crate::{Agent, EnvironmentEvent, PrepareError, Start, first_line, shell_word};
+use crate::options::{Takes, kept, without_message};
+use crate::{Agent, Conversing, EnvironmentEvent, PrepareError, Start, first_line, shell_word};
 
 /// The models Claude Code can be asked for, by the names that stand for the
 /// latest of each kind, and what they are for, as its documentation has it
@@ -265,6 +267,29 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
 
     args.splice(0..0, [SETTINGS_OPTION.to_owned(), path_text.to_owned()]);
     Ok(args)
+}
+
+/// [`prepare`], for it to run without its terminal. What it is asked first is
+/// taken out of its arguments: it reads its messages on its standard input.
+pub(crate) fn prepare_conversation(start: Start<'_>) -> Result<Conversing, PrepareError> {
+    let (given, first) = without_message(start.args, KEPT_OPTIONS);
+    let mut args = prepare(Start {
+        args: &given,
+        ..start
+    })?;
+    args.splice(
+        0..0,
+        stream::OPTIONS.iter().map(|option| (*option).to_owned()),
+    );
+    Ok(Conversing {
+        args,
+        // It was asked already when it takes its conversation up again.
+        first: if start.conversation.is_empty() {
+            first
+        } else {
+            String::new()
+        },
+    })
 }
 
 /// The arguments that take `conversation` up again, from those the agent

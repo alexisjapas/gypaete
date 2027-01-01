@@ -1,0 +1,378 @@
+// A conversation with an agent that runs without its terminal (ADR 0070).
+//
+// Nothing here is of one agent: what its program says is turned into these
+// messages by the host of the session, and a client draws them as it can.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "agents.proto";
+import "changes.proto";
+import "sessions.proto";
+
+// What a client that is attached to such a session asks of it. Each is
+// answered, with a `ConversationReply`.
+message ConversationRequest {
+  oneof body {
+    // Reply: `ConversationUpdate`, once there is something the client has
+    // not seen. At most one is pending for a client: a second one takes the
+    // place of the first, which is answered with an error.
+    NextConversation next = 1;
+    // Reply: `ConversationUpdate`, with entries only.
+    ReadEntries read_entries = 2;
+    // Reply: `StepOutput`.
+    ReadOutput read_output = 3;
+    // For the rest, the reply is `Ok`: what came of it is in the next update.
+    Say say = 10;
+    // The key of something that was said and that the agent has not read.
+    string take_back = 11;
+    // Stop what it does now. What it left in the background goes on.
+    Interrupt interrupt = 12;
+    AnswerRequest answer = 13;
+    // Empty fields are left as they are.
+    AgentChoice set_choice = 14;
+    // `Mode.name`.
+    string set_mode = 15;
+    // `BackgroundTask.id`.
+    string stop_task = 16;
+  }
+}
+
+message ConversationReply {
+  oneof body {
+    Ok ok = 1;
+    Error error = 2;
+    ConversationUpdate update = 3;
+    StepOutput output = 4;
+  }
+}
+
+// Asks for what changed since the state the client has, as for the frames
+// of a terminal (ADR 0015): what happened in between is told at once.
+message NextConversation {
+  // `ConversationUpdate.run` and `number` of the last one. 0 for a client
+  // that has nothing.
+  uint64 run = 1;
+  uint64 seen = 2;
+}
+
+message ConversationUpdate {
+  // Which run of the host this is from: numbers of another one say nothing.
+  // Never 0.
+  uint64 run = 1;
+  // Goes up with each change. 0 in the answer to `ReadEntries`.
+  uint64 number = 2;
+  // Forget what was received before: `entries` are the last ones, and
+  // `state` and `abilities` are there.
+  bool whole = 3;
+  // There are entries before the first of `entries`: with `whole`, and in
+  // the answer to `ReadEntries`.
+  bool older = 4;
+  // Those that are new or changed, in the order of their identifiers. One
+  // the client has is replaced.
+  repeated Entry entries = 5;
+  // What was added at the end of texts the client has, when nothing else of
+  // them changed.
+  repeated TextAdded added = 6;
+  // Entries that are no longer there.
+  repeated uint64 removed = 7;
+  // Each is absent when it did not change.
+  ConversationState state = 8;
+  ConversationAbilities abilities = 9;
+}
+
+message TextAdded {
+  // `Entry.id`, of one that is `words`.
+  uint64 entry = 1;
+  // How many bytes of it the client has. Another number means that it missed
+  // something: it asks for everything again, with `seen` 0.
+  uint64 at = 2;
+  string text = 3;
+}
+
+// Asks for the entries before one.
+message ReadEntries {
+  uint64 before = 1;
+}
+
+// Asks for all a step gave, when its entry has only a part of it. It is as
+// much as the host kept.
+message ReadOutput {
+  uint64 entry = 1;
+}
+
+message StepOutput {
+  string text = 1;
+  // There was more, which was not kept.
+  bool cut = 2;
+}
+
+// One thing of the thread. Identifiers go up, and are never used again.
+message Entry {
+  uint64 id = 1;
+  // When it began, in milliseconds since the Unix epoch.
+  uint64 unix_ms = 2;
+  // The entry of the step this was done for, by the agent that step started.
+  // 0 for what is between the user and the agent itself.
+  uint64 within = 3;
+  oneof what {
+    // By the user, or by Gypaete in their name.
+    SaidByUser user = 10;
+    // By the agent.
+    AgentWords words = 11;
+    Step step = 12;
+    TurnEnded ended = 13;
+    Notice notice = 14;
+  }
+}
+
+message SaidByUser {
+  // `Say.key`. Empty when it was not said with one.
+  string key = 1;
+  string text = 2;
+  // How many pictures went with it.
+  uint32 pictures = 3;
+}
+
+message AgentWords {
+  // In Markdown.
+  string text = 1;
+  // It is still being written.
+  bool open = 2;
+}
+
+// Something the agent did.
+message Step {
+  StepKind kind = 1;
+  StepState state = 2;
+  // What it is about, in a few words: a file, what a command is for.
+  string what = 3;
+  // All of it, when that is more: a command as it is run, what is searched
+  // for, what the agent it started is asked.
+  string detail = 4;
+  // The start of what it gave, or why it failed.
+  string output = 5;
+  // There is more of it, for `ReadOutput`.
+  bool more_output = 6;
+  // What it changed in a file, once it is done.
+  StepChange change = 7;
+  // When it ended, in milliseconds since the Unix epoch. 0 until then.
+  uint64 ended_unix_ms = 8;
+  // What the agent calls what it used, for the steps of no known kind.
+  string tool = 9;
+}
+
+enum StepKind {
+  STEP_KIND_UNSPECIFIED = 0;
+  STEP_KIND_READ = 1;
+  STEP_KIND_SEARCH = 2;
+  STEP_KIND_CHANGE = 3;
+  STEP_KIND_COMMAND = 4;
+  STEP_KIND_WEB = 5;
+  // It started another agent: what that one does is `within` this one.
+  STEP_KIND_AGENT = 6;
+}
+
+enum StepState {
+  STEP_STATE_UNSPECIFIED = 0;
+  STEP_STATE_RUNNING = 1;
+  STEP_STATE_DONE = 2;
+  STEP_STATE_FAILED = 3;
+  // It was not done: the user refused, or stopped the turn.
+  STEP_STATE_REFUSED = 4;
+  // It goes on in the background.
+  STEP_STATE_LEFT = 5;
+}
+
+message StepChange {
+  // From the top of where the session runs when it is in there.
+  string path = 1;
+  uint64 added = 2;
+  uint64 removed = 3;
+  // As many as the host finds reasonable.
+  repeated ChangedLine lines = 4;
+  bool more = 5;
+  // The file was not there.
+  bool created = 6;
+}
+
+message TurnEnded {
+  TurnEnd how = 1;
+  // Why, when it failed.
+  string words = 2;
+  uint64 took_ms = 3;
+}
+
+enum TurnEnd {
+  TURN_END_UNSPECIFIED = 0;
+  TURN_END_DONE = 1;
+  TURN_END_INTERRUPTED = 2;
+  TURN_END_FAILED = 3;
+}
+
+// Something that happened to the conversation.
+message Notice {
+  NoticeKind kind = 1;
+  // What is said of it, in words for the user; can be empty.
+  string words = 2;
+}
+
+enum NoticeKind {
+  // `words` is all there is.
+  NOTICE_KIND_UNSPECIFIED = 0;
+  // What came before was summed up for the agent.
+  NOTICE_KIND_SUMMED_UP = 1;
+  // The agent has forgotten what came before.
+  NOTICE_KIND_CLEARED = 2;
+  // It went on in the terminal of the agent, where what was said is.
+  NOTICE_KIND_IN_TERMINAL = 3;
+  // The program of the agent was started again.
+  NOTICE_KIND_STARTED_AGAIN = 4;
+}
+
+// What is so at the moment, besides the thread.
+message ConversationState {
+  // The agent is at its turn since then, in milliseconds since the Unix
+  // epoch. 0 when it is not.
+  uint64 turn_unix_ms = 1;
+  // What it cannot go on without, the oldest first.
+  repeated AgentRequest requests = 2;
+  repeated BackgroundTask background = 3;
+  // What was said and the agent has not read.
+  repeated SaidByUser unread = 4;
+  // What it runs with, as `AgentModel.name` and its effort.
+  AgentChoice choice = 5;
+  // `Mode.name`.
+  string mode = 6;
+  // How much of what it can hold is taken, in hundredths. 0 when it is not
+  // known.
+  uint32 filled = 7;
+  // Why nothing more can be said: its program has ended. Empty while it
+  // runs.
+  string over = 8;
+  // The program has answered: what is said before waits for it.
+  bool ready = 9;
+}
+
+message BackgroundTask {
+  string id = 1;
+  string what = 2;
+  uint64 started_unix_ms = 3;
+  // It is another agent.
+  bool agent = 4;
+  // The entry of the step that started it. 0 when it is not known.
+  uint64 entry = 5;
+}
+
+// What the agent asks of the user.
+message AgentRequest {
+  string id = 1;
+  // As `Entry.within`, when an agent it started asks.
+  uint64 within = 2;
+  oneof what {
+    AskedStep step = 10;
+    AskedQuestions questions = 11;
+    // A plan to approve, in Markdown.
+    string plan = 12;
+  }
+}
+
+// A step to be allowed.
+message AskedStep {
+  // Its entry is in the thread, as running.
+  Step step = 1;
+  // Why it is asked, in the words of the agent; can be empty.
+  string why = 2;
+  // What `Allowed.always` would allow from then on, in words for the user.
+  // Empty when that is not proposed.
+  string always = 3;
+}
+
+message AskedQuestions {
+  repeated AskedQuestion questions = 1;
+}
+
+message AskedQuestion {
+  string title = 1;
+  string question = 2;
+  repeated AskedChoice choices = 3;
+  // Several can be chosen.
+  bool several = 4;
+}
+
+message AskedChoice {
+  string label = 1;
+  string about = 2;
+}
+
+// What the agent can be asked for.
+message ConversationAbilities {
+  repeated AgentModel models = 1;
+  repeated Mode modes = 2;
+  repeated AgentCommand commands = 3;
+}
+
+// How far an agent goes without asking.
+message Mode {
+  string name = 1;
+  string label = 2;
+  string about = 3;
+}
+
+// What the agent does when a message starts with `/` and this name.
+message AgentCommand {
+  string name = 1;
+  string about = 2;
+  // What is written after it, as a hint.
+  string takes = 3;
+}
+
+message Say {
+  // Chosen by the client, and like no other: one that was received already
+  // is not said again.
+  string key = 1;
+  string text = 2;
+  repeated SaidPicture pictures = 3;
+}
+
+message SaidPicture {
+  // As `image/png`.
+  string media_type = 1;
+  bytes data = 2;
+}
+
+message Interrupt {}
+
+// The answer to an `AgentRequest`. The first one counts: another gets an
+// error.
+message AnswerRequest {
+  string id = 1;
+  oneof answer {
+    Allowed allowed = 2;
+    Refused refused = 3;
+    QuestionAnswers answers = 4;
+  }
+}
+
+message Allowed {
+  // And what `AskedStep.always` says, from then on.
+  bool always = 1;
+}
+
+message Refused {
+  // What the agent is to do instead. Empty: it stops there.
+  string words = 1;
+}
+
+message QuestionAnswers {
+  // One for each question, in their order.
+  repeated QuestionAnswer answers = 1;
+}
+
+message QuestionAnswer {
+  // The labels that were chosen.
+  repeated string chosen = 1;
+  // What the user wrote instead, or besides.
+  string words = 2;
+}

@@ -61,3 +61,42 @@ pub(crate) fn kept(args: &[String], known: &[(&str, Takes)]) -> Vec<String> {
     }
     kept
 }
+
+/// The options of `args`, and the message after them that an agent is to
+/// start on: what follows `--`, or the words that are of no option. A word
+/// after an option that is not `known` is taken for its value.
+pub(crate) fn without_message(args: &[String], known: &[(&str, Takes)]) -> (Vec<String>, String) {
+    let mut options = Vec::new();
+    let mut message = Vec::new();
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            message.extend(args.by_ref().map(String::as_str));
+            break;
+        }
+        if !arg.starts_with('-') || arg == "-" {
+            message.push(arg.as_str());
+            continue;
+        }
+        options.push(arg.clone());
+        if arg.contains('=') {
+            continue;
+        }
+        let takes = known
+            .iter()
+            .find(|(option, _)| option == arg)
+            .map_or(Takes::One, |(_, takes)| *takes);
+        let values = match takes {
+            Takes::Nothing => 0,
+            Takes::One => 1,
+            Takes::Several => usize::MAX,
+        };
+        for _ in 0..values {
+            match args.next_if(|word| !word.starts_with('-')) {
+                Some(value) => options.push(value.clone()),
+                None => break,
+            }
+        }
+    }
+    (options, message.join(" "))
+}

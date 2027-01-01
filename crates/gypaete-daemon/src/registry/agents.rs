@@ -6,6 +6,8 @@ use gypaete_proto::{
     Status, Usage,
 };
 
+use crate::messages::told_by_gypaete;
+
 use super::{Listing, Registry, Request, now_ms, now_s};
 
 /// The longest message an agent is handed, in bytes. Claude Code took one of
@@ -33,9 +35,14 @@ impl Registry {
             "session {session} said what is left of the account of {}",
             usage.agent
         );
-        let changed = self.usages.report(session, usage, now_s());
         self.reply(request, ServerReply::Ok);
-        if changed {
+        self.note_usage(session, usage);
+    }
+
+    /// Keeps what an agent says of its account, and tells the clients when it
+    /// is something else.
+    pub(super) fn note_usage(&mut self, session: &SessionId, usage: Usage) {
+        if self.usages.report(session, usage, now_s()) {
             self.announce(&ServerEvent::UsageChanged, Vec::new());
         }
     }
@@ -153,6 +160,12 @@ impl Registry {
                 ErrorCode::Invalid,
                 format!("the message is longer than {} KiB", LONGEST_MESSAGE >> 10),
             );
+            return;
+        }
+        if info.conversation {
+            let said = told_by_gypaete(words, besides);
+            self.send_to_host(id, said);
+            self.reply(request, ServerReply::Ok);
             return;
         }
         let told = Agent::from_name(&info.agent).and_then(|agent| agent.told(words, besides));

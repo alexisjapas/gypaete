@@ -6,11 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gypaete_proto::{
-    ClientRequest, Exit, Input, ReadLines, Resize, ServerReply, SessionId, SessionInfo,
+    ClientRequest, ConversationReply, Exit, Input, ReadLines, Resize, ServerReply, SessionId,
+    SessionInfo,
 };
 use gypaete_term::{GridSize, LineText, Modes, Snapshot};
 use parking_lot::Mutex;
 
+use crate::conversation::{Conversation, Talker};
 use crate::sizing::{Holding, Sizing};
 use crate::{ClientError, Inner, unexpected};
 
@@ -19,6 +21,9 @@ use crate::{ClientError, Inner, unexpected};
 pub enum RemoteEvent {
     /// The copy of the screen changed: take a new snapshot.
     Screen,
+    /// There is something new in the conversation, for a session whose agent
+    /// runs without its terminal.
+    Conversation,
     /// The program set the window title; empty when it reset it.
     Title(String),
     Bell,
@@ -57,6 +62,9 @@ pub(crate) struct Shared {
     /// A frame was asked for and has not arrived. Stays set for good when no
     /// frame can come any more.
     in_flight: AtomicBool,
+    pub(crate) conversation: Mutex<Conversation>,
+    /// What is new in the conversation was asked for and has not arrived.
+    asked_what_is_new: AtomicBool,
     on_event: EventCallback,
 }
 
@@ -101,6 +109,33 @@ impl Shared {
             // The session ended, or another terminal took this one's place:
             // no frame will come, and what happened is reported as an event.
             other => log::debug!("session {}: no frame: {other:?}", self.session),
+        }
+    }
+
+    /// Asks for what is new in the conversation, unless it was already.
+    fn request_what_is_new(self: &Arc<Self>) {
+        if self.asked_what_is_new.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let request = ClientRequest::Conversation {
+            session: self.session.clone(),
+            request: self.conversation.lock().next(),
+        };
+        // On failure the connection is lost, which is reported on its own.
+        let _ = self
+            .client
+            .request_for_conversation(request, Arc::downgrade(self));
+    }
+
+    pub(crate) fn conversation_arrived(&self, reply: ServerReply) {
+        match reply {
+            ServerReply::Conversation(ConversationReply::Update(update)) => {
+                self.conversation.lock().apply(*update);
+                self.asked_what_is_new.store(false, Ordering::Release);
+                self.emit(RemoteEvent::Conversation);
+            }
+            // As for a frame that does not come.
+            other => log::debug!("session {}: nothing new: {other:?}", self.session),
         }
     }
 
@@ -167,15 +202,41 @@ impl RemoteTerminal {
                 info,
             }),
             in_flight: AtomicBool::new(false),
+            conversation: Mutex::new(Conversation::default()),
+            asked_what_is_new: AtomicBool::new(false),
             on_event,
         });
         shared.client.register(shared.session.clone(), &shared);
         Self { shared }
     }
 
-    /// Asks for the next frame, unless one is already on its way.
-    pub(crate) fn request_frame(&self) {
-        self.shared.request_frame();
+    /// Asks for what is to be shown first.
+    pub(crate) fn request_first(&self) {
+        if self.is_conversation() {
+            self.shared.request_what_is_new();
+        } else {
+            self.shared.request_frame();
+        }
+    }
+
+    /// Whether the agent of the session runs without its terminal: what is
+    /// shown is then its [`Self::conversation`], and no screen.
+    pub fn is_conversation(&self) -> bool {
+        self.shared.state.lock().info.conversation
+    }
+
+    /// Calls `f` with the conversation as it is known here, then asks for
+    /// what is new: as with a screen, a client that shows nothing asks for
+    /// nothing.
+    pub fn conversation<R>(&self, f: impl FnOnce(&Conversation) -> R) -> R {
+        let result = f(&self.shared.conversation.lock());
+        self.shared.request_what_is_new();
+        result
+    }
+
+    /// What speaks to the agent of a conversation.
+    pub fn talker(&self) -> Talker {
+        Talker::new(&self.shared.client, &self.shared.session, &self.shared)
     }
 
     pub fn session(&self) -> &SessionId {

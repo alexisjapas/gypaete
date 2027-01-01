@@ -71,12 +71,18 @@ type EventCallback = Arc<dyn Fn(TerminalEvent) + Send + Sync>;
 /// closing a terminal window does.
 pub struct Terminal {
     emulator: Arc<Mutex<Emulator>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    /// What runs in it. `None` for a terminal that only shows something
+    /// ([`Self::without_program`]).
+    program: Option<Program>,
     input: Sender<Vec<u8>>,
     /// Last size sent to the program, to skip redundant resizes.
     size: Mutex<(GridSize, (u16, u16))>,
     process_id: Option<u32>,
+}
+
+struct Program {
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 impl fmt::Debug for Terminal {
@@ -144,12 +150,43 @@ impl Terminal {
 
         Ok(Self {
             emulator,
-            master: Mutex::new(master),
-            killer: Mutex::new(killer),
+            program: Some(Program {
+                master: Mutex::new(master),
+                killer: Mutex::new(killer),
+            }),
             input,
             size: Mutex::new((size, config.cell_pixels)),
             process_id,
         })
+    }
+
+    /// A terminal in which nothing runs: it shows what it is given with
+    /// [`Self::show`], and what is typed in it goes nowhere.
+    pub fn without_program(
+        size: GridSize,
+        cell_pixels: (u16, u16),
+        config: EmulatorConfig,
+    ) -> Self {
+        let size = size.at_least_min();
+        let mut emulator = Emulator::new(size, config);
+        emulator.resize(size, cell_pixels);
+        // Nobody receives: what is sent is dropped.
+        let (input, _) = mpsc::channel();
+        Self {
+            emulator: Arc::new(Mutex::new(emulator)),
+            program: None,
+            input,
+            size: Mutex::new((size, cell_pixels)),
+            process_id: None,
+        }
+    }
+
+    /// Shows `bytes` as if a program had written them. What they ask of a
+    /// terminal is not done.
+    pub fn show(&self, bytes: &[u8]) {
+        let mut emulator = self.emulator.lock();
+        emulator.advance(bytes);
+        emulator.take_events();
     }
 
     /// Sends bytes to the program: what was typed, or a report it asked
@@ -173,11 +210,14 @@ impl Terminal {
         }
         *current = (size, cell_pixels);
         self.emulator.lock().resize(size, cell_pixels);
-        // Fails only once the program has exited: nothing to resize then.
-        let _ = self
-            .master
-            .lock()
-            .resize(crate::pty::pty_size(size, cell_pixels));
+        if let Some(program) = &self.program {
+            // Fails only once the program has exited: nothing to resize
+            // then.
+            let _ = program
+                .master
+                .lock()
+                .resize(crate::pty::pty_size(size, cell_pixels));
+        }
     }
 
     pub fn size(&self) -> GridSize {
@@ -216,8 +256,11 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // Already-exited programs make this fail, which is the goal anyway.
-        let _ = self.killer.lock().kill();
+        if let Some(program) = &self.program {
+            // Already-exited programs make this fail, which is the goal
+            // anyway.
+            let _ = program.killer.lock().kill();
+        }
     }
 }
 

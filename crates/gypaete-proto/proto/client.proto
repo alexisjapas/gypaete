@@ -6,6 +6,7 @@ package gypaete;
 
 import "agents.proto";
 import "changes.proto";
+import "conversation.proto";
 import "forge.proto";
 import "decisions.proto";
 import "handovers.proto";
@@ -187,6 +188,13 @@ message ClientMessage {
     // Reply: `Ok`. Refused, with what to do, when the forge cannot be asked
     // or has no such repository.
     SetPullRequests set_pull_requests = 111;
+    // Only when attached, to a session that is a conversation (ADR 0070).
+    // Reply: `ConversationReply`.
+    ConversationRequest conversation = 120;
+    // Have the conversation of an agent go on in its terminal, or without
+    // it. Its program is stopped and started again. Reply: `Session`, once it
+    // runs.
+    SwitchSession switch_session = 121;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and
     // read nowhere else. No reply.
@@ -235,6 +243,7 @@ message ServerMessage {
     Combination combination = 80;
     Note note = 82;
     Activity activity = 83;
+    ConversationReply conversation = 120;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;

@@ -31,6 +31,8 @@ message Agent {
   repeated AgentModel models = 9;
   // It can be started on a first message: a session can be proposed for it.
   bool takes_a_request = 10;
+  // It can run without its terminal (`CreateSession.conversation`).
+  bool converses = 11;
 }
 
 // A model of an agent.

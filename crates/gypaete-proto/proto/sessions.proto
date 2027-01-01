@@ -98,6 +98,10 @@ message Session {
   // What the user is to hear of the review of the work of its agent. Set by
   // the daemon; absent while its work was not reviewed.
   ReviewNews review = 25;
+  // The agent runs without its terminal: the session is a conversation, that
+  // a client draws (`ClientMessage.conversation`). A client that does not
+  // know of it is shown a terminal that says so.
+  bool conversation = 26;
 }
 
 enum ErrorCode {
@@ -110,6 +114,8 @@ enum ErrorCode {
   ERROR_CODE_FAILED = 3;
   // The request is malformed.
   ERROR_CODE_INVALID = 4;
+  // The user has not said that they trust what is in a directory.
+  ERROR_CODE_NOT_TRUSTED = 5;
 }
 
 message Error {
@@ -178,6 +184,23 @@ message CreateSession {
   // What the user chose to start it with, in the place of what was proposed.
   // Absent: what was proposed.
   AgentChoice choice = 13;
+  // Run the agent without its terminal (ADR 0070). Refused for an agent that
+  // is not known to take it.
+  bool conversation = 14;
+  // The user said that they trust what is in the directory the session starts
+  // in, or in its repository. Without it a conversation is refused in one
+  // they did not say it of before, with `ERROR_CODE_NOT_TRUSTED`.
+  bool trusted = 15;
+}
+
+// Goes on with the conversation of an agent that runs or is stopped, in its
+// terminal or without it.
+message SwitchSession {
+  bool conversation = 1;
+  // What it is started again with.
+  StartSession start = 2;
+  // As in `CreateSession`.
+  bool trusted = 3;
 }
 
 // The worktree a new session starts in: the one a branch has, created if

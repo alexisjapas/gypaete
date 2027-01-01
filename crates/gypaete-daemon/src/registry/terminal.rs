@@ -2,7 +2,10 @@
 
 use std::collections::VecDeque;
 
-use gypaete_proto::{ErrorCode, HostRequest, ReadLines, ServerReply, SessionId};
+use gypaete_proto::{
+    ConversationReply, ConversationRequest, ErrorCode, HostRequest, ReadLines, ServerReply,
+    SessionId,
+};
 
 use super::{Registry, Request, Subscription};
 
@@ -30,6 +33,7 @@ impl Registry {
                 client: request.client,
                 waiting: None,
                 reading: VecDeque::new(),
+                talking: Vec::new(),
             },
         );
         let info = session.info.clone();
@@ -87,6 +91,75 @@ impl Registry {
         };
         state.reading.push_back(request.id);
         self.send_to_host(id, HostRequest::ReadLines { subscription, read });
+    }
+
+    /// Passes on to the host what a client that is attached to a session asks
+    /// of its conversation (ADR 0070).
+    pub(super) fn converse(
+        &mut self,
+        request: Request,
+        id: &SessionId,
+        asked: ConversationRequest,
+    ) {
+        let subscription = self.subscription(request.client, id);
+        let Some(session) = self.sessions.get_mut(id) else {
+            self.not_running(request, id);
+            return;
+        };
+        if !session.info.conversation {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("the agent of session {id} runs in its terminal"),
+            );
+            return;
+        }
+        let Some((subscription, state)) = subscription.and_then(|subscription| {
+            Some((subscription, session.subscriptions.get_mut(&subscription)?))
+        }) else {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("not attached to session {id}"),
+            );
+            return;
+        };
+        state.talking.push(request.id);
+        self.send_to_host(
+            id,
+            HostRequest::Conversation {
+                subscription,
+                // What a client numbers its requests with is never 0.
+                ticket: request.id,
+                request: asked,
+            },
+        );
+    }
+
+    /// Passes on to a client what the host answers.
+    pub(super) fn conversed(
+        &mut self,
+        id: &SessionId,
+        subscription: u64,
+        ticket: u64,
+        reply: ConversationReply,
+    ) {
+        let Some(state) = self
+            .sessions
+            .get_mut(id)
+            .and_then(|session| session.subscriptions.get_mut(&subscription))
+        else {
+            return;
+        };
+        let Some(index) = state.talking.iter().position(|asked| *asked == ticket) else {
+            return;
+        };
+        state.talking.swap_remove(index);
+        let request = Request {
+            client: state.client,
+            id: ticket,
+        };
+        self.reply(request, ServerReply::Conversation(reply));
     }
 
     pub(super) fn next_frame(&mut self, request: Request, id: &SessionId) {

@@ -151,6 +151,7 @@ fn describe(choice: Option<&Choice>, find: impl Fn(&Known) -> Option<PathBuf>) -
                 // Those Gypaete has an adapter for are those it knows how
                 // to start on a message.
                 takes_a_request: Agent::from_name(known.name).is_some(),
+                converses: Agent::from_name(known.name).is_some_and(Agent::converses),
             }
         })
         .collect();

@@ -2,6 +2,7 @@
 //! a thread; the test plays the daemon on the other end of the socket.
 
 use std::io::BufReader;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -9,11 +10,12 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use gypaete_host::{Asked, Ender, HostConfig, HostError, serve};
+use gypaete_host::{Asked, Conversing, Ender, HostConfig, HostError, serve};
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Exit, HostMessage, HostRequest, Input, ProtocolError, ReadLines,
-    Receiver, Resize, Sender, SessionId, SessionInfo, Status,
+    AgentEvent, AgentEventKind, ConversationReply, ConversationRequest, ConversationState, Entry,
+    EntryKind, Exit, HostMessage, HostRequest, Input, NoticeKind, ProtocolError, ReadLines,
+    Receiver, Resize, Say, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize, Modes, Palette, Snapshot};
@@ -79,6 +81,7 @@ impl TestHost {
             emulator: EmulatorConfig::default(),
             build: String::new(),
             terminal_file: None,
+            conversation: None,
         };
         edit(&mut config);
         let (ready, is_ready) = mpsc::channel();
@@ -221,7 +224,8 @@ impl TestDaemon {
                 None
             }
             Ok(HostMessage::Lines { .. }) => panic!("no lines were asked for"),
-            Ok(HostMessage::Unknown) => None,
+            Ok(HostMessage::Conversation { .. }) => panic!("nothing was asked of it"),
+            Ok(HostMessage::Usage(_) | HostMessage::Unknown) => None,
             Err(error) => panic!(
                 "no message from the host ({error}); the screen shows:\n{}",
                 screen.text()
@@ -1074,4 +1078,195 @@ fn a_host_ends_even_if_its_socket_was_removed() {
     std::fs::remove_file(host.socket()).expect("remove the socket");
     daemon.send(HostRequest::Close);
     host.join();
+}
+
+/// An agent without its terminal: it answers what it can do, then says again
+/// each message it is given, and ends when it is given none any more. It
+/// knows nothing of JSON, which it takes apart as it comes.
+const AGENT: &str = r#"
+echo "[set up]"
+while read -r line; do
+  case $line in
+    *'"initialize"'*)
+      echo '{"type":"control_response","response":{"request_id":"gypaete-1","response":{}}}';;
+    *'"type":"user"'*)
+      uuid=${line##*'"uuid":"'}; uuid=${uuid%%'"'*}
+      echo '{"type":"command_lifecycle","command_uuid":"'$uuid'","state":"started"}'
+      echo '{"type":"stream_event","event":{"type":"message_start"}}'
+      for word in One two three; do
+        echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"text":"'$word' "}}}'
+      done
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"One two three."}]}}'
+      echo '{"type":"result","num_turns":1,"is_error":false}';;
+    *'"interrupt"'*) echo "it is broken" >&2; exit 3;;
+  esac
+done
+"#;
+
+impl TestDaemon {
+    /// Asks something of the conversation, and waits for the answer.
+    fn converse(&mut self, ticket: u64, request: ConversationRequest) -> ConversationReply {
+        self.send(HostRequest::Conversation {
+            subscription: 1,
+            ticket,
+            request,
+        });
+        loop {
+            match self.messages.receive().expect("a message from the host") {
+                HostMessage::Conversation {
+                    subscription,
+                    ticket: answered,
+                    reply,
+                } => {
+                    assert_eq!((subscription, answered), (1, ticket));
+                    return reply;
+                }
+                HostMessage::Info(info) => self.info = Some(*info),
+                HostMessage::Usage(_) => {}
+                other => panic!("expected an answer, got {other:?}"),
+            }
+        }
+    }
+
+    /// Asks for what is new until `done` holds for the state, and returns
+    /// the entries as they then are.
+    fn entries_until(&mut self, done: impl Fn(&ConversationState, &[Entry]) -> bool) -> Vec<Entry> {
+        let (mut run, mut seen) = (0, 0);
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut state = ConversationState::default();
+        for ticket in 1.. {
+            let request = ConversationRequest::Next { run, seen };
+            let ConversationReply::Update(update) = self.converse(ticket, request) else {
+                panic!("expected an update");
+            };
+            (run, seen) = (update.run, update.number);
+            if update.whole {
+                entries.clear();
+            }
+            for entry in update.entries {
+                match entries.iter_mut().find(|known| known.id == entry.id) {
+                    Some(known) => *known = entry,
+                    None => entries.push(entry),
+                }
+            }
+            for added in update.added {
+                let known = entries.iter_mut().find(|known| known.id == added.entry);
+                let Some(EntryKind::Words { text, .. }) = known.map(|known| &mut known.what) else {
+                    panic!("added to what is not there");
+                };
+                assert_eq!(text.len() as u64, added.at, "nothing is missing before it");
+                text.push_str(&added.text);
+            }
+            state = update.state.unwrap_or(state);
+            if done(&state, &entries) {
+                break;
+            }
+        }
+        entries
+    }
+}
+
+fn start_talking(script: &str, conversing: Conversing) -> TestHost {
+    TestHost::start_with(Command::new("sh").args(["-c", script]), move |config| {
+        config.conversation = Some(conversing);
+    })
+    .expect("the host starts")
+}
+
+#[test]
+fn a_conversation_goes_through_the_host_and_is_there_the_next_time() {
+    let directory = TempDir::new();
+    let file = directory.0.join("s1.conversation");
+    let mut host = start_talking(
+        AGENT,
+        Conversing {
+            first: "Hello".to_owned(),
+            file: Some(file.clone()),
+            from_terminal: false,
+        },
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    assert!(daemon.info().conversation);
+    assert_ne!(daemon.info().pid, 0);
+    let ended = |entry: &Entry| matches!(entry.what, EntryKind::Ended { .. });
+    let entries = daemon.entries_until(|_, entries| entries.iter().any(ended));
+    assert!(matches!(&entries[0].what, EntryKind::Said(said) if said.text == "Hello"));
+    assert!(
+        matches!(&entries[1].what, EntryKind::Words { text, open: false }
+        if text == "One two three.")
+    );
+    assert_eq!(entries.len(), 3);
+
+    // Whoever knows nothing of it sees where it is, and what was printed.
+    let mut screen = Snapshot::default();
+    daemon.frames_until(2, &mut screen, |screen| screen.text().contains("[set up]"));
+    let shown = screen.text().replace(char::is_whitespace, "");
+    assert!(shown.contains("showsitsconversation"), "{shown}");
+
+    daemon.send(HostRequest::Close);
+    host.join();
+    let mode = std::fs::metadata(&file)
+        .expect("it is kept")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let again = start_talking(
+        AGENT,
+        Conversing {
+            first: String::new(),
+            file: Some(file),
+            from_terminal: true,
+        },
+    );
+    let mut daemon = TestDaemon::connect(again.socket());
+    let entries = daemon.entries_until(|state, _| state.ready);
+    assert_eq!(entries.len(), 4);
+    assert!(matches!(
+        entries[3].what,
+        EntryKind::Notice {
+            kind: NoticeKind::InTerminal,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_agent_that_ends_says_why_and_its_conversation_stays() {
+    // One whose turn does not end: it can be stopped, and does not bear it.
+    let script = AGENT.replace(r#""type":"result""#, r#""type":"nothing""#);
+    let host = start_talking(
+        &script,
+        Conversing {
+            first: "Hello".to_owned(),
+            ..Conversing::default()
+        },
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    let is_written = |entry: &Entry| matches!(entry.what, EntryKind::Words { open: false, .. });
+    daemon.entries_until(|_, entries| entries.iter().any(is_written));
+    let reply = daemon.converse(77, ConversationRequest::Interrupt);
+    assert_eq!(reply, ConversationReply::Ok);
+    daemon.entries_until(|state, _| {
+        state.over == "The agent has ended, with the code 3.\n[set up]\nit is broken"
+    });
+    daemon.messages_until(|daemon| daemon.info().exit.is_some());
+    assert_eq!(daemon.info().exit, Some(Exit { code: Some(3) }));
+    let reply = daemon.converse(
+        78,
+        ConversationRequest::Say(Say {
+            text: "Hello?".to_owned(),
+            ..Say::default()
+        }),
+    );
+    assert!(matches!(reply, ConversationReply::Error(_)));
+}
+
+#[test]
+fn a_program_in_a_terminal_has_no_conversation() {
+    let host = TestHost::start("read -r _");
+    let mut daemon = TestDaemon::connect(host.socket());
+    assert!(!daemon.info().conversation);
+    let reply = daemon.converse(1, ConversationRequest::Next { run: 0, seen: 0 });
+    assert!(matches!(reply, ConversationReply::Error(_)));
 }

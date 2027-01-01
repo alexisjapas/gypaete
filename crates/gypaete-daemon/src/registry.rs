@@ -43,6 +43,7 @@ use crate::proposals::Proposals;
 use crate::questions::{Questions, ToRead};
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Repositories, Running};
+use crate::trust::Trust;
 use crate::updates::Updates;
 use crate::usage::Usages;
 use forge::HeldFailure;
@@ -246,13 +247,19 @@ struct Subscription {
     /// The requests for lines that it has not answered yet, which it does
     /// in the order they came.
     reading: VecDeque<u64>,
+    /// Those about its conversation, which it answers in any order.
+    talking: Vec<u64>,
 }
 
 impl Subscription {
     /// The requests of the client that the host has not answered.
     fn unanswered(&self) -> impl Iterator<Item = Request> + use<> {
         let client = self.client;
-        let requests: Vec<u64> = self.waiting.iter().chain(&self.reading).copied().collect();
+        let requests: Vec<u64> = (self.waiting.iter())
+            .chain(&self.reading)
+            .chain(&self.talking)
+            .copied()
+            .collect();
         requests.into_iter().map(move |id| Request { client, id })
     }
 }
@@ -293,6 +300,11 @@ pub(crate) struct Registry {
     /// each to run: the one it is started for first, which `starting` has
     /// too, then those that asked meanwhile.
     resuming: Vec<(SessionId, Vec<Request>)>,
+    /// Those whose agent is to go on with or without its terminal: they are
+    /// started again once their host is gone.
+    switching: Vec<(SessionId, Request, StartSession)>,
+    /// Where the user trusts what an agent finds (ADR 0070).
+    trust: Arc<Trust>,
     /// What agents proposed to start, and the user has not answered.
     proposals: Proposals,
     handovers: Handovers,
@@ -350,6 +362,7 @@ pub(crate) struct Parts {
     pub(crate) questions: Questions,
     pub(crate) repositories: Repositories,
     pub(crate) agents: Agents,
+    pub(crate) trust: Trust,
     pub(crate) others: Option<Arc<dyn OtherComputers>>,
     pub(crate) events: SyncSender<Event>,
     pub(crate) stop_asked: SyncSender<()>,
@@ -366,6 +379,7 @@ impl Registry {
             questions,
             repositories,
             agents,
+            trust,
             others,
             events,
             stop_asked,
@@ -396,6 +410,8 @@ impl Registry {
             starting: Vec::new(),
             early: Vec::new(),
             resuming: Vec::new(),
+            switching: Vec::new(),
+            trust: Arc::new(trust),
             proposals,
             handovers,
             questions,

@@ -16,6 +16,7 @@ use crate::changes::{
     ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
     commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
 };
+use crate::conversation::{self, ConversationReply, ConversationRequest};
 use crate::decisions::{self, DecisionList, ReadDecisionDocument};
 use crate::forge::{
     self, CheckLog, Discussion, PullRequest, PullRequestDraft, PullRequestRequest,
@@ -282,6 +283,9 @@ pub struct SessionInfo {
     /// Whether it is the reviewer of its worktree, or how the review of the
     /// work of its agent goes (ADR 0058). Said by the daemon.
     pub review: Option<SessionReview>,
+    /// The agent runs without its terminal (ADR 0070): what is said and done
+    /// is asked for with [`ClientRequest::Conversation`].
+    pub conversation: bool,
 }
 
 /// What a session has to do with the review of a worktree (ADR 0058).
@@ -415,6 +419,8 @@ pub struct AgentInfo {
     /// It can be started on a first message: a session can be proposed for
     /// it.
     pub takes_a_request: bool,
+    /// It can run without its terminal ([`CreateSession::conversation`]).
+    pub converses: bool,
 }
 
 /// A model of an agent.
@@ -786,6 +792,22 @@ pub struct CreateSession {
     /// What the user chose to start it with, in the place of what was
     /// proposed. `None`: what was proposed.
     pub choice: Option<AgentChoice>,
+    /// Run the agent without its terminal (ADR 0070).
+    pub conversation: bool,
+    /// The user said that they trust what is in the directory it starts in.
+    /// Without it, a conversation is refused with [`ErrorCode::NotTrusted`]
+    /// where they did not say so before.
+    pub trusted: bool,
+}
+
+/// How the conversation of an agent goes on: in its terminal or without it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SwitchSession {
+    pub conversation: bool,
+    /// What its program is started again with.
+    pub start: StartSession,
+    /// As in [`CreateSession::trusted`].
+    pub trusted: bool,
 }
 
 /// What a session that is started again is given anew: the rest is what it
@@ -827,6 +849,8 @@ pub enum ErrorCode {
     Failed,
     /// The request is malformed.
     Invalid,
+    /// The user has not said that they trust what is in a directory.
+    NotTrusted,
     /// A code this version does not know.
     Unknown,
 }
@@ -898,6 +922,20 @@ pub enum ClientRequest {
     StartSession {
         session: SessionId,
         start: StartSession,
+    },
+    /// Something about the conversation of a session whose agent runs without
+    /// its terminal. Only when attached. Answered with
+    /// [`ServerReply::Conversation`].
+    Conversation {
+        session: SessionId,
+        request: ConversationRequest,
+    },
+    /// Has the conversation of an agent go on in its terminal, or without
+    /// it: its program is stopped, and started again. Answered with
+    /// [`ServerReply::Session`] once it runs.
+    SwitchSession {
+        session: SessionId,
+        switch: SwitchSession,
     },
     /// What the agent of a session reports about itself. Answered with
     /// [`ServerReply::Ok`], or with [`ServerReply::Note`] for the start of a
@@ -1248,6 +1286,8 @@ pub struct ClientMessage {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerReply {
     Ok,
+    /// About the conversation of a session (ADR 0070).
+    Conversation(ConversationReply),
     Error(ErrorReply),
     Sessions(Vec<SessionInfo>),
     Session(Box<SessionInfo>),
@@ -1393,6 +1433,14 @@ pub enum HostRequest {
         subscription: u64,
         read: ReadLines,
     },
+    /// Something about the conversation the session is, for the client of
+    /// `subscription`. Answered with [`HostMessage::Conversation`], that has
+    /// the same `ticket`; not when that is 0.
+    Conversation {
+        subscription: u64,
+        ticket: u64,
+        request: ConversationRequest,
+    },
     /// Hangs up on the program if it still runs, then exits.
     Close,
     /// What the agent of the session reports about itself.
@@ -1417,6 +1465,13 @@ pub enum HostMessage {
         subscription: u64,
         lines: Vec<LineText>,
     },
+    Conversation {
+        subscription: u64,
+        ticket: u64,
+        reply: ConversationReply,
+    },
+    /// What the agent of a conversation says of the limits of its account.
+    Usage(Usage),
     /// A message this version does not know.
     Unknown,
 }
@@ -1450,11 +1505,9 @@ impl WireMessage for ClientMessage {
                     }),
                     palette: create.palette.as_ref().map(palette_to_wire),
                     proposal: create.proposal,
-                    choice: create.choice.as_ref().map(|choice| wire::AgentChoice {
-                        agent: choice.agent.clone(),
-                        model: choice.model.clone(),
-                        effort: choice.effort.clone(),
-                    }),
+                    choice: create.choice.as_ref().map(choice_to_wire),
+                    conversation: create.conversation,
+                    trusted: create.trusted,
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -1836,6 +1889,18 @@ impl WireMessage for ClientMessage {
             ClientRequest::StartSession { session, start } => {
                 (Some(session), Body::StartSession(start_to_wire(start)))
             }
+            ClientRequest::Conversation { session, request } => (
+                Some(session),
+                Body::Conversation(conversation::request_to_wire(request)),
+            ),
+            ClientRequest::SwitchSession { session, switch } => (
+                Some(session),
+                Body::SwitchSession(wire::SwitchSession {
+                    conversation: switch.conversation,
+                    start: Some(start_to_wire(&switch.start)),
+                    trusted: switch.trusted,
+                }),
+            ),
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -1882,11 +1947,9 @@ impl WireMessage for ClientMessage {
                 }),
                 palette: create.palette.map(palette_from_wire).transpose()?,
                 proposal: create.proposal,
-                choice: create.choice.map(|choice| AgentChoice {
-                    agent: choice.agent,
-                    model: choice.model,
-                    effort: choice.effort,
-                }),
+                choice: create.choice.map(choice_from_wire),
+                conversation: create.conversation,
+                trusted: create.trusted,
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -2113,6 +2176,18 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 start: start_from_wire(start)?,
             },
+            Some(Body::Conversation(request)) => ClientRequest::Conversation {
+                session: session()?,
+                request: conversation::request_from_wire(request),
+            },
+            Some(Body::SwitchSession(switch)) => ClientRequest::SwitchSession {
+                session: session()?,
+                switch: SwitchSession {
+                    conversation: switch.conversation,
+                    start: start_from_wire(switch.start.unwrap_or_default())?,
+                    trusted: switch.trusted,
+                },
+            },
             None => ClientRequest::Unknown,
         };
         Ok(ClientMessage {
@@ -2133,16 +2208,10 @@ impl WireMessage for ServerMessage {
                 *to,
                 match reply {
                     ServerReply::Ok => Body::Ok(wire::Ok {}),
-                    ServerReply::Error(error) => Body::Error(wire::Error {
-                        code: match error.code {
-                            ErrorCode::Unsupported => wire::ErrorCode::Unsupported,
-                            ErrorCode::NotFound => wire::ErrorCode::NotFound,
-                            ErrorCode::Failed => wire::ErrorCode::Failed,
-                            ErrorCode::Invalid => wire::ErrorCode::Invalid,
-                            ErrorCode::Unknown => wire::ErrorCode::Unspecified,
-                        } as i32,
-                        message: error.message.clone(),
-                    }),
+                    ServerReply::Error(error) => Body::Error(error_to_wire(error)),
+                    ServerReply::Conversation(reply) => {
+                        Body::Conversation(conversation::reply_to_wire(reply))
+                    }
                     ServerReply::Sessions(sessions) => Body::Sessions(wire::SessionList {
                         sessions: sessions.iter().map(session_to_wire).collect(),
                     }),
@@ -2290,6 +2359,7 @@ impl WireMessage for ServerMessage {
                                 can_be_told: agent.can_be_told,
                                 models: agent.models.iter().map(model_to_wire).collect(),
                                 takes_a_request: agent.takes_a_request,
+                                converses: agent.converses,
                             })
                             .collect(),
                     }),
@@ -2353,16 +2423,10 @@ impl WireMessage for ServerMessage {
         };
         Ok(match proto.body {
             Some(Body::Ok(_)) => reply(ServerReply::Ok),
-            Some(Body::Error(error)) => reply(ServerReply::Error(ErrorReply {
-                code: match wire::ErrorCode::try_from(error.code) {
-                    Ok(wire::ErrorCode::Unsupported) => ErrorCode::Unsupported,
-                    Ok(wire::ErrorCode::NotFound) => ErrorCode::NotFound,
-                    Ok(wire::ErrorCode::Failed) => ErrorCode::Failed,
-                    Ok(wire::ErrorCode::Invalid) => ErrorCode::Invalid,
-                    Ok(wire::ErrorCode::Unspecified) | Err(_) => ErrorCode::Unknown,
-                },
-                message: error.message,
-            })),
+            Some(Body::Error(error)) => reply(ServerReply::Error(error_from_wire(error))),
+            Some(Body::Conversation(answer)) => reply(ServerReply::Conversation(
+                conversation::reply_from_wire(answer),
+            )),
             Some(Body::Sessions(list)) => reply(ServerReply::Sessions(
                 list.sessions
                     .into_iter()
@@ -2516,6 +2580,7 @@ impl WireMessage for ServerMessage {
                         can_be_told: agent.can_be_told,
                         models: agent.models.into_iter().map(model_from_wire).collect(),
                         takes_a_request: agent.takes_a_request,
+                        converses: agent.converses,
                     })
                     .collect(),
             )),
@@ -2587,6 +2652,17 @@ impl WireMessage for HostRequest {
             HostRequest::ReadLines { subscription, read } => {
                 (*subscription, Body::ReadLines(lines::read_to_wire(*read)))
             }
+            HostRequest::Conversation {
+                subscription,
+                ticket,
+                request,
+            } => (
+                *subscription,
+                Body::Conversation(wire::ConversationAsked {
+                    ticket: *ticket,
+                    request: Some(conversation::request_to_wire(request)),
+                }),
+            ),
             HostRequest::Close => (0, Body::Close(wire::Close {})),
             HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
@@ -2620,6 +2696,11 @@ impl WireMessage for HostRequest {
                 subscription,
                 read: lines::read_from_wire(read),
             },
+            Some(Body::Conversation(asked)) => HostRequest::Conversation {
+                subscription,
+                ticket: asked.ticket,
+                request: conversation::request_from_wire(asked.request.unwrap_or_default()),
+            },
             Some(Body::Close(_)) => HostRequest::Close,
             Some(Body::AgentEvent(event)) => HostRequest::AgentEvent(agent_event_from_wire(event)),
             None => HostRequest::Unknown,
@@ -2644,6 +2725,18 @@ impl WireMessage for HostMessage {
                 subscription,
                 lines,
             } => (*subscription, Body::Lines(lines::to_wire(lines))),
+            HostMessage::Conversation {
+                subscription,
+                ticket,
+                reply,
+            } => (
+                *subscription,
+                Body::Conversation(wire::ConversationAnswered {
+                    ticket: *ticket,
+                    reply: Some(conversation::reply_to_wire(reply)),
+                }),
+            ),
+            HostMessage::Usage(usage) => (0, Body::Usage(usage_to_wire(usage))),
             HostMessage::Unknown => return wire::FromHost::default(),
         };
         wire::FromHost {
@@ -2666,6 +2759,12 @@ impl WireMessage for HostMessage {
                 subscription: proto.subscription,
                 lines: lines::from_wire(lines),
             },
+            Some(Body::Conversation(answered)) => HostMessage::Conversation {
+                subscription: proto.subscription,
+                ticket: answered.ticket,
+                reply: conversation::reply_from_wire(answered.reply.unwrap_or_default()),
+            },
+            Some(Body::Usage(usage)) => HostMessage::Usage(usage_from_wire(usage)),
             None => HostMessage::Unknown,
         })
     }
@@ -2704,6 +2803,7 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         handovers: session.handovers.iter().map(handover_to_wire).collect(),
         reviewer: session.is_reviewer(),
         review: session.review_news().map(review::news_to_wire),
+        conversation: session.conversation,
     }
 }
 
@@ -2748,7 +2848,51 @@ fn handover_from_wire(handover: wire::Handover) -> Result<Handover, ProtocolErro
     })
 }
 
-fn model_to_wire(model: &AgentModel) -> wire::AgentModel {
+pub(crate) fn error_to_wire(error: &ErrorReply) -> wire::Error {
+    wire::Error {
+        code: match error.code {
+            ErrorCode::Unsupported => wire::ErrorCode::Unsupported,
+            ErrorCode::NotFound => wire::ErrorCode::NotFound,
+            ErrorCode::Failed => wire::ErrorCode::Failed,
+            ErrorCode::Invalid => wire::ErrorCode::Invalid,
+            ErrorCode::NotTrusted => wire::ErrorCode::NotTrusted,
+            ErrorCode::Unknown => wire::ErrorCode::Unspecified,
+        } as i32,
+        message: error.message.clone(),
+    }
+}
+
+pub(crate) fn error_from_wire(error: wire::Error) -> ErrorReply {
+    ErrorReply {
+        code: match wire::ErrorCode::try_from(error.code) {
+            Ok(wire::ErrorCode::Unsupported) => ErrorCode::Unsupported,
+            Ok(wire::ErrorCode::NotFound) => ErrorCode::NotFound,
+            Ok(wire::ErrorCode::Failed) => ErrorCode::Failed,
+            Ok(wire::ErrorCode::Invalid) => ErrorCode::Invalid,
+            Ok(wire::ErrorCode::NotTrusted) => ErrorCode::NotTrusted,
+            Ok(wire::ErrorCode::Unspecified) | Err(_) => ErrorCode::Unknown,
+        },
+        message: error.message,
+    }
+}
+
+pub(crate) fn choice_to_wire(choice: &AgentChoice) -> wire::AgentChoice {
+    wire::AgentChoice {
+        agent: choice.agent.clone(),
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+    }
+}
+
+pub(crate) fn choice_from_wire(choice: wire::AgentChoice) -> AgentChoice {
+    AgentChoice {
+        agent: choice.agent,
+        model: choice.model,
+        effort: choice.effort,
+    }
+}
+
+pub(crate) fn model_to_wire(model: &AgentModel) -> wire::AgentModel {
     wire::AgentModel {
         name: model.name.clone(),
         label: model.label.clone(),
@@ -2758,7 +2902,7 @@ fn model_to_wire(model: &AgentModel) -> wire::AgentModel {
     }
 }
 
-fn model_from_wire(model: wire::AgentModel) -> AgentModel {
+pub(crate) fn model_from_wire(model: wire::AgentModel) -> AgentModel {
     AgentModel {
         name: model.name,
         label: model.label,
@@ -2928,6 +3072,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
             (false, Some(news)) => Some(SessionReview::Author(review::news_from_wire(news))),
             (false, None) => None,
         },
+        conversation: session.conversation,
     })
 }
 
@@ -3212,6 +3357,7 @@ mod tests {
             .map(handover)
             .to_vec(),
             review: None,
+            conversation: false,
         }
     }
 
@@ -3358,6 +3504,8 @@ mod tests {
                     model: "gpt-6-luna".to_owned(),
                     effort: "low".to_owned(),
                 }),
+                conversation: true,
+                trusted: true,
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -3742,13 +3890,28 @@ mod tests {
                 session: SessionId::new("s2"),
                 start: StartSession::default(),
             },
+            ClientRequest::SwitchSession {
+                session: SessionId::new("s2"),
+                switch: SwitchSession {
+                    conversation: true,
+                    start: start(),
+                    trusted: true,
+                },
+            },
             ClientRequest::Unknown,
         ];
         let questions = questions::tests::requests();
+        let conversation = conversation::tests::requests().into_iter().map(|request| {
+            ClientRequest::Conversation {
+                session: SessionId::new("s1"),
+                request,
+            }
+        });
         round_trip(
             requests
                 .into_iter()
                 .chain(questions.into_iter().map(ClientRequest::Questions))
+                .chain(conversation)
                 .zip(1..)
                 .map(|(request, id)| ClientMessage { id, request })
                 .collect(),
@@ -3925,6 +4088,7 @@ mod tests {
             ServerReply::Error(ErrorReply::new(ErrorCode::Unsupported, "")),
             ServerReply::Error(ErrorReply::new(ErrorCode::Failed, "program not found")),
             ServerReply::Error(ErrorReply::new(ErrorCode::Invalid, "bad")),
+            ServerReply::Error(ErrorReply::new(ErrorCode::NotTrusted, "not yet")),
             ServerReply::Error(ErrorReply::new(ErrorCode::Unknown, "?")),
             ServerReply::Sessions(vec![
                 session("s1"),
@@ -4285,6 +4449,7 @@ mod tests {
                         usual_effort: "high".to_owned(),
                     }],
                     takes_a_request: true,
+                    converses: true,
                 },
                 AgentInfo {
                     name: "codex".to_owned(),
@@ -4452,6 +4617,11 @@ mod tests {
                 subscription: 7,
                 read: read(),
             },
+            HostRequest::Conversation {
+                subscription: 7,
+                ticket: 12,
+                request: ConversationRequest::Interrupt,
+            },
             HostRequest::Close,
             HostRequest::AgentEvent(blocked()),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Started)),
@@ -4476,6 +4646,12 @@ mod tests {
                 subscription: 7,
                 lines: some_lines(),
             },
+            HostMessage::Conversation {
+                subscription: 7,
+                ticket: 12,
+                reply: ConversationReply::Ok,
+            },
+            HostMessage::Usage(Usage::default()),
             HostMessage::Unknown,
         ]);
     }

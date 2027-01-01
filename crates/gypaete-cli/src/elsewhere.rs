@@ -313,6 +313,7 @@ mod tests {
             name: name.to_owned(),
             offered: true,
             takes_a_request: true,
+            converses: false,
             models,
             ..AgentInfo::default()
         };

@@ -78,7 +78,9 @@ impl Registry {
                 }
                 self.reply(request, ServerReply::Ok);
             }
-            ClientRequest::CreateSession(_) | ClientRequest::StartSession { .. }
+            ClientRequest::CreateSession(_)
+            | ClientRequest::StartSession { .. }
+            | ClientRequest::SwitchSession { .. }
                 if self.quitting.is_some() =>
             {
                 self.fail(
@@ -96,6 +98,13 @@ impl Registry {
             ClientRequest::StartSession { session, start } => {
                 self.start_again(request, &session, start);
             }
+            ClientRequest::SwitchSession { session, switch } => {
+                self.switch(request, &session, switch);
+            }
+            ClientRequest::Conversation {
+                session,
+                request: asked,
+            } => self.converse(request, &session, asked),
             ClientRequest::Attach(id) => self.attach(request, &id),
             ClientRequest::Detach(id) => {
                 self.detach(request.client, &id);

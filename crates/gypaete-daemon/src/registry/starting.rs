@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::thread;
 
 use gypaete_agents::{Agent, Start};
-use gypaete_host::{Asked, HostConfig};
+use gypaete_host::{Asked, Conversing, HostConfig};
 use gypaete_proto::local::{
     REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, SESSION_VARIABLE, WORKTREE_VARIABLE,
 };
 use gypaete_proto::{
-    AgentEvent, CreateSession, ErrorCode, ErrorReply, InWorktree, ServerReply, SessionId,
-    StartSession,
+    AgentEvent, CreateSession, ErrorCode, ErrorReply, HostRequest, InWorktree, ServerReply,
+    SessionId, StartSession, Status, SwitchSession,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -23,6 +23,7 @@ use crate::launcher::{HostLauncher, Launch, Report};
 use crate::others::Refresher;
 use crate::records::Record;
 use crate::repositories::{Pending, Repositories};
+use crate::trust::Trust;
 
 use super::{Event, Registry, Request};
 
@@ -69,6 +70,16 @@ impl Registry {
                 return false;
             }
         };
+        let can_converse =
+            agent.is_some_and(|agent| agent.converses() && agent.talks_until_left(&create.args));
+        if create.conversation && !can_converse {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                "this agent cannot be run without its terminal, or not with these arguments",
+            );
+            return false;
+        }
         // An agent that is named without a program is started under its own
         // name.
         let program = match agent {
@@ -98,6 +109,12 @@ impl Registry {
         // Its terminal starts with nothing: not with what a session that
         // had the identifier before a restart of the machine left there.
         self.records.forget_terminal(&id);
+        let conversation = create.conversation.then(|| Talking {
+            trust: Arc::clone(&self.trust),
+            trusted: create.trusted,
+            file: self.records.conversation_file(&id),
+            from_terminal: false,
+        });
         let terminal_file = self.records.terminal_file(&id);
         let session_env = self.session_env(&id);
         let starting = Starting {
@@ -123,12 +140,14 @@ impl Registry {
                     // another than this daemon.
                     build: String::new(),
                     terminal_file,
+                    conversation: None,
                 },
                 env: environ(create.env),
             },
             agent,
             agent_dir,
             worktree: create.worktree,
+            conversation,
             setup: None,
             fresh,
             again: None,
@@ -160,6 +179,97 @@ impl Registry {
     /// both at once. Any other program, which would do again whatever it
     /// did, waits in the terminal for the user to say so.
     pub(super) fn start_again(&mut self, request: Request, id: &SessionId, start: StartSession) {
+        self.start_again_as(request, id, start, false);
+    }
+
+    /// Has the conversation of an agent go on in its terminal, or without it
+    /// (ADR 0070): its program ends, and is started again the other way.
+    pub(super) fn switch(&mut self, request: Request, id: &SessionId, switch: SwitchSession) {
+        let Some(record) = self.records.get(id) else {
+            self.no_such_session(request, id);
+            return;
+        };
+        let converses = Agent::from_name(&record.agent).is_some_and(Agent::converses);
+        if !converses {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                "this agent cannot be run without its terminal",
+            );
+            return;
+        }
+        let (already, cwd) = (record.converses, PathBuf::from(&record.cwd));
+        let running = self.sessions.get(id);
+        if already == switch.conversation && running.is_some() {
+            let info = running.map(|session| session.info.clone());
+            if let Some(info) = info {
+                self.reply(request, ServerReply::Session(Box::new(info)));
+            }
+            return;
+        }
+        // What it does would be lost half done, and what it asks unanswered.
+        let busy = running.is_some_and(|session| {
+            let info = &session.info;
+            info.exit.is_none()
+                && (info.status == Status::Waiting
+                    || info.status == Status::Working && !info.is_at_rest())
+        });
+        if busy || self.switching.iter().any(|(switched, _, _)| switched == id) {
+            self.fail(
+                request,
+                ErrorCode::Failed,
+                "the agent is at work: ask again once it is done, or stop it first",
+            );
+            return;
+        }
+        // Before its program ends: a refusal is to change nothing.
+        if switch.conversation {
+            let root = self.repositories.locate(&cwd).map(|place| place.root);
+            let checked = self.trust.check(&root.unwrap_or(cwd), switch.trusted);
+            if let Err(error) = checked {
+                self.reply(request, ServerReply::Error(error));
+                return;
+            }
+        }
+        self.records
+            .change(id, |record| record.converses = switch.conversation);
+        if self.sessions.contains_key(id) {
+            self.switching.push((id.clone(), request, switch.start));
+            self.send_to_host(id, HostRequest::Close);
+        } else {
+            self.start_again_as(request, id, switch.start, switch.conversation);
+        }
+    }
+
+    /// The host of a session is gone: when that was for its agent to go on
+    /// another way, it is started again. `closed` when the user closed it
+    /// meanwhile.
+    pub(super) fn switch_once_gone(&mut self, id: &SessionId, closed: bool) {
+        let Some(index) = self
+            .switching
+            .iter()
+            .position(|(switched, _, _)| switched == id)
+        else {
+            return;
+        };
+        let (_, request, start) = self.switching.remove(index);
+        if closed {
+            self.no_such_session(request, id);
+            return;
+        }
+        let from_terminal = self.records.get(id).is_some_and(|record| record.converses);
+        self.start_again_as(request, id, start, from_terminal);
+    }
+
+    /// [`Self::start_again`]. `from_terminal` for an agent that goes on
+    /// without the terminal it was in.
+    fn start_again_as(
+        &mut self,
+        request: Request,
+        id: &SessionId,
+        start: StartSession,
+        from_terminal: bool,
+    ) {
         // Asked of a session that runs, by whoever did not see it start:
         // it is started, which is what was wanted.
         if let Some(session) = self.sessions.get(id) {
@@ -193,9 +303,18 @@ impl Registry {
         let agent = (!record.agent.is_empty())
             .then(|| Agent::resolve(&record.agent, "").ok().flatten())
             .flatten();
+        let conversation = (record.converses && agent.is_some()).then(|| Talking {
+            trust: Arc::clone(&self.trust),
+            trusted: false,
+            file: self.records.conversation_file(id),
+            from_terminal,
+        });
         // An agent that never said which conversation it is in is started
         // as it was asked: with its first request, if it was given one.
+        // Without its terminal there is nowhere to ask, and nothing that the
+        // user does not see.
         let at_once = record.shell
+            || conversation.is_some()
             || (agent.is_some() && (!record.conversation.is_empty() || record.args.is_empty()));
         let program =
             (!record.shell && !record.program.is_empty()).then(|| (&record.program).into());
@@ -224,6 +343,7 @@ impl Registry {
                     emulator: emulator(start.palette),
                     build: String::new(),
                     terminal_file: self.records.terminal_file(id),
+                    conversation: None,
                 },
                 // The environment is that of whoever starts the session
                 // now: the one it first had is not kept.
@@ -233,6 +353,7 @@ impl Registry {
             agent_dir,
             // Where it runs is there already, set up as it was.
             worktree: None,
+            conversation,
             setup: None,
             fresh: false,
             again: Some(Again {
@@ -386,6 +507,8 @@ pub(super) struct Starting {
     /// Where what the agent is started with is written.
     pub(super) agent_dir: PathBuf,
     pub(super) worktree: Option<InWorktree>,
+    /// The agent is started without its terminal.
+    pub(super) conversation: Option<Talking>,
     /// The script that sets up the directory it starts in, when that was just
     /// made for it.
     pub(super) setup: Option<PathBuf>,
@@ -403,6 +526,16 @@ pub(super) struct Starting {
     pub(super) refresher: Refresher,
     /// The `gypaete` program.
     pub(super) program: PathBuf,
+}
+
+/// What it takes to start an agent without its terminal (ADR 0070).
+pub(super) struct Talking {
+    trust: Arc<Trust>,
+    /// The user says now that they trust what is where it starts.
+    trusted: bool,
+    /// Where the conversation is kept.
+    file: Option<PathBuf>,
+    from_terminal: bool,
 }
 
 /// What a session that was stopped is started again from.
@@ -425,6 +558,7 @@ impl Starting {
             agent,
             agent_dir,
             worktree,
+            conversation,
             mut setup,
             fresh,
             again,
@@ -471,6 +605,22 @@ impl Starting {
         };
         let shell = asked.program.is_none();
         let directory = command.cwd.clone().unwrap_or_default();
+
+        // Before anything is made for it. A worktree has the files of its
+        // repository.
+        if let Some(talking) = &conversation {
+            let root = match &worktree {
+                Some(wanted) => Some(
+                    repositories
+                        .resolve(&wanted.repository, Some(&directory))?
+                        .path,
+                ),
+                None => repositories.locate(&directory).map(|place| place.root),
+            };
+            talking
+                .trust
+                .check(root.as_deref().unwrap_or(&directory), talking.trusted)?;
+        }
 
         // Where the session works: the worktree that was asked for, which
         // is created if need be, or wherever its directory happens to be.
@@ -528,19 +678,32 @@ impl Starting {
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect();
-            let prepared = agent
-                .prepare(Start {
-                    args: &args,
-                    cwd: command.cwd.as_deref().unwrap_or(&directory),
-                    dir: &agent_dir,
-                    hook_program: &program,
-                    // The one a session that is started again was in: the
-                    // agent goes on with it instead of starting another.
-                    conversation: again
-                        .as_ref()
-                        .map_or("", |again| again.record.conversation.as_str()),
-                })
-                .map_err(|error| failed(Report(&error).to_string()))?;
+            let start = Start {
+                args: &args,
+                cwd: command.cwd.as_deref().unwrap_or(&directory),
+                dir: &agent_dir,
+                hook_program: &program,
+                // The one a session that is started again was in: the
+                // agent goes on with it instead of starting another.
+                conversation: again
+                    .as_ref()
+                    .map_or("", |again| again.record.conversation.as_str()),
+            };
+            let prepared = match conversation {
+                Some(talking) => agent
+                    .prepare_conversation(start)
+                    .ok_or_else(|| failed("this agent has no way without its terminal".to_owned()))?
+                    .map(|prepared| {
+                        launch.config.conversation = Some(Conversing {
+                            first: prepared.first,
+                            file: talking.file,
+                            from_terminal: talking.from_terminal,
+                        });
+                        prepared.args
+                    }),
+                None => agent.prepare(start),
+            }
+            .map_err(|error| failed(Report(&error).to_string()))?;
             command.args = prepared.into_iter().map(OsString::from).collect();
             launch.config.agent = agent.name().to_owned();
         }
@@ -615,6 +778,7 @@ impl Starting {
                 .as_ref()
                 .map(|again| again.record.conversation.clone())
                 .unwrap_or_default(),
+            converses: info.conversation,
             cwd: info.cwd.clone(),
             repository: info.repository.clone(),
             worktree: info.worktree.clone(),

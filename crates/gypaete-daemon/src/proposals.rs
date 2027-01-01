@@ -726,6 +726,7 @@ mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
             review: None,
+            conversation: false,
         }
     }
 
@@ -877,6 +878,7 @@ mod tests {
             offered,
             preferred,
             takes_a_request: name != "vibe",
+            converses: name == "claude",
             models: vec![AgentModel {
                 name: "small".to_owned(),
                 efforts: vec!["low".to_owned(), "high".to_owned()],

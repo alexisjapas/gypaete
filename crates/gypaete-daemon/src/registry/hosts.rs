@@ -86,6 +86,16 @@ impl Registry {
                     text: text.clone(),
                 });
             }
+            HostMessage::Conversation {
+                subscription,
+                ticket,
+                reply,
+            } => self.conversed(id, subscription, ticket, reply),
+            HostMessage::Usage(usage) => {
+                if session.info.agent == usage.agent {
+                    self.note_usage(id, usage);
+                }
+            }
             // From a newer host: nothing this version can do with it.
             HostMessage::Unknown => {}
         }

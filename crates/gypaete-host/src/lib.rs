@@ -16,11 +16,16 @@
 //! a file for it (ADR 0023): the host writes it there when it is told to
 //! end, and the host that runs the session next starts from it.
 //!
+//! An agent that runs without its terminal (ADR 0070) is talked with by
+//! lines instead: the host keeps its conversation, sends each client what it
+//! misses of it, and its terminal only shows what the program prints besides.
+//!
 //! [`serve`] is the whole host. The `gypaete` binary calls it in its `host`
 //! mode; tests call it on a thread.
 
 mod args;
 mod status;
+mod talk;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -39,7 +44,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::software;
 use gypaete_proto::{
-    Exit, Frame, HostMessage, HostRequest, Receiver, Sender, SessionId, SessionInfo, Status,
+    ConversationReply, ErrorCode, ErrorReply, Exit, Frame, HostMessage, HostRequest, Receiver,
+    Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{
@@ -47,6 +53,8 @@ use gypaete_term::{
     TerminalEvent, lines_at_once,
 };
 use parking_lot::Mutex;
+
+use crate::talk::Talk;
 
 /// How this program names itself in a handshake.
 pub static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-host"));
@@ -102,6 +110,21 @@ pub struct HostConfig {
     /// the next. The host starts from what the file holds, when there is
     /// one, and writes it when it is told to end. `None`: nothing is kept.
     pub terminal_file: Option<PathBuf>,
+    /// The program is an agent that runs without its terminal. `None`: it
+    /// runs in one.
+    pub conversation: Option<Conversing>,
+}
+
+/// An agent that runs without its terminal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversing {
+    /// What it is told once it runs; empty for nothing.
+    pub first: String,
+    /// Where the conversation is kept from one run of the session to the
+    /// next, as [`HostConfig::terminal_file`].
+    pub file: Option<PathBuf>,
+    /// It went on in the terminal of the agent since.
+    pub from_terminal: bool,
 }
 
 /// Ends a host from outside the daemon it serves: what the process of a
@@ -132,6 +155,12 @@ pub struct Asked {
 pub enum HostError {
     #[error(transparent)]
     Terminal(#[from] TerminalError),
+    #[error("cannot start {program}: {source}")]
+    Program {
+        program: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("failed to listen on {path}")]
     Listen {
         path: PathBuf,
@@ -168,7 +197,16 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostEr
     };
 
     // The program first: if it cannot start, there is nothing to serve.
-    let terminal = {
+    let talk = match &config.conversation {
+        Some(conversing) => Some(Talk::start(&config.command, conversing, &events)?),
+        None => None,
+    };
+    let terminal = if talk.is_some() {
+        let terminal =
+            Terminal::without_program(config.size, config.cell_pixels, config.emulator.clone());
+        terminal.show(talk::SHOWN_IN_TERMINAL.as_bytes());
+        terminal
+    } else {
         let news = Arc::clone(&news);
         let events = events.clone();
         Terminal::spawn(
@@ -203,8 +241,9 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostEr
     };
 
     let mut host = Host {
-        info: session_info(&config, &terminal),
+        info: session_info(&config, &terminal, talk.as_ref()),
         terminal,
+        talk,
         news,
         connection: None,
         subscriptions: HashMap::new(),
@@ -213,7 +252,12 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostEr
         looks: Vec::new(),
         generation: 1,
         anchor: 0,
-        terminal_file: config.terminal_file.clone(),
+        // What the terminal of a conversation shows is of no use later, and
+        // what the one before it showed is for when it goes on there.
+        terminal_file: match &config.conversation {
+            Some(_) => None,
+            None => config.terminal_file.clone(),
+        },
     };
     ready(ender);
     host.run(&inbox);
@@ -233,7 +277,7 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostEr
     Ok(())
 }
 
-fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
+fn session_info(config: &HostConfig, terminal: &Terminal, talk: Option<&Talk>) -> SessionInfo {
     let (program, args) = match &config.asked {
         Some(asked) => (&asked.program, &asked.args),
         None => (&config.command.program, &config.command.args),
@@ -260,7 +304,10 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         size: terminal.size(),
         title: String::new(),
         exit: None,
-        pid: terminal.process_id().unwrap_or(0),
+        pid: talk
+            .map(Talk::process_id)
+            .or(terminal.process_id())
+            .unwrap_or(0),
         agent: config.agent.clone(),
         status: Status::None,
         status_detail: String::new(),
@@ -275,6 +322,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         proposals: Vec::new(),
         handovers: Vec::new(),
         review: None,
+        conversation: talk.is_some(),
     }
 }
 
@@ -297,6 +345,12 @@ enum Event {
     Disconnected {
         connection: u64,
     },
+    /// A line of the program of a conversation.
+    Said(Vec<u8>),
+    /// What that program prints besides.
+    Printed(Vec<u8>),
+    /// That program has ended.
+    Left(Exit),
     /// The host is told to end by something else than its daemon.
     End,
 }
@@ -382,6 +436,8 @@ impl Look {
 
 struct Host {
     terminal: Terminal,
+    /// The conversation, with an agent that runs without its terminal.
+    talk: Option<Talk>,
     info: SessionInfo,
     news: Arc<Mutex<News>>,
     connection: Option<Connection>,
@@ -426,6 +482,21 @@ impl Host {
                         self.disconnect();
                     }
                 }
+                Event::Said(line) => self.said(&line),
+                Event::Printed(bytes) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.printed(&bytes);
+                    }
+                    self.terminal.show(&bytes);
+                    self.screen_changed();
+                }
+                Event::Left(exit) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.left(exit);
+                    }
+                    self.answer_talk();
+                    self.news.lock().exit = Some(exit);
+                }
                 Event::End => {
                     self.keep_terminal();
                     return;
@@ -449,6 +520,38 @@ impl Host {
                 self.info.id,
                 file.display()
             );
+        }
+    }
+
+    /// Takes a line of the program of a conversation.
+    fn said(&mut self, line: &[u8]) {
+        let Some(talk) = &mut self.talk else {
+            return;
+        };
+        if let Some(printed) = talk.heard(line) {
+            self.terminal.show(printed);
+            self.terminal.show(b"\r\n");
+            self.screen_changed();
+            return;
+        }
+        let usage = talk.take_usage();
+        let title = talk.take_title();
+        if let Some(usage) = usage {
+            self.send(HostMessage::Usage(usage));
+        }
+        if let Some(title) = title {
+            self.news.lock().title = Some(Some(title));
+        }
+        self.answer_talk();
+    }
+
+    /// Answers the clients that wait for something new in the conversation.
+    fn answer_talk(&mut self) {
+        let Some(talk) = &mut self.talk else {
+            return;
+        };
+        for answer in talk.answers() {
+            self.send(answer);
         }
     }
 
@@ -478,6 +581,9 @@ impl Host {
         }
         // Subscriptions belong to the daemon that made them.
         self.subscriptions.clear();
+        if let Some(talk) = &mut self.talk {
+            talk.forget_everybody();
+        }
     }
 
     /// Queues a message for the daemon. A daemon that does not read is
@@ -504,6 +610,9 @@ impl Host {
             }
             HostRequest::Unsubscribe { subscription } => {
                 self.subscriptions.remove(&subscription);
+                if let Some(talk) = &mut self.talk {
+                    talk.forget(subscription);
+                }
             }
             HostRequest::Input {
                 subscription,
@@ -590,6 +699,24 @@ impl Host {
                     }
                 }
             }
+            HostRequest::Conversation {
+                subscription,
+                ticket,
+                request,
+            } => match &mut self.talk {
+                Some(talk) => {
+                    talk.asked(subscription, ticket, request);
+                    self.answer_talk();
+                }
+                None => self.send(HostMessage::Conversation {
+                    subscription,
+                    ticket,
+                    reply: ConversationReply::Error(ErrorReply::new(
+                        ErrorCode::Invalid,
+                        "the agent of this session runs in its terminal",
+                    )),
+                }),
+            },
             // From a newer daemon: nothing this version can do with it.
             HostRequest::Unknown => {}
         }

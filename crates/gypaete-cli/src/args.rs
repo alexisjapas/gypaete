@@ -19,6 +19,9 @@ Sessions:
       -C, --cwd <directory>     Start the program there, not in the current
                                 directory
       -d, --detached            Do not attach: print the session and return
+      -c, --conversation        Run an agent without its terminal: the window
+                                shows its conversation itself. With
+                                --detached, and for Claude Code only
       -a, --agent <agent>       Start the program as this agent (claude,
                                 codex), so that it reports its status, or as
                                 a plain program (none); by default, the name
@@ -332,6 +335,8 @@ pub(crate) struct New {
     pub(crate) name: String,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) detached: bool,
+    /// The agent runs without its terminal.
+    pub(crate) conversation: bool,
     /// The agent the program is; empty to tell from its name.
     pub(crate) agent: String,
     /// The branch in whose worktree the program starts.
@@ -526,6 +531,10 @@ fn parse_new(args: Vec<String>) -> Result<New, String> {
                     flag(&option, inline)?;
                     new.detached = true;
                 }
+                "-c" | "--conversation" => {
+                    flag(&option, inline)?;
+                    new.conversation = true;
+                }
                 "-a" | "--agent" => new.agent = args.value(&option, inline)?,
                 "-w" | "--worktree" => new.worktree = Some(args.value(&option, inline)?),
                 "-r" | "--repository" => new.repository = args.value(&option, inline)?,
@@ -538,6 +547,9 @@ fn parse_new(args: Vec<String>) -> Result<New, String> {
                 ));
             }
         }
+    }
+    if new.conversation && !new.detached {
+        return Err("--conversation only goes with --detached: the window shows it".to_owned());
     }
     if new.worktree.is_none() {
         for (option, value) in [("--repository", &new.repository), ("--base", &new.base)] {
@@ -1062,6 +1074,19 @@ mod tests {
     }
 
     #[test]
+    fn new_can_start_an_agent_without_its_terminal() {
+        assert_eq!(
+            parse_words(&["new", "-d", "-c", "--", "claude", "hello"]),
+            Ok(Command::New(New {
+                detached: true,
+                conversation: true,
+                program: vec!["claude".to_owned(), "hello".to_owned()],
+                ..New::default()
+            }))
+        );
+    }
+
+    #[test]
     fn new_can_start_in_the_worktree_of_a_branch() {
         assert_eq!(
             parse_words(&["new", "-w", "feat/scroll", "--", "claude"]),
@@ -1316,6 +1341,10 @@ mod tests {
                 "--base only goes with --worktree",
             ),
             (&["new", "-w"], "-w expects a value"),
+            (
+                &["new", "--conversation", "--", "claude"],
+                "--conversation only goes with --detached: the window shows it",
+            ),
             (
                 &["repo"],
                 "repo expects a command: add, list, remove, review, pull-requests or join",

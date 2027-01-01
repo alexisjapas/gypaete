@@ -46,6 +46,7 @@ mod reviews;
 mod setup;
 mod together;
 mod topics;
+mod trust;
 mod updates;
 mod usage;
 
@@ -76,6 +77,7 @@ use crate::records::Records;
 use crate::registry::{Event, Parts, Registry};
 use crate::repositories::Repositories;
 use crate::setup::Programs;
+use crate::trust::Trust;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
@@ -311,6 +313,7 @@ impl Daemon {
             records: Records::open(&config.data_dir, directory.path()),
             questions: Questions::open(&config.data_dir, directory.path(), events.clone()),
             agents: Agents::new(config.data_dir.clone()),
+            trust: Trust::new(&config.data_dir),
             repositories,
             others: config.others,
             events: events.clone(),

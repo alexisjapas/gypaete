@@ -3008,10 +3008,12 @@ dependencies = [
 name = "gypaete-host"
 version = "0.3.0"
 dependencies = [
+ "gypaete-agents",
  "gypaete-proto",
  "gypaete-term",
  "log",
  "parking_lot",
+ "rustix",
  "thiserror 2.0.21",
 ]
 
