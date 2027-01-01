@@ -655,6 +655,11 @@ impl Workspace {
             } else {
                 px(0.)
             };
+            let on = self
+                .computer_label(&place.repository)
+                .map_or(Pixels::ZERO, |computer| {
+                    small(&Voices::theirs(computer)) + px(9.)
+                });
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
             // As wide before the last words were read as after.
             let end = match self.end_of(&place) {
@@ -677,6 +682,7 @@ impl Workspace {
             (name + distance).max(badge)
                 + count
                 + tie
+                + on
                 + plus
                 + end
                 + together

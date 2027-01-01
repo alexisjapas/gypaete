@@ -282,9 +282,9 @@ fn the_other_computer_is_in_the_window() {
     let fix = fix.expect("its worktree is shown");
     assert!(app < fix, "{rows:?}");
     assert!(at(&repository("desktop/lib")).is_some(), "{rows:?}");
-    // Its main working tree is the one of this computer.
+    // Its main working tree is above it, though nothing runs there.
     assert!(
-        !rows.iter().any(|row| matches!(
+        rows.iter().any(|row| matches!(
             row,
             Row::Worktree(line) if line.place == Place::new("desktop/app", "")
         )),
@@ -1645,4 +1645,125 @@ fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
         error.starts_with("attic has Gypaete 0.0.0, which does not know"),
         "{error}"
     );
+}
+
+/// The main working tree of the other computer is there as soon as that one
+/// answers, with nothing that runs on it, and work is started on it as on
+/// the one of this computer.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_main_working_tree_of_the_other_computer_is_there_once_it_answers() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(900., 560.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let folder = harness.connector.runtime_dir.path().to_path_buf();
+    let mine = folder.join("app");
+    make_repository(&mine, None);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let here = Client::connect(&socket, "test", |_| {}).expect("connect");
+    here.add_repository(&mine.to_string_lossy(), "")
+        .expect("added");
+    // All of it is there before the two computers are connected.
+    let mut desktop = Desktop::unheard(&harness);
+    let theirs = folder.join("desktop-app");
+    make_repository(&theirs, Some(&mine));
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    let work_on = |client: &Client, branch: &str| {
+        let create = CreateSession {
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: branch.to_owned(),
+                base: String::new(),
+            }),
+            ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+        };
+        client.create_session(create).expect("it starts");
+    };
+    work_on(&here, "search");
+    desktop.say(true, 1, true);
+    harness.wait_for_window("the other computer answers", |window| {
+        window.answers("desktop/app")
+    });
+    let main = Place::new("desktop/app", "");
+    let places = |harness: &mut Harness| crate::places::places(&harness.rows());
+    harness.wait_for_window("the worktree here is listed", |window| {
+        window.worktrees.iter().any(|known| known.name == "search")
+    });
+    assert_eq!(
+        places(&mut harness),
+        [
+            Place::default(),
+            Place::new("app", ""),
+            Place::new("app", "search"),
+            main.clone(),
+        ]
+    );
+
+    // Its worktrees are under it.
+    work_on(&desktop.client, "invoices");
+    harness.wait_for_window("its worktree is listed", |window| {
+        window
+            .worktrees
+            .iter()
+            .any(|known| known.name == "invoices")
+    });
+    assert_eq!(
+        places(&mut harness)[3..],
+        [main.clone(), Place::new("desktop/app", "invoices")]
+    );
+    let (above, line, under) = (
+        harness.part("place:app/search"),
+        harness.part("place:desktop/app/"),
+        harness.part("place:desktop/app/invoices"),
+    );
+    assert!(above.bottom() <= line.top() && line.bottom() <= under.top());
+
+    // A click there is a click on the one of this computer: what can be
+    // started is offered, and runs there.
+    harness.click_on("place:desktop/app/");
+    harness.wait_for_window("it is shown", |window| {
+        window.place == main && window.drawn.at("first-terminal").is_some()
+    });
+    harness.picture("other_main");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.picture("other_main_dark");
+    harness.act(|window, _, cx| window.toggle_list(cx));
+    // Folded, it has a cell of its own, and so has the one of this computer.
+    let (mine_cell, its_cell) = (
+        harness.part("place:app/"),
+        harness.part("place:desktop/app/"),
+    );
+    assert!(mine_cell.size.width > its_cell.size.width);
+    harness.picture("other_main_folded_dark");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.picture("other_main_folded");
+    harness.act(|window, _, cx| window.toggle_list(cx));
+    harness.click_on("first-terminal");
+    harness.wait_for_window("a terminal runs there", |window| {
+        let mut sessions = window.sessions.iter();
+        sessions.any(|session| main.holds(session))
+    });
+    let there = desktop.client.list_sessions().expect("its sessions");
+    assert!(
+        there
+            .iter()
+            .any(|session| session.repository == "app" && session.worktree.is_empty()),
+        "{there:?}"
+    );
+
+    // Once that computer does not answer, the line stays as it was.
+    harness.click_on("place:app/search");
+    desktop.stop();
+    harness.wait_for_window("it does not answer", |window| {
+        !window.answers("desktop/app")
+    });
+    assert!(places(&mut harness).contains(&main));
+    harness.picture("other_main_away");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.picture("other_main_away_dark");
 }

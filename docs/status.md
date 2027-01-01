@@ -145,7 +145,9 @@ The X11 backend is compiled in but has not been tried.
   merged into the main branch there, by what the window sends rather than
   by clicks, one of its tabs closed after a question that named it, what it
   had kept, as it was, once it stopped, and the computer
-  reached again once the link said it heard it. The other ways of trying
+  reached again once the link said it heard it. Its main
+  working tree was there as soon as it answered, with nothing that ran on it,
+  and a terminal was started there by clicks. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
   window with the real link, nor between two computers.
 - **The icon for every computer** was tried on 2026-12-26 in tests of the

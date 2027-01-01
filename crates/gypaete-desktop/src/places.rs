@@ -14,7 +14,7 @@ use std::path::Path;
 
 use gpui::Pixels;
 
-use gypaete_client::{OtherMain, SessionId, SessionInfo, WorktreeInfo, worktree_label};
+use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
 
 use crate::computers;
 use crate::zoom::px;
@@ -89,8 +89,8 @@ pub(crate) struct Line {
     /// be removed, and whose branch is known. `None` for a place only a
     /// session told of.
     pub(crate) listed: Option<usize>,
-    /// No other working tree of the repository follows: where what ties
-    /// the attached worktrees to the main one ends.
+    /// No other working tree of the repository follows on its computer: where
+    /// what ties the attached worktrees to the main one ends.
     pub(crate) last: bool,
     /// Where it is among the lines of a merge that is under way, if it is
     /// one of them.
@@ -302,10 +302,9 @@ pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<
 /// The same, where a repository of another computer that is one of this
 /// computer is shown under it (ADR 0052): `same` names those, from the name
 /// the window gives them to the one this computer gives. Its worktrees come
-/// under those of this computer, as `worktrees` has them; its main working
-/// tree is that of this computer, and its own is shown only for what runs
-/// there, or once the two main branches parted (ADR 0053). What is in no repository on another computer has its line under
-/// that of this one.
+/// under those of this computer, as `worktrees` has them, its main working
+/// tree first. What is in no repository on another computer has its line
+/// under that of this one.
 pub(crate) fn rows_with(
     sessions: &[SessionInfo],
     worktrees: &[WorktreeInfo],
@@ -326,15 +325,6 @@ pub(crate) fn rows_with(
     for (index, worktree) in worktrees.iter().enumerate() {
         let place = Place::of_worktree(worktree);
         let name = shown_as(same, &worktree.repository);
-        let elsewhere = name != worktree.repository;
-        let parted = worktree.mains.iter().any(OtherMain::has_parted);
-        if elsewhere
-            && !place.is_attached()
-            && !parted
-            && !sessions.iter().any(|session| place.holds(session))
-        {
-            continue;
-        }
         let place = (place, Some(index));
         match repositories.iter_mut().find(|known| known.name == name) {
             Some(known) => known.places.push(place),
@@ -396,31 +386,48 @@ pub(crate) fn rows_with(
             name: name.to_owned(),
             listed,
         });
-        let (places, merged) = under_the_merge(places, worktrees);
-        let count = places.len();
-        rows.extend(
-            places
-                .into_iter()
-                .enumerate()
-                .map(|(index, (place, listed))| {
-                    let merge = merged.as_ref().and_then(|merged| {
-                        let at = index.checked_sub(merged.start)?;
-                        (at < merged.lines).then_some(InMerge {
-                            folder: at == 0,
-                            last: at + 1 == merged.lines,
-                            others_follow: merged.start + merged.lines < count,
-                        })
-                    });
-                    Row::Worktree(Line {
-                        place,
-                        listed,
-                        last: index + 1 == count,
-                        merge,
+        // Each computer has a tree of its own, from its main working tree.
+        for places in by_computer(places) {
+            let (places, merged) = under_the_merge(places, worktrees);
+            let count = places.len();
+            let lines = places.into_iter().enumerate();
+            rows.extend(lines.map(|(index, (place, listed))| {
+                let merge = merged.as_ref().and_then(|merged| {
+                    let at = index.checked_sub(merged.start)?;
+                    (at < merged.lines).then_some(InMerge {
+                        folder: at == 0,
+                        last: at + 1 == merged.lines,
+                        others_follow: merged.start + merged.lines < count,
                     })
-                }),
-        );
+                });
+                Row::Worktree(Line {
+                    place,
+                    listed,
+                    last: index + 1 == count,
+                    merge,
+                })
+            }));
+        }
     }
     rows
+}
+
+/// The places of a repository, those of each computer together, in the order
+/// the computers come.
+fn by_computer(places: Vec<(Place, Option<usize>)>) -> Vec<Vec<(Place, Option<usize>)>> {
+    let mut computers: Vec<Vec<(Place, Option<usize>)>> = Vec::new();
+    for place in places {
+        let of =
+            |known: &(Place, _)| computers::computer_of(&known.0.repository).map(str::to_owned);
+        match computers
+            .iter_mut()
+            .find(|known| of(&known[0]) == of(&place))
+        {
+            Some(known) => known.push(place),
+            None => computers.push(vec![place]),
+        }
+    }
+    computers
 }
 
 /// Where the lines of a merge are among those of a repository.
@@ -1006,28 +1013,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_main_working_tree_of_another_computer_is_shown_once_they_parted() {
-        let main = |repository: &str, ahead| WorktreeInfo {
-            repository: repository.to_owned(),
-            path: format!("/{repository}"),
-            mains: vec![OtherMain {
-                computer: "laptop".to_owned(),
-                ahead,
-                behind: 1,
-                trouble: String::new(),
-            }],
-            ..WorktreeInfo::default()
-        };
-        let same = HashMap::from([("desktop/app".to_owned(), "app".to_owned())]);
-        let shown = |ahead| {
-            let worktrees = [main("app", ahead), main("desktop/app", ahead)];
-            let rows = rows_with(&[], &worktrees, &same);
-            let there = Place::new("desktop/app", "");
-            rows.iter()
-                .any(|row| matches!(row, Row::Worktree(line) if line.place == there))
-        };
-        assert!(shown(2));
-        assert!(!shown(0), "it is only late: it follows by itself");
+    fn each_computer_has_its_main_working_tree_above_its_worktrees() {
+        let worktrees = [
+            worktree("app", ""),
+            worktree("app", "fix"),
+            worktree("desktop/app", ""),
+            worktree("desktop/app", "idle"),
+            worktree("laptop/app", ""),
+        ];
+        let same = ["desktop/app", "laptop/app"]
+            .map(|name| (name.to_owned(), "app".to_owned()))
+            .into();
+        // No session runs on any of them.
+        assert_eq!(
+            rows_with(&[], &worktrees, &same),
+            [
+                Row::Terminals,
+                Row::Separator,
+                repository("app", true),
+                line("app", "", Some(0), false),
+                line("app", "fix", Some(1), true),
+                line("desktop/app", "", Some(2), false),
+                line("desktop/app", "idle", Some(3), true),
+                line("laptop/app", "", Some(4), true),
+            ]
+        );
+        // A session where the daemon of this computer listed nothing yet is
+        // with the others of this computer.
+        let sessions = [session("1", 10, "app", "new")];
+        let rows = rows_with(&sessions, &worktrees, &same);
+        assert_eq!(rows[4], line("app", "fix", Some(1), false));
+        assert_eq!(rows[5], line("app", "new", None, true));
+        assert_eq!(rows[6], line("desktop/app", "", Some(2), false));
     }
 
     #[test]
