@@ -23,5 +23,11 @@ gypaete-topics.workspace = true
 # GPUI already uses.
 image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
+# The patterns of Betterleaks for the files it does not read, as it has them;
+# the version that prost-build already uses.
+regex = "1"
+# Ends what looks for leaks with all it started, when it takes too long.
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true

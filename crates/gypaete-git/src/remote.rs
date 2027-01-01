@@ -127,16 +127,66 @@ impl GitCli {
         Ok(published(&references, &remotes))
     }
 
-    pub(crate) fn push_branch(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
-        let refspec = format!("refs/heads/{0}:refs/heads/{0}", branch.branch);
+    pub(crate) fn push_branch(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError> {
+        let name = format!("refs/heads/{}", branch.branch);
+        let refspec = format!("{}:{name}", commit.unwrap_or(&name));
         let mut args = vec!["push", "--quiet"];
-        if !branch.follows {
+        // Git has a branch follow another, never a commit.
+        if !branch.follows && commit.is_none() {
             args.push("--set-upstream");
         }
         // What follows is a remote and a branch, whatever they start with.
         args.extend(["--", &branch.remote, &refspec]);
-        let output = self.git(Some(directory), args)?;
-        refusal(&output)
+        self.check_version()?;
+        let mut command = self.command(Some(directory));
+        // What it says is looked at: it is not to be translated.
+        command.args(args).env("LANGUAGE", "C");
+        let output = self.run(command)?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            if said.contains("(non-fast-forward)") || said.contains("(fetch first)") {
+                return Err(GitError::Refused(format!(
+                    "{} has commits of {} that are not here: pull them first",
+                    branch.remote, branch.branch
+                )));
+            }
+        }
+        refusal(&output)?;
+        if !branch.follows && commit.is_some() {
+            for (what, value) in [("remote", branch.remote.as_str()), ("merge", &name)] {
+                let key = format!("branch.{}.{what}", branch.branch);
+                // It was pushed whether this can be written or not, and the
+                // next push tries again.
+                let _ = self.git(Some(directory), ["config", &key, value]);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn send_tag(
+        &self,
+        directory: &Path,
+        remote: &str,
+        name: &str,
+    ) -> Result<(), GitError> {
+        self.check_version()?;
+        let mut command = self.command(Some(directory));
+        let refspec = format!("refs/tags/{name}:refs/tags/{name}");
+        command
+            // The configuration can add other tags to a push, and other
+            // repositories.
+            .args(["push", "--quiet", "--no-follow-tags"])
+            .args(["--recurse-submodules=no", "--", remote, &refspec])
+            // Git and ssh would open a window of their own to ask. What a
+            // credential helper or an agent holds is used all the same.
+            .env("GIT_ASKPASS", "true")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        within(FETCH, command)
     }
 
     pub(crate) fn fetch_remotes(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {

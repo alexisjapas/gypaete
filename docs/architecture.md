@@ -359,25 +359,34 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, and whether leaks are looked for. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
+| `leaks.json` | Whether leaks are looked for at all, before a merge or a push. Not there until a choice is made; they are then. Written beside itself and renamed. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `projects/<repository>/setup.json` | The lines of the page "Setup" the user said are not for that project. Written beside itself and renamed, under the lock `setup.lock`. One of a later version, or that cannot be read, is left as it is. |
+| `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there; `setup` and `teardown` go together, from one place or the other. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
+| `projects/<repository>/own.json` | The first commits of the project those files are for. They are not used for a repository that has none of these commits: it took the name or the place of the other. |
+| `projects-forgotten/<repository>/` | What was in `projects/` for a repository that was forgotten, so that another one of that name does not run its scripts. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
-| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)), and what the user answers to what the files of a repository leave to them. For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. A file that cannot be read is put aside as `questions.json.unusable`; an entry that cannot is left out alone, and is no longer there once the file is written again. |
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
-| `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
+| `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, whether it uses the local network, whether it is reached from anywhere, its relays, and those each computer said it is at. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
+
+One file is read elsewhere, and never written: `gypaete/private-words` in
+`$XDG_CONFIG_HOME`, or else `~/.config`, the words the user does not want in what
+is pushed.
 
 ### Threads
 
@@ -434,13 +443,18 @@ rots.
   the `.proto` files of `crates/gypaete-proto/proto/`, one by subject, of which
   `gypaete.proto` holds the handshake; the rest of the code base sees Rust
   types of our own, not the generated ones. A connection opens with a
-  handshake in which each side names the protocol versions it speaks, because
+  handshake in which each side names itself and its version, as in
+  `gypaete 0.3.0 (09946d5)`, and the protocol versions it speaks, because
   clients and daemons are upgraded independently: a phone application updates
   on its own schedule, and a daemon on a VPS may lag behind the desktop. The
   schema grows by adding fields and messages, which an older peer ignores.
   In its answer the daemon also tells which build of its program it is, and
   which builds it took the place of. A host tells the daemon which build it
-  is the same way.
+  is the same way. The build is told by the file of the program, or by the
+  package it is in, which Nix makes again at each commit of the same programs.
+  A request that the daemon does not know is answered
+  "unsupported"; from another computer, the client library makes of it an
+  error that names that computer and its version.
 - **What a client receives of a terminal**
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
   program wrote, but the screen: the rows that changed since the last frame
@@ -475,7 +489,10 @@ and `ReadChange` the lines of one of them, part by part; `CommitChanges`
 commits those that are not committed. `ReadOverview` tells a repository at a
 glance: its branches, how many commits each day had, its README
 ([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)) and the files of
-its [topics](#topics). `NextActivity` is answered once what an agent is doing is
+its [topics](#topics). `ReadDecisions` tells what the files of a repository leave to
+the user to [decide](#topics), and `ReadDecisionDocument` the document of one of
+them. `Setup` tells what is [set up](#in-the-window) in a repository, and settles a
+line of it or marks a version. `NextActivity` is answered once what an agent is doing is
 no longer what the client has seen. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
@@ -487,7 +504,9 @@ merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
 removes it. `Together` is what is asked about several of them: which can be
 merged at once, to do it, to give it up, to have an agent repair, to agree to
 what was repaired, and to have the script that runs the tests written; a
-`MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
+`MergedTogether` event tells that they are. `LookForLeaks` asks what a merge or a
+push of a worktree would add that should perhaps not leave the computer,
+`SetLeaks` has that looked for or not, and `ReadLeakSettings` tells how it is. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
@@ -533,8 +552,8 @@ handshake, and its own version number.
 finds no `link.sock` starts it, as it starts a daemon; it outlives that
 client.
 
-- **One endpoint.** The link binds one iroh endpoint, without relay and
-  without address lookup on the Internet. It accepts on UDP port 7393 of
+- **One endpoint.** The link binds one iroh endpoint, without address lookup
+  on the Internet, and without relay unless the user said so (below). It accepts on UDP port 7393 of
   every interface (`port` and `bind` in `computers.json` change that) while
   a computer is paired and accepting is on, or while a pairing waits.
   Otherwise it binds a port the system chooses, on which nothing can be
@@ -542,14 +561,24 @@ client.
   while a pairing runs. Each connection holds the socket of the endpoint:
   once an endpoint is closed, the link drops the connections it kept and
   waits, for 2 seconds at most, until those it follows are gone, so that the
-  port is free when it binds again.
+  port is free when it binds again. A link that stops lets go of its port
+  before its lock, for the one that takes its place.
+- **A port that is held**, by a link that is not quite gone or by another
+  program, is tried again after 50 ms, then after waits that double, ten
+  times over some fifty seconds, and at any event meanwhile; then only when
+  the list changes, or when `gypaete computer accept on` asks. The link says
+  so in its status until it accepts. After 750 ms it binds a port the system
+  chooses, to reach the others meanwhile, and keeps it, with the
+  connections it dialed, until its own port is free.
 - **Offline** (`offline` in `computers.json`,
   [ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
   The link closes every connection with a code that says so, binds no
   endpoint, and so sends and listens to nothing on the network; it reaches
   nobody, and refuses to pair. The choice of accepting is kept for when it
   is left, which binds the endpoint again.
-- **The gate.** After the handshake of QUIC, and before any byte reaches the
+- **The gate.** What comes through a relay with a key that is not in the list
+  is dropped before the handshake (below). After the handshake of QUIC, and
+  before any byte reaches the
   link, a connection for `gypaete/link/1` whose key is not in the list, or
   is marked `disconnected` there, is closed with a code that says which, and
   one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
@@ -568,16 +597,71 @@ client.
 - **Dialing.** For each paired computer the link listens on
   `computers/<name>/daemon.sock`. The first client that connects there makes
   it dial, with the addresses of the list and those heard on the local
-  network, for 10 seconds at most; later clients share the connection, one
-  stream each. A client whose connection is lost is hung up on. When the
+  network, for 10 seconds at most. When both use relays, the first second is
+  for these addresses alone, the next two add the relay where the other
+  computer last was, and the 10 seconds that follow all those it told, for it
+  may have gone to another one meanwhile; later clients share the connection, one
+  stream each. A client whose connection is lost is hung up on. One that
+  comes as the other end closes the shared connection, before this one knew
+  it, is dialed for once more. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
-  it does not answer. The address that worked is kept first in the list.
+  it does not answer. The link says that it refused until it answers
+  again: a connection is made before the refusal comes, and the window does not
+  dial again for that, nor for the connection its own dial made. The address
+  that worked is kept first in the list. Who
+  waits for a dial that fails is told the same, and does not dial again; and
+  the list is looked at once more after it, for a computer that was forgotten
+  meanwhile.
+- **From anywhere**
+  ([ADR-0068](adr/0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md),
+  [ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)).
+  With `anywhere` true in `computers.json`, while this computer accepts, is
+  not offline and has a computer paired, the endpoint is bound with relays;
+  in any other case it has nothing that could contact one. A change of it
+  binds the endpoint again, and the computers that were connected are dialed
+  again at once.
+  `relays` in the same file is the list, in order, when it is not the four
+  public ones. iroh has one of them at a time: the first that lets this
+  computer in within 10 seconds. One that is lost for 3 seconds is left for
+  the next; the connections through it are closed, because iroh would keep
+  them for 30 seconds and send any new one the same way. One that hangs up
+  three times in a row, each less than 30 seconds after it let this computer
+  in, is left too, and not contacted until the first is tried again. While another than
+  the first is used, or none, the first is tried again when an address of
+  this computer appears, and after 1, 2, 4 minutes and so on, then every 64
+  minutes: from an endpoint for that alone, so that the one that is used is not
+  left for one that does not work. When none works, the list is tried again after the
+  same waits, which begin again at one minute each time a relay that had worked
+  for 30 seconds is lost.
+  The two computers of a connection each open a stream that goes one way,
+  and write on it `{"relays": [...]}`: the relay they are at, then the
+  others of their list; again when it changes; empty when they use none.
+  Pairing says the same. Each keeps what the other said in `computers.json`,
+  written every 10 seconds at most for each computer. A relay
+  the other named is dialed there only with TLS, and not when its address is
+  of this computer or of a private network, unless the list of the user has it;
+  a public name that leads to such an address is not noticed.
+  A link that comes to a relay, or whose list changes, also dials the paired
+  computers that are not connected, once, so that they know; a connection no
+  client uses is closed after 10 seconds. A link of an earlier version
+  ignores that stream, tells nothing, and is reached at its addresses only.
+  The names of relays are asked of the DNS of the system alone: iroh by itself
+  turns to public ones when that one fails.
+  A relay names the key of who comes before the handshake: one that is not
+  paired gets no answer, not even a refusal, and the log says so once a minute
+  at most. One that is listed while it dials is heard at its next packet. A
+  computer is thus not paired through a relay, unless this one still has it in
+  its list, and a stranger who comes that way does not end a pairing that waits.
+  The local network is announced no relay, and no address that is not one of
+  the interfaces of this computer; nor does the line of a pairing hold any.
 - **The local network.** With `local_network` on, which is the default, the
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status. While a
+  a paired computer is used when it dials and said in its status: its
+  addresses alone, for anybody there can announce anything under its key. iroh
+  itself is told nothing of what is heard. While a
   pairing waits, the announcement carries as user data
   `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
   the computers that are not paired and announce so, each with the line made
@@ -599,15 +683,16 @@ client.
   only once both said yes, under the name the user gave or the host name of
   the other.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
-  `stop`. `accept`, `offline`, `disconnect`, `connect` and `forget` change
+  `pair`, `join`, `accept`, `offline`, `anywhere`, `disconnect`, `connect`,
+  `forget` and `stop`. All from `accept` to `forget` change
   `computers.json` as `gypaete computer` does, and are answered once the
   link read it again. `watch` answers with the status, again each time it
   changes: the name of this computer, the build and the version of the
   link, whether it is offline, whether it wants to accept and whether it
-  does, on which addresses, why it cannot, the computers that wait to be paired, and for
-  each paired computer whether it is connected each way, heard on the local
-  network, disconnected, or refused, which is what the window shows.
+  does, on which addresses, why it cannot, whether it is reached from
+  anywhere and at which relay it is, the computers that wait to be paired, and for
+  each paired computer whether it is connected each way, directly or through
+  a relay, heard on the local network, disconnected, or refused, which is what the window shows.
 - **Replaced with the daemon.** The link says its build as the daemon does
   ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). Restarting
   the daemon also replaces a link of another build by the `gypaete-link`
@@ -641,7 +726,7 @@ client.
   this computer is shown under it, the one of the same name first; its main
   working tree is that of this computer. A computer whose connection is lost
   keeps its lines as they were, and is tried again only when the link hears
-  it on the local network, when it connects to this one, or when the user
+  it on the local network, when the link has a connection to it, or when the user
   clicks on something of it. What waits on every computer is in one panel;
   notifications and the icon are still of this computer only.
 - **The page "Computers"**
@@ -650,7 +735,8 @@ client.
   shows the page in the place of the terminal, as the settings are. What it
   changes it asks of the link on `link.sock`, starting the link when none
   runs: `accept` and `offline` for the three choices Open, Closed and
-  Offline, `disconnect` and `connect` from the menu of a computer, `forget`
+  Offline, `anywhere`, which it asks with the code of a pairing, or once for
+  computers paired before, `disconnect` and `connect` from the menu of a computer, `forget`
   after a question, and a pairing, `pair` or `join`,
   whose request stays open while it runs and is answered by each step, the
   line, the code, the end. The window answers the code on the same
@@ -658,8 +744,17 @@ client.
   there, with a button that replaces it. A computer that is disconnected,
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
-- **Not built yet**: trying again when the network of this computer changes,
-  and the icon, which ADR-0050 and ADR-0051 describe.
+- **Versions.** The version of another computer is that of its daemon, in the
+  handshake, cleaned of what a terminal would take for a command. The page
+  compares it with that of the window, and `gypaete
+  computer list` connects to the daemon of each computer that is connected, for
+  3 seconds at most, to ask it. Nothing is refused for a version: the numbers
+  only tell the user what to update, and what they promise is in
+  [CONTRIBUTING.md](../CONTRIBUTING.md#versions). The build that ADR-0019
+  compares is another thing, for one computer only.
+- **Not built yet**: without a relay, trying again when the network of this
+  computer changes; pairing through a relay; the icon, which ADR-0050 and
+  ADR-0051 describe.
 
 ## Sessions and survival
 
@@ -1253,7 +1348,7 @@ command line, and from the window for what is said at the end:
   of the author (`asked.json`, above), the questions the author asked and
   their answers, what the author said with `gypaete ready`, the messages of
   its commits, the command that shows the change, and `.gypaete/review` read
-  from the main working tree; not the conversation of the author. The
+  from the main working tree, or as it is kept on this computer when there is none; not the conversation of the author. The
   reviewer ends with `gypaete reviewed`, its verdict on the standard input
   in the form `gypaete reviewed --help` gives. The daemon checks with git
   that the worktree is at the commit it read with nothing changed, or the
@@ -1317,6 +1412,54 @@ command line, and from the window for what is said at the end:
   and looks at the sessions after each event: nothing is polled. There is one
   such merge at a time in a repository. Meanwhile no other worktree of it is
   merged, and no agent is asked to take anything in.
+- **What should not leave the computer** is looked for by `leaks.rs` in what a
+  merge or a push would add. It is told, and refuses nothing: the daemon still
+  does any merge or push it is asked for, and it is the window that looks before
+  it asks, and shows the kind and the place of what is found, never what it is.
+  A merge asked for while it is still looked at goes once nothing is found, or at
+  once if the user agrees again; when something is found, or it could not be
+  looked at, it stops at the question.
+  - `Leaks` says who looked, by which rules of the repository, which files were
+    not read, and why it could not look, so that nothing found is never taken for
+    more than it is. `leaks/passed-over.toml` has the patterns of the names that
+    Betterleaks 1.10.1 passes over, which it does not report: to be copied again
+    when it is updated. The files that nobody expects to be read, as pictures and
+    lock files, are told apart from the others. A repository with rules of its own
+    is looked at once more without them, only to count what they leave out.
+  - `PushBranch` can name a commit: that one is pushed, whatever the branch became,
+    and `Pushed` says how many come after it. The window names the one that was
+    looked at.
+  - What is looked at is named by commits: that of the worktree less the main one
+    for a merge, and for a push that of the branch less all that git last heard
+    of the remote. What a merge commit adds is what its sides do not make by
+    themselves (`--diff-merges=remerge`).
+  - Betterleaks runs on them in the main working tree, with its rules and those of
+    `leaks/rules.toml`, given in its environment. A repository with rules of its
+    own has them followed as they are, and a second run looks with ours alone,
+    less what those pass over everywhere. `--validation=false` keeps it from
+    asking online whether a key works, and `--redact=100` takes what it found out
+    of its report, of which only the rule, the file, the line and the commit are
+    read.
+  - `.gypaete/scan` of the main working tree, never that of the worktree, takes its
+    place. It is given the commits as arguments: no shell reads anything of the
+    repository. Its environment is that of the window that asks, when it is on the
+    same computer, and otherwise that of the daemon.
+  - The words of the user are looked for by the daemon itself, in what
+    `Git::added` reads of `git log`, line after line. As for Betterleaks, the
+    attributes of the repository do not count, with git 2.41 or later: a file
+    whose own hide its lines from `git log` is read. Betterleaks reads neither the
+    messages of commits nor the names of their authors, so that only these words
+    are looked for in messages, and nothing in the names of authors.
+  - All of it has 30 seconds, whether or not a program closes its outputs. The
+    whole process group is ended then, and also what a program leaves behind when
+    it ends. Its temporary files go in a directory of its own, which is removed.
+    What is read of a program is bounded, and what it writes is not logged.
+  - Several merged at once are looked at again once tested, just before the main
+    working tree moves, less the commits whose leaks the user had in front of
+    them (`MergeTogether.seen`). Something found there makes the merge wait, as
+    for a repair to review. That it could not be looked at does not: nothing
+    leaves the computer yet, and the push looks again. `MergedTogether` says it,
+    and the window tells it with the merge.
 - **When their tests fail**, the main branch has not moved. An agent can be
   started in the folder apart, with the end of what the tests printed and what
   each branch was for. It says that it is done with `gypaete ready`, and the
@@ -1539,9 +1682,8 @@ one that is shown is brought into sight. From the list and the tabs:
   for, and a question that is open, "asks" with its title. "Review" and
   "Merge" stay beside it. The check is only for what was said to be ready. A
   turn that ended without that has still lids, half closed, and "turn over";
-  an agent that was asked nothing yet has them wide open. The count at the
-  top of the list has them all, once for each session, as the icon has; a
-  click goes from one to the next, and opens what is asked.
+  an agent that was asked nothing yet has them wide open. The eye at the
+  top of the list counts them all, once for each session, as the icon does.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1587,9 +1729,11 @@ one that is shown is brought into sight. From the list and the tabs:
   unfolded there.
 - **All that waits for the user** is under the pill at the top of the list,
   which is there when something waits, or, without gold, when points are
-  followed. A click, Ctrl+Shift+Q where the agent on the screen asks nothing,
-  or the gold count of a project unfolds it, over the list: the agents that
-  cannot go on, the questions of every project, those of closed sessions too,
+  followed. It counts what the user has to decide, or else the agents that
+  cannot go on. A click, Ctrl+Shift+Q where the agent on the screen asks nothing,
+  or the gold count of a project unfolds it, over the list: what
+  is to be decided in every project, the questions of closed sessions too, the
+  agents that cannot go on,
   the points to follow, with "Add a point", and what is over, folded. A click
   outside or Escape folds it. The
   questions asked before a tab is closed, or a worktree merged or removed,
@@ -1714,7 +1858,8 @@ one that is shown is brought into sight. From the list and the tabs:
   the page from what the daemon says, and draws nothing: the line and the
   card of `gypaete ready`, the verdict of the reviewer when it counts, and
   what `ListChanges` tells of git (`touches` and `untouched`, named by the
-  file `.gypaete/areas` of the main working tree, read by `areas.rs` of the
+  file `.gypaete/areas` of the main working tree, or the one kept on this
+  computer, read by `areas.rs` of the
   daemon; whether there is a `.gypaete/check`; how many commits came after
   the one the reviewer read). Each thing it says has who says it: Gypaete,
   the reviewer, or the author, whose words are in the italic face of the
@@ -1862,10 +2007,61 @@ topic, or when the file names its branch. Nothing on the page is
 done without the user: starting an agent opens the prompt for a new worktree,
 which shows the first request that will be sent.
 
+**What is set up in a project** is worked out by the daemon, in `setup/`, and
+the window only draws it (`workspace/project/setup.rs`, `version.rs`). `facts.rs`
+looks at the main working tree and asks git, `lines.rs` makes a line of it with
+its state and its words. What is read of a repository has a limit, no link is
+followed out of it, nothing of it is run and the network is not used; what cannot
+be told is "not known", never "missing". It is asked for when the page is shown,
+and again with the rest of the page.
+
+- **An agent** is asked a text that is constant but for the names of a few known
+  files, and for where passwords were found: what a file of the repository says is
+  never repeated in it.
+- **What Gypaete does itself** (`direct.rs`) is told whole before: files, commands
+  and what leaves the computer. The answer carries a mark of all of it, and what
+  the user agrees to is sent with that mark: when it would no longer be the same,
+  nothing is done. Files of the project are changed in a new worktree, committed
+  and said to be ready.
+- **Looking for known faults** runs a program of the user's computer on a copy
+  of the list of what the project uses, so that the project does not say what is
+  run. `cargo deny` needs the project itself: it is given rules of ours in the
+  place of its `deny.toml`, and is not offered where the project says how cargo
+  runs. What was found, and when, is kept in memory until the daemon ends.
+- **A version** (`release.rs`) is planned, then made of the commit that was shown
+  and of no other. The files that say its number and the workflows are those of
+  that commit (`committed.rs`), and not of the folder. Which workflows start for
+  its name is read without a full reader of YAML (`forge.rs`): all that is not
+  understood to the end, and the files of other services, are said to be
+  possible. Where it goes is what `git remote get-url --push --all` answers. The
+  mark that is sent back covers the commit, the name, these addresses, the
+  `pre-push` hook and what starts: nothing is marked when one of them changed.
+  Only the tag that is named is pushed, whatever `push.followTags` says; the hook
+  of the user or of the project runs, which the page says.
+- **Without the network** is held to where git would fetch by itself: in a clone
+  that left some of the files out, what the page reads is not fetched
+  (`GIT_NO_LAZY_FETCH`, which git has since 2.45), and is not known.
+- **A name that comes from the repository** goes through `shown.rs` before it is
+  put among our words: it has a longest length, nothing that cannot be seen, and
+  quotes when it is not plain.
+- **A file of `.gypaete/` kept on this computer only** (`own.rs`) is found by
+  `Repositories::file_of`, which all that uses these files goes through. One
+  that the project has comes first, even when it cannot run. What is used is
+  shown on its line, and can be stopped there, also when the line was said not
+  to be for this project.
+- **Passwords in commits** (`scans.rs`) are two lines. The first only says
+  whether `leaks.rs` looks before a merge or a push, and with what. The second has
+  it look at `git log` of the commit of the main working tree, on a click and for
+  five minutes at most, whether it is turned off or not. What was found is kept
+  in memory with that commit until the daemon ends. The two ways that send commits
+  from here, `gh repo create --push` and the tag of a version, do not look:
+  `before_they_go` adds to what they say of what leaves whether that was done, up
+  to that very commit. An agent is asked with the places: a commit in hexadecimal,
+  a line, and the name of the file only when it is plain.
+
 **The page of all projects**, which "All projects" opens above the repositories,
 is made of the same: what waits for the user in any project, then a line for
-each repository of the list, one that two computers have being there once. It
-adds no request to the protocol. `ReadOverview` is asked for each repository, no
+each repository of the list, one that two computers have being there once. `ReadOverview` is asked for each repository, no
 more than two at a time of one computer, since a large one takes seconds to
 read; the names, the agents and what waits are known already and are drawn at
 once. All are asked for when the page opens and when a computer answers again;
@@ -1878,6 +2074,37 @@ the first sentence of the first paragraph of its README. What an agent that
 cannot go on was about to do is not on this page: it is said where it is
 answered. The page is over what was shown, the page of a project included, and
 goes back to it (`workspace/project/home.rs`).
+
+**What the user has to decide** is one list, `to_decide` in
+`workspace/decisions.rs`: the open questions, then what is written in the files
+of the projects, without the records that a question is about. The pill, the gold
+counts of the list and the blocks of both pages are all made from it. What is
+written is asked with `ReadDecisions` of the daemon of every computer that has the
+project, in the background and no more than two repositories of a computer at a
+time: once the window has its list, when a computer answers again, when worktrees
+changed, when an agent stopped working, and, when the window is active again or the
+page of all projects opens, for what was read more than a minute ago. Nothing is
+read on a timer nor while a frame is drawn, and a daemon that does not know the
+request leaves the questions alone in the list. Each daemon is given the commits
+that the main working trees of the other computers are on, and tells what it settled
+since: that is not asked for the other one.
+
+The words the user writes (`replies.rs`) are kept in `window.json` until they give
+their answer. The daemon of the agent has it from then on, with the questions
+(`questions/decided.rs`): it is on disk before the window is told that it is taken
+in, a second one to the same decision is refused, and all windows show the same.
+Once the agent is at rest, the daemon reads the decision again, and types the answer
+only if it is written as the user read it. The line that is typed is always the same;
+what the files say goes with it, quoted. An agent that is started for an answer has it
+in its first request, and the window tells the daemon so. An answer has come back
+when its agent is no longer at work on it, from how the session is now and not from a
+change that somebody saw: gone, or at rest since it began, or at rest for a minute
+without having begun, which is looked at when something happens there. An agent with a
+task in the background is at work still. The decision is in the list again once the
+repository of that agent was read after that, if it is still there: no other computer
+is waited for, nor that one for more than ten seconds, by a timer that runs once for
+each reading. What is being read is not asked for again until it is there. A question
+of an agent about a record is followed in the same way.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -1965,11 +2192,14 @@ is not committed, counting the commits one has and another lacks, finding
 their common ancestor, telling which files changed and the lines of one of
 them, committing named files as they are on the disk, listing the branches with
 their last commit, counting the commits of each day, and repairing worktrees
-after a move. Git 2.38 or later is required, and
+after a move, and what is around the branches: the remotes, what is ignored,
+the tags, making one and sending it. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
-is passed on to the user. Everything GitHub is planned.
+is passed on to the user. Of GitHub there is one thing, which goes through `gh`
+without the second trait: making a private repository from the
+[setup of a project](#in-the-window). The rest is planned.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit
@@ -2029,6 +2259,32 @@ once *main* says it is in trial or shipped, and one that has no file is taken as
 there. The hook that starts an agent tells it of the topics where the working tree
 has some, and says nothing elsewhere.
 
+What the owner has to decide on a topic is a line of its header, which can be
+there several times:
+
+```markdown
+- Decide: [Do lights go out at midnight?](../../docs/adr/0012-lights.md)
+  Changes: The empty berths are dark.
+  Recommended: Accept.
+  If refused: They stay lit.
+```
+
+The link, to a document of the repository, and the three lines under it can be left
+out. `gypaete topic decide` adds one and takes it out, and `check` says what is
+wrong with it, a document that is not there included. For `ReadDecisions` the daemon
+reads these lines, and the records of `docs/adr` that are proposed, as `Status:
+Proposed` in their header or their front matter, or under a `Status` title, in the
+main working tree and in the worktrees, as it reads topics: at
+most the last 1000 records of a working tree, 16 KiB of each and two seconds in all,
+links not followed. A
+record that a topic names is told with it, once. A line or a record is settled when
+the main working tree or a branch had it where they parted, which git tells, and has
+it no more. No more than 20 lines of a topic and 100 decisions of a repository are
+told, with 256 KiB of text. The reply says how many files and lines it left out, and
+the page says so. Characters that do not show are taken out. Only the document of a
+decision that waits can be read by `ReadDecisionDocument`; it has to be there, in that
+repository, and nothing under a `.git` is one.
+
 ## Security model
 
 - **Local clients.** The local sockets are in a directory that Gypaete creates
@@ -2040,6 +2296,10 @@ has some, and says nothing elsewhere.
   in files that only their owner can read: the command of each session, and
   what its terminal showed when it was stopped. A secret that was printed
   in a terminal is in that file until the session is closed.
+- **What is about to leave the computer** (**exists today**) is looked at before a
+  merge or a push made from the window, as said [above](#worktrees). It is a help
+  against a mistake, not a barrier: the user goes past it with a click, git alone
+  does not know of it, and an agent that runs `git push` is not looked at.
 - **The other computers of the user** (**exists today**, without the window).
   A computer is let in by its key alone, and only once the user compared the
   same six digits on both and said yes on both
@@ -2050,9 +2310,14 @@ has some, and says nothing elsewhere.
   read the key or change the list. Forgetting a computer closes its
   connections at once. With accepting turned off a computer lets nobody in,
   announces nothing, and still reaches the others. No key and no secret is
-  written in a log; a test checks it. Whether iroh could refuse an unknown
-  key before the handshake of QUIC was not looked into: it is refused just
-  after it.
+  written in a log; a test checks it. Through a relay, an unknown key gets no
+  answer. By a direct address it is refused just after the handshake of QUIC,
+  and iroh has most often sent it the other addresses of this computer by then.
+  Accepted for now
+  ([ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)),
+  and said in the guide. A relay sees the addresses and the public keys of
+  the two computers, when they are connected and how much passes, and
+  nothing of what is said. None is contacted unless the user said yes.
 - **Remote access is off by default** and enabled explicitly.
 - **Identity is a key, not an account.** The daemon and each device have a key
   pair. Connections are authenticated by key and encrypted end to end. When a
@@ -2144,6 +2409,16 @@ is meant to be achieved. The measurements and the budgets are in
   skips them, `cargo test -- --ignored` runs them on the graphics card of the
   machine, and `nix flake check` runs them in its build sandbox, on the
   software Vulkan renderer of Mesa (lavapipe) and fonts the flake gives.
+- **Two versions together, exists today:** the programs of an earlier version
+  and those of the checkout, each on either side: a client and a daemon, a
+  session host and the daemon that takes over, the data directory, two links
+  that pair on the loopback interface. `scripts/compatibility` builds the
+  earlier ones and compares the schemas of the protocols, more strictly than
+  their format asks: a request that was given another number, its own one
+  reserved, is a failure, and each run first checks that it is. It is run before a
+  version is made, and not by `nix flake check`, which cannot read the history
+  of the repository. The window of one version with the daemon of another is
+  not tried, only what it asks.
 - **Icon of the notification area, exists today:** tests that run the real
   `gypaete-tray` on a session bus the test starts for itself with
   `dbus-daemon`, in front of a stand-in for the notification area, with a

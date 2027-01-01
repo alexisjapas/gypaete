@@ -15,9 +15,11 @@ use gypaete_topics::layout::{CARD, LANE_HEAD, Stroke};
 use gypaete_topics::roadmap::{Standing, State};
 
 use super::Told;
+use super::home::Group;
+use super::home::waits_in_words;
 use super::topics::{
     Picture, agent_in_words, board_columns, facts_in_words, folded_in_words, goal_of,
-    head_in_words, stage_in_words, state_in_words, summary_in_words, text_of,
+    head_in_words, stage_in_words, state_in_words, summary_in_words, text_of, to_decide_in_words,
 };
 use crate::computers::computer_of;
 use crate::drawn::Named as _;
@@ -42,6 +44,28 @@ struct Tone {
     ink: Hsla,
     border: Hsla,
     ground: Hsla,
+}
+
+/// What is said on the cards besides where each topic stands, by its name.
+struct Notes {
+    /// What its agent does.
+    doing: HashMap<String, String>,
+    /// What the user has to decide on it: it is said rather than anything
+    /// else, in gold.
+    to_decide: HashMap<String, String>,
+}
+
+impl Notes {
+    /// How a topic stands on its card, and in which words.
+    fn of(&self, topic: &Standing) -> (State, String) {
+        match self.to_decide.get(&topic.name) {
+            Some(decision) => (State::Waiting, to_decide_in_words(decision)),
+            None => {
+                let doing = self.doing.get(&topic.name).map(String::as_str);
+                (topic.state, state_in_words(topic, doing))
+            }
+        }
+    }
 }
 
 fn tone(state: State, chosen: bool, lit: bool, colors: &Colors) -> Tone {
@@ -167,17 +191,22 @@ fn draw_links(picture: Rc<Picture>, lit: Rc<HashSet<usize>>, colors: Colors) -> 
     .size_full()
 }
 
-/// One of the two ways to show the topics.
-fn half(id: &'static str, words: &'static str, shown: bool, look: Look) -> Stateful<Div> {
+/// One of the things the page can show, side by side. `ends` says whether it
+/// is the first one and the last one.
+pub(super) fn half(
+    id: &'static str,
+    words: &'static str,
+    shown: bool,
+    ends: (bool, bool),
+    look: Look,
+) -> Stateful<Div> {
     let colors = look.colors;
     let half = div()
         .id(id)
         .relative()
         // What a box holds is not cut at its round corners.
-        .map(|half| match id {
-            "topics-graph" => half.rounded_l(px(5.)),
-            _ => half.rounded_r(px(5.)),
-        })
+        .when(ends.0, |half| half.rounded_l(px(5.)))
+        .when(ends.1, |half| half.rounded_r(px(5.)))
         .px(px(16.))
         .py(px(6.))
         .cursor_pointer()
@@ -224,37 +253,16 @@ impl Workspace {
             .agents_of_project(project)
             .filter(|tab| status::mark(tab) == Mark::Working)
             .count();
-        let is_there = |repository: &str| self.others.shown_as(repository) == project;
-        let blocked = self
-            .blocked()
-            .filter(|tab| is_there(&tab.repository))
-            .count();
-        let questions = self.pending();
-        let asked = questions.filter(|it| it.is_open() && is_there(&it.repository));
-        summary_in_words(at_work, blocked + asked.count(), &picture.roadmap)
-    }
-
-    /// The switch between the graph and the board.
-    pub(super) fn topics_switch(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let board = self.projects.board;
-        div()
-            .flex_shrink_0()
-            .flex()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(look.colors.quiet_line)
-            .child(
-                half("topics-graph", "Graph", !board, look)
-                    .named(&self.drawn, || "topics-graph".to_owned())
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.show_board(false, cx)),
-                    ),
-            )
-            .child(
-                half("topics-board", "Board", board, look)
-                    .named(&self.drawn, || "topics-board".to_owned())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_board(true, cx))),
-            )
+        let count = |group: Group| {
+            let waits = self.what_waits(Some(project)).into_iter();
+            waits.filter(|waits| waits.group() == group).count()
+        };
+        let waits = waits_in_words(
+            count(Group::ToDecide),
+            count(Group::ToMerge),
+            count(Group::Stopped),
+        );
+        summary_in_words(at_work, &waits, &picture.roadmap)
     }
 
     /// The graph or the board, and what of the topics is not on it.
@@ -267,7 +275,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
-        let doing = self.doing_on_topics(project, told);
+        let notes = Notes {
+            doing: self.doing_on_topics(project, told),
+            to_decide: self.to_decide_on_topics(project),
+        };
         let chosen = Self::chosen_topic(told, picture);
         let columns = board_columns(picture, told.topics.unfolded);
         let on_board: Vec<usize>;
@@ -277,10 +288,10 @@ impl Workspace {
                 .flat_map(|(_, there)| there)
                 .copied()
                 .collect();
-            let board = self.draw_board(&columns, picture, chosen, &doing, told, look, cx);
+            let board = self.draw_board(&columns, picture, chosen, &notes, told, look, cx);
             (board, &on_board)
         } else {
-            let graph = self.draw_graph(picture, chosen, &doing, told, look, cx);
+            let graph = self.draw_graph(picture, chosen, &notes, told, look, cx);
             (graph, &picture.shown)
         };
         let unfolded = told.topics.unfolded;
@@ -330,7 +341,7 @@ impl Workspace {
         &self,
         picture: &Rc<Picture>,
         chosen: Option<usize>,
-        doing: &HashMap<String, String>,
+        notes: &Notes,
         told: &Told,
         look: Look,
         cx: &mut Context<Self>,
@@ -373,7 +384,7 @@ impl Workspace {
         let cards = layout.cards.iter().map(|card| {
             let topic = &topics[card.topic];
             let is_lit = lit.contains(&card.topic);
-            self.graph_card(topic, chosen == Some(card.topic), is_lit, doing, look, cx)
+            self.graph_card(topic, chosen == Some(card.topic), is_lit, notes, look, cx)
                 .absolute()
                 .left(px(card.left))
                 .top(px(card.top))
@@ -463,15 +474,15 @@ impl Workspace {
         topic: &Standing,
         chosen: bool,
         lit: bool,
-        doing: &HashMap<String, String>,
+        notes: &Notes,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let tone = tone(topic.state, chosen, lit, &colors);
-        let says = state_in_words(topic, doing.get(&topic.name).map(String::as_str));
+        let (state, says) = notes.of(topic);
+        let tone = tone(state, chosen, lit, &colors);
         let (done, steps) = (topic.topic.done(), topic.topic.steps().len());
-        let dashed = matches!(topic.state, State::Missing(_)) && !lit;
+        let dashed = matches!(state, State::Missing(_)) && !lit;
         // How many of its steps are done, for one that has some.
         let bar = (steps > 0).then(|| {
             div()
@@ -506,12 +517,12 @@ impl Workspace {
                     .flex()
                     .items_start()
                     .gap(px(8.))
-                    .child(div().flex_shrink_0().pt(px(1.)).child(self.sign_of_topic(
-                        topic.state,
-                        MARK,
-                        tone.ink,
-                        look,
-                    )))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.))
+                            .child(self.sign_of_topic(state, MARK, tone.ink, look)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -534,7 +545,7 @@ impl Workspace {
         columns: &[(gypaete_topics::Stage, Vec<usize>)],
         picture: &Picture,
         chosen: Option<usize>,
-        doing: &HashMap<String, String>,
+        notes: &Notes,
         told: &Told,
         look: Look,
         cx: &mut Context<Self>,
@@ -547,7 +558,7 @@ impl Workspace {
                 .iter()
                 .map(|at| {
                     let topic = &topics[*at];
-                    self.board_card(topic, chosen == Some(*at), doing, look, cx)
+                    self.board_card(topic, chosen == Some(*at), notes, look, cx)
                         .into_any_element()
                 })
                 .collect();
@@ -596,14 +607,14 @@ impl Workspace {
         &self,
         topic: &Standing,
         chosen: bool,
-        doing: &HashMap<String, String>,
+        notes: &Notes,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let tone = tone(topic.state, chosen, false, &colors);
-        let says = state_in_words(topic, doing.get(&topic.name).map(String::as_str));
-        let dashed = matches!(topic.state, State::Missing(_)) && !chosen;
+        let (state, says) = notes.of(topic);
+        let tone = tone(state, chosen, false, &colors);
+        let dashed = matches!(state, State::Missing(_)) && !chosen;
         self.card(topic, &tone, dashed, look, cx)
             .relative()
             .w_full()
@@ -627,7 +638,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(self.sign_of_topic(topic.state, px(14.), tone.ink, look))
+                    .child(self.sign_of_topic(state, px(14.), tone.ink, look))
                     .child(
                         small(says)
                             .flex_1()
@@ -677,8 +688,14 @@ impl Workspace {
         let colors = look.colors;
         let topics = &picture.roadmap.topics;
         let topic = &topics[at];
-        let ink = tone(topic.state, false, false, &colors).ink;
+        let to_decide = self.to_decide_on_topics(project).remove(&topic.name);
+        let state = to_decide.as_ref().map_or(topic.state, |_| State::Waiting);
+        let ink = tone(state, false, false, &colors).ink;
         let has_agent = self.agent_on_topic(project, told, &topic.name).is_some();
+        let head = to_decide.map_or_else(
+            || head_in_words(topic, has_agent),
+            |decision| to_decide_in_words(&decision),
+        );
         let dim = |words: String| small(words).text_color(colors.dim);
         let titles = |of: &[usize]| -> String {
             let titles: Vec<&str> = of.iter().map(|at| topics[*at].title()).collect();
@@ -757,7 +774,7 @@ impl Workspace {
                                     .line_height(relative(1.2))
                                     .child(SharedString::from(topic.title().to_owned())),
                             )
-                            .child(div().text_color(ink).child(head_in_words(topic, has_agent))),
+                            .child(div().text_color(ink).child(head)),
                     )
                     .children(self.topic_button(project, told, topic, look, cx)),
             )

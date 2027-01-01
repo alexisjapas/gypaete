@@ -446,6 +446,8 @@ mod tests {
                 ("working chosen", colors.working, colors.chosen),
                 ("done chosen", colors.done, colors.chosen),
                 ("gold chosen", colors.gold_text, colors.chosen),
+                ("what leads", colors.title_on_stone, colors.background),
+                ("what leads raised", colors.title_on_stone, colors.raised),
             ] {
                 let contrast = contrast(text, under);
                 assert!(contrast >= 4.5, "{what} in {theme:?}: {contrast}");

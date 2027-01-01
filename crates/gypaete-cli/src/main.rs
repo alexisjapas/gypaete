@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use gypaete_agents::{Agent, review};
@@ -31,12 +31,15 @@ use gypaete_client::{
     PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
     TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
+use gypaete_daemon::{
+    Daemon, DaemonConfig, DaemonError, GitCli, LeakTools, ProcessLauncher, Report,
+};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
     MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
     SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
 };
+use gypaete_proto::software;
 
 use crate::args::{Command, Destination, New};
 use crate::attach::Ending;
@@ -44,7 +47,7 @@ use crate::environment::Environment;
 use crate::reload::Kept;
 
 /// How this program names itself to a daemon.
-pub(crate) const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+pub(crate) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete"));
 
 /// How long a hook waits for each thing it expects from the daemon. The
 /// agent waits for its hook meanwhile: a report that is lost costs less than
@@ -63,6 +66,7 @@ const HOOK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     logger::init();
     let args = match computer::take(std::env::args_os().skip(1).collect()) {
         Ok(computer::Arguments::Gypaete(args)) => args,
@@ -93,7 +97,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Help => print(args::USAGE.trim_end()),
         Command::Topic(command) => return topic::run(command),
-        Command::Version => print(SOFTWARE),
+        Command::Version => print(&SOFTWARE),
         Command::Daemon { replace } => return daemon(replace),
         Command::DaemonStop if let Some(name) = computer::elsewhere() => {
             computer::stop(name)?;
@@ -266,7 +270,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             };
             let client = connect()?;
             let overview = client.read_overview(&repository).map_err(|error| {
-                if error.is_unsupported() {
+                if error.is_unsupported() && computer::elsewhere().is_none() {
                     "the daemon that runs is older than this program and does not know of \
                      projects: `gypaete daemon restart` replaces it, and its sessions keep running"
                         .to_owned()
@@ -667,8 +671,13 @@ fn connect() -> Result<Client, String> {
     if let Some(name) = computer::elsewhere() {
         return computer::connect(name);
     }
-    Client::connect_or_start(&RuntimeDir::from_env(), &daemon_program(), SOFTWARE, |_| {})
-        .map_err(explain)
+    Client::connect_or_start(
+        &RuntimeDir::from_env(),
+        &daemon_program(),
+        &SOFTWARE,
+        |_| {},
+    )
+    .map_err(explain)
 }
 
 /// Asks the daemon to stop, and returns once it has hung up: it then takes
@@ -681,7 +690,7 @@ fn stop_daemon(directory: &RuntimeDir) -> Result<bool, String> {
             let _ = hung_up.send(());
         }
     };
-    let client = match Client::connect(&directory.daemon_socket(), SOFTWARE, on_event) {
+    let client = match Client::connect(&directory.daemon_socket(), &SOFTWARE, on_event) {
         Ok(client) => client,
         Err(error) if error.is_not_running() => return Ok(false),
         Err(error) => return Err(explain(error)),
@@ -731,9 +740,11 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         launcher: Arc::new(ProcessLauncher {
             program: program.clone(),
         }),
+        leaks: LeakTools::from_env(&program),
         program,
         git: Arc::new(GitCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
+        programs: None,
     };
     let started = if replace {
         Daemon::replace(config)
@@ -900,7 +911,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let kind = event.kind;
     let note = gypaete_client::report_with_note(
         &RuntimeDir::from_env().daemon_socket(),
-        SOFTWARE,
+        &SOFTWARE,
         &SessionId::new(session),
         event,
         takes_note,
@@ -949,7 +960,7 @@ fn status_line(args: Vec<OsString>) -> ExitCode {
         };
         gypaete_client::report_usage(
             &RuntimeDir::from_env().daemon_socket(),
-            SOFTWARE,
+            &SOFTWARE,
             &SessionId::new(session),
             usage,
             HOOK_PATIENCE,

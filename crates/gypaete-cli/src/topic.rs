@@ -3,12 +3,13 @@
 //! nor started.
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use gypaete_daemon::{Git as _, GitCli};
 use gypaete_topics::{
-    DIRECTORY, Draft, Entry, Kind, Known, Roadmap, Stage, State, Topic, Topics, TopicsError,
-    name_of, on, roadmap,
+    DIRECTORY, Decision, Draft, Entry, Kind, Known, LINES_TOLD, Problem, Roadmap, Stage, State,
+    Topic, Topics, TopicsError, name_of, on, roadmap,
 };
 
 use crate::args::{Argument, Arguments, flag};
@@ -53,6 +54,15 @@ Commands:
   branch <topic> [<branch>] Say that a branch works on it, this one by default.
                             A branch that has the name of the topic is tied to
                             it already
+  decide <topic> <question> Say that its owner has something to decide, which
+                            they see with all that waits for them. The same
+                            question again writes it anew
+      --read <file>             The document of the repository to read first
+      --changes <text>          What it changes for them
+      --recommended <text>      What you recommend
+      --refused <text>          What happens if they refuse
+      --undo [<number>]         It is decided: take it out. `show` has the
+                                numbers
   check [<topic>...]        Say what is to be corrected in the files, and fail
                             if anything is: a need that names no topic, or
                             topics that wait for each other, too
@@ -77,6 +87,11 @@ ready. The stage is the one that will be true once your branch is merged. A
 file is as public as the project: no name of a computer, a session or an
 account, no path of a home directory, no private note. Do not write who works
 on it now, nor that it is reviewed, ready or merged: Gypaete knows it.
+
+A decision that is the owner's goes in its topic with `decide`, unless a
+`gypaete ask` is open for it: they are to find it once. Take it out in the
+commit that writes the answer down. A decision record that is still proposed
+is found by itself, and needs no line.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +135,17 @@ pub(crate) enum TopicCommand {
         topic: String,
         /// `None` for the one that is checked out.
         branch: Option<String>,
+    },
+    Decide {
+        topic: String,
+        decision: Decision,
+        /// The document, as it was typed.
+        document: Option<PathBuf>,
+    },
+    Decided {
+        topic: String,
+        /// From 1; `None` for the only one there is.
+        number: Option<usize>,
     },
     /// Every topic when none is named.
     Check(Vec<String>),
@@ -185,10 +211,11 @@ pub(crate) fn parse(args: Vec<String>) -> Result<TopicCommand, String> {
             }),
             _ => Err("topic branch expects a topic, then a branch or nothing".to_owned()),
         },
+        Some("decide") => parse_decide(rest),
         Some("check") => words("topic check", rest).map(TopicCommand::Check),
         Some(other) => Err(format!(
             "topic has no command {other:?}: it has list, show, new, stage, step, theme, needs, \
-             branch and check"
+             branch, decide and check"
         )),
     }
 }
@@ -353,6 +380,61 @@ fn parse_needs(args: Vec<String>) -> Result<TopicCommand, String> {
     }
 }
 
+fn parse_decide(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut decided = false;
+    let mut document = None;
+    let mut decision = Decision::default();
+    let mut words = Vec::new();
+    let mut args = Arguments::new("topic decide", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "--undo" => {
+                    flag(&option, inline)?;
+                    decided = true;
+                }
+                "--read" => document = Some(PathBuf::from(args.value(&option, inline)?)),
+                "--changes" => decision.changes = args.value(&option, inline)?,
+                "--recommended" => decision.recommended = args.value(&option, inline)?,
+                "--refused" => decision.refused = args.value(&option, inline)?,
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    let mut words = words.into_iter();
+    let topic = words
+        .next()
+        .ok_or("topic decide expects a topic, then what is to be decided")?;
+    // A question that was not quoted is one all the same.
+    let question = words.collect::<Vec<_>>().join(" ");
+    if decided {
+        if document.is_some() || decision != Decision::default() {
+            return Err("topic decide --undo expects a topic and a number, and no more".to_owned());
+        }
+        let number = match question.as_str() {
+            "" => None,
+            number => Some(number.parse().map_err(|_| {
+                format!(
+                    "{number:?} is not the number of a decision: `gypaete topic show {topic}` \
+                     has them"
+                )
+            })?),
+        };
+        return Ok(TopicCommand::Decided { topic, number });
+    }
+    if question.trim().is_empty() {
+        return Err("topic decide expects a topic, then what is to be decided".to_owned());
+    }
+    decision.question = question;
+    Ok(TopicCommand::Decide {
+        topic,
+        decision,
+        document,
+    })
+}
+
 fn a_theme(theme: String) -> Result<String, String> {
     if theme.trim().is_empty() {
         return Err("a theme expects a word or two".to_owned());
@@ -387,9 +469,12 @@ fn a_step(text: String) -> Result<String, String> {
 
 /// The working tree a command is typed in.
 struct Here {
+    top: PathBuf,
     topics: Topics,
     /// `None` when it is on no branch.
     branch: Option<String>,
+    /// It is the main working tree.
+    is_main: bool,
 }
 
 impl Here {
@@ -401,15 +486,74 @@ impl Here {
         // One worktree can be in another: the deepest is the one.
         let here = worktrees
             .into_iter()
-            .filter(|worktree| !worktree.bare)
-            .filter_map(|worktree| Some((worktree.path.canonicalize().ok()?, worktree.branch)))
-            .filter(|(path, _)| directory.starts_with(path))
-            .max_by_key(|(path, _)| path.components().count());
-        let (top, branch) = here.ok_or("this is not in the files of a repository")?;
+            .enumerate()
+            .filter(|(_, worktree)| !worktree.bare)
+            .filter_map(|(at, tree)| Some((tree.path.canonicalize().ok()?, tree.branch, at == 0)))
+            .filter(|(path, ..)| directory.starts_with(path))
+            .max_by_key(|(path, ..)| path.components().count());
+        let (top, branch, is_main) = here.ok_or("this is not in the files of a repository")?;
         Ok(Self {
             topics: Topics::of(&top),
+            top,
             branch,
+            is_main,
         })
+    }
+
+    /// A document given as one types it, from the top of the working tree.
+    fn document(&self, typed: &Path) -> Result<String, String> {
+        let shown = typed.display();
+        let found = typed
+            .canonicalize()
+            .map_err(|error| format!("cannot read {shown}: {error}"))?;
+        let inside = found.strip_prefix(&self.top).ok();
+        let inside = inside.filter(|_| found.is_file()).and_then(Path::to_str);
+        inside
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{shown} is not a file of this repository"))
+    }
+
+    /// Why the owner is not shown all that a topic has them decide, as it is
+    /// written here.
+    fn why_not_seen(&self, name: &str, topic: &Topic) -> Vec<String> {
+        let mut why = Vec::new();
+        match self.branch.as_deref() {
+            _ if self.is_main => {}
+            None => why.push(
+                "no branch is checked out here: the decision is seen once it is merged".to_owned(),
+            ),
+            Some(branch) if !roadmap::is_tied(name, branch, [topic]) => why.push(format!(
+                "this branch is not tied to {name}: the decision is seen once it is merged, or \
+                 once `gypaete topic branch {name}` ties it"
+            )),
+            Some(_) => {}
+        }
+        let count = topic.decisions().len();
+        if count > LINES_TOLD {
+            why.push(format!(
+                "{name} has {count} decisions, and the first {LINES_TOLD} are shown: the others \
+                 come as those are decided"
+            ));
+        }
+        why
+    }
+
+    /// What is wrong with the documents of what is to be decided.
+    fn without_document(&self, topic: &Topic) -> Vec<Problem> {
+        let decisions = topic.decisions().iter().enumerate();
+        let missing = decisions.filter_map(|(nth, decision)| {
+            let document = decision.document.as_deref()?;
+            // It was made sure of when it was read; this is a second look.
+            let is_plain = Path::new(document)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+            let is_there = is_plain && self.top.join(document).is_file();
+            (!is_there).then(|| Problem {
+                line: topic.decision_line(nth),
+                what: format!("the document of this decision, {document}, is not there"),
+            })
+        });
+        missing.collect()
     }
 
     fn read(&self, name: &str) -> Result<Topic, String> {
@@ -481,7 +625,7 @@ fn progress(topic: &Topic) -> Option<String> {
 /// Says what is to be corrected in a file that was just written, and in what
 /// it needs of the others.
 fn remarks(here: &Here, name: &str, topic: &Topic) {
-    for problem in topic.problems() {
+    for problem in topic.problems().iter().chain(&here.without_document(topic)) {
         say(&format!("note: {}: {problem}", file(name)));
     }
     let entries = here.topics.list().unwrap_or_default();
@@ -576,6 +720,44 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
             here.change(&topic, |topic| {
                 topic.add_branch(&branch);
                 Ok(())
+            })?;
+        }
+        TopicCommand::Decide {
+            topic,
+            mut decision,
+            document,
+        } => {
+            let document = document.map(|document| here.document(&document));
+            if let Some(document) = document.transpose()? {
+                decision.document = Some(document);
+            }
+            here.change(&topic, |topic| {
+                topic.add_decision(&decision);
+                Ok(())
+            })?;
+            let name = plain_name(&topic);
+            for why in here.why_not_seen(name, &here.read(name)?) {
+                say(&format!("note: {why}"));
+            }
+        }
+        TopicCommand::Decided { topic, number } => {
+            let name = plain_name(&topic).to_owned();
+            here.change(&topic, |topic| {
+                let last = topic.decisions().len();
+                let number = match number {
+                    None if last > 1 => {
+                        return Err(format!(
+                            "{name} waits for {last} decisions: say which one is taken, by its \
+                             number in `gypaete topic show {name}`"
+                        ));
+                    }
+                    number => number.unwrap_or(1),
+                };
+                let taken = topic.remove_decision(number);
+                taken.map(|_| ()).ok_or_else(|| match last {
+                    0 => format!("{name} waits for no decision"),
+                    _ => format!("{name} has no decision {number}: they go from 1 to {last}"),
+                })
             })?;
         }
         TopicCommand::Check(names) => return check(&here, &names),
@@ -722,6 +904,9 @@ fn show(here: &Here, name: Option<String>) -> Result<(), String> {
     if let Some(steps) = progress(&topic) {
         shown.push_str(&format!("{steps} steps\n"));
     }
+    for (nth, decision) in topic.decisions().iter().enumerate() {
+        shown.push_str(&format!("to decide, {}: {}\n", nth + 1, decision.question));
+    }
     let entries = here.topics.list().map_err(explain)?;
     shown.push_str(&among_the_others(&together(&entries), &name));
     shown.push('\n');
@@ -795,7 +980,8 @@ fn check(here: &Here, names: &[String]) -> Result<ExitCode, String> {
     for entry in &entries {
         match &entry.topic {
             Ok(topic) => {
-                for problem in topic.problems() {
+                let without = here.without_document(topic);
+                for problem in topic.problems().iter().chain(&without) {
                     print(&format!("{}: {problem}", file(&entry.name)));
                     wrong = true;
                 }
@@ -842,6 +1028,36 @@ mod tests {
             parse_words(&["ls", "--all"]),
             Ok(TopicCommand::List { all: true })
         );
+        assert_eq!(
+            parse_words(&[
+                "decide",
+                "page",
+                "Which",
+                "first?",
+                "--read",
+                "a.md",
+                "--changes=All"
+            ]),
+            Ok(TopicCommand::Decide {
+                topic: "page".to_owned(),
+                decision: Decision {
+                    question: "Which first?".to_owned(),
+                    changes: "All".to_owned(),
+                    ..Decision::default()
+                },
+                document: Some(PathBuf::from("a.md")),
+            })
+        );
+        for (words, number) in [
+            (&["decide", "page", "--undo"][..], None),
+            (&["decide", "page", "--undo", "2"], Some(2)),
+        ] {
+            let topic = "page".to_owned();
+            assert_eq!(
+                parse_words(words),
+                Ok(TopicCommand::Decided { topic, number })
+            );
+        }
         assert_eq!(parse_words(&["show"]), Ok(TopicCommand::Show(None)));
         assert_eq!(
             parse_words(&["stage", "page", "Trial"]),

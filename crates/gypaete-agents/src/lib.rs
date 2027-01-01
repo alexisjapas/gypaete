@@ -158,6 +158,14 @@ pub enum PrepareError {
     Path(PathBuf),
 }
 
+/// What an agent is told when its user answered something that waited for them
+/// in the files of the repository, with their answer besides. Always the same
+/// plain words, for Claude Code to take them as typed: what the files say is
+/// quoted in the rest, and never here.
+pub const DECIDED: &str = "I decided something that waited for me in the files of this \
+     repository. Write my answer down where it was asked and go on with what follows from it, \
+     unless you were given it already:";
+
 impl Agent {
     pub const ALL: &[Agent] = &[Agent::Claude, Agent::Codex];
 
@@ -690,7 +698,10 @@ fn about_topics(program: &str) -> String {
         "This repository says what it works on, and how far each topic is, in the small files of \
          `.gypaete/topics`, which its user follows as a graph. When your work is on one of them, \
          `{program} topic show <name>` says what is left; tick its steps and move its stage with \
-         `{program} topic`, in the same commits as the work, and only for what is really done."
+         `{program} topic`, in the same commits as the work, and only for what is really done. A \
+         decision that is the user's, and that no `{program} ask` is open for, goes there with \
+         `{program} topic decide`, where they see it; take it out with `--undo` when you write \
+         the answer down."
     )
 }
 
@@ -1049,7 +1060,7 @@ mod tests {
         }
         // Each conversation there pays for it.
         let words = about_topics("gypaete");
-        assert!(words.split_whitespace().count() <= 75, "{words}");
+        assert!(words.split_whitespace().count() <= 110, "{words}");
     }
 
     #[test]

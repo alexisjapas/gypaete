@@ -11,6 +11,7 @@ mod bones;
 mod company;
 mod computers_page;
 mod connection;
+mod decisions;
 mod dialogs;
 mod doing;
 mod ending;
@@ -20,6 +21,7 @@ mod frame;
 mod handovers;
 mod in_the_way;
 mod keys;
+mod leaks;
 mod list;
 mod look;
 mod menus;
@@ -90,15 +92,21 @@ pub(crate) use self::beside::Side;
 use self::bones::Bones;
 #[cfg(test)]
 pub(crate) use self::computers_page::Step as PairingStep;
+#[cfg(test)]
+pub(crate) use self::computers_page::version_in_words;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
+use self::decisions::Decisions;
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
 use self::folds::Folds;
+use self::leaks::Looks;
 use self::order::Landing;
 use self::others::Others;
 use self::panes::Dropping;
 use self::project::Projects;
 use self::questions::Questions;
+#[cfg(test)]
+pub(crate) use self::remotes::Exchange;
 use self::remotes::Remotes;
 #[cfg(test)]
 pub(crate) use self::review::Face;
@@ -202,6 +210,9 @@ pub(crate) struct Workspace {
     reviews: Reviews,
     /// What waits for the user, which is shown there as well.
     questions: Questions,
+    /// What waits for them in the files of the projects, and what they
+    /// answer to it.
+    decisions: Decisions,
     /// What agents write for the user to read, which is shown there too.
     sheets: Sheets,
     /// How either shares the window with the terminals.
@@ -209,6 +220,8 @@ pub(crate) struct Workspace {
     /// Which worktrees can be merged at once.
     groups: Groups,
     folds: Folds,
+    /// What was found that should perhaps not leave this computer.
+    looks: Looks,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The other computers, and what their daemons tell.
@@ -390,10 +403,12 @@ impl Workspace {
             projects: Projects::shown_as(left.board),
             reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
+            decisions: Decisions::new(left.replies.clone()),
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
             folds: Folds::default(),
+            looks: Looks::default(),
             remotes: Remotes::default(),
             others: Others::default(),
             place: Place::default(),
@@ -705,6 +720,7 @@ impl Workspace {
                 let turned = before.is_some_and(|before| {
                     before.status == Status::Working && info.status != Status::Working
                 });
+                self.note_who_has_the_answer(&info, window, cx);
                 if turned {
                     self.refresh_where_it_worked(&info.repository, window, cx);
                 }
@@ -769,7 +785,7 @@ impl Workspace {
                 self.quitting = true;
                 cx.quit();
             }
-            ClientEvent::Disconnected if !here => self.lost(computer, cx),
+            ClientEvent::Disconnected if !here => self.lost(computer, window, cx),
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.doing.forget(computer);
@@ -777,6 +793,7 @@ impl Workspace {
                 self.naming = None;
                 self.renaming = None;
                 self.said = None;
+                self.forget_pushes(cx);
                 self.menu = None;
                 self.listing_again = false;
                 self.daemon = DaemonBuild::Same;
@@ -1064,6 +1081,7 @@ impl Workspace {
                 if !self.sessions.iter().any(|known| known.id == info.id) {
                     self.remember(SessionInfo::clone(info));
                 }
+                self.note_who_has_the_answer(info, window, cx);
                 // Unless the user has moved on to something else meanwhile.
                 let starting = std::mem::replace(&mut self.selection, Selection::Nothing);
                 self.selection = match starting {
@@ -1141,6 +1159,7 @@ impl Workspace {
         self.left.in_words = self.reviews.in_words.clone();
         self.left.waved = self.reviews.waved.clone();
         self.left.answers = self.questions.drafts();
+        self.left.replies = self.decisions.replies();
         self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {

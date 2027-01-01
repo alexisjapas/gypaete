@@ -121,6 +121,11 @@ pub(super) fn state_in_words(topic: &Standing, doing: Option<&str>) -> String {
     }
 }
 
+/// The same for a topic that has something to decide.
+pub(super) fn to_decide_in_words(decision: &str) -> String {
+    format!("To decide: {decision}")
+}
+
 /// What the page says of an agent that works or waits. What it waits for is
 /// not said: it can be a command, and it is above, where one answers.
 pub(super) fn agent_in_words(mark: Mark, doing: Option<&str>) -> &str {
@@ -216,7 +221,7 @@ pub(super) fn facts_in_words(topic: &Standing) -> String {
 
 /// What is under the title of the project, in one sentence. Nothing when there
 /// is nothing to say.
-pub(super) fn summary_in_words(at_work: usize, waiting: usize, roadmap: &Roadmap) -> String {
+pub(super) fn summary_in_words(at_work: usize, waits: &str, roadmap: &Roadmap) -> String {
     let ready = |starts: bool| {
         let topics = roadmap.topics.iter();
         let ready = topics.filter(|topic| topic.state == State::Ready);
@@ -228,13 +233,6 @@ pub(super) fn summary_in_words(at_work: usize, waiting: usize, roadmap: &Roadmap
     if at_work > 0 {
         parts.push(things(at_work, "agent at work", "agents at work"));
     }
-    if waiting > 0 {
-        parts.push(things(
-            waiting,
-            "thing waits for you",
-            "things wait for you",
-        ));
-    }
     let (starts, goes_on) = (ready(true), ready(false));
     if starts > 0 {
         parts.push(things(starts, "topic can start", "topics can start"));
@@ -245,11 +243,10 @@ pub(super) fn summary_in_words(at_work: usize, waiting: usize, roadmap: &Roadmap
             _ => format!("{goes_on} can go on"),
         });
     }
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("{}.", parts.join(", "))
-    }
+    let sentences = [waits.to_owned(), parts.join(", ")];
+    let sentences = sentences.into_iter().filter(|words| !words.is_empty());
+    let sentences: Vec<String> = sentences.map(|words| format!("{words}.")).collect();
+    sentences.join(" ")
 }
 
 /// The columns of the board, each with the topics that are there.
@@ -337,7 +334,10 @@ impl Workspace {
     }
 
     /// The tabs of a project, on every computer, that run an agent.
-    pub(super) fn agents_of_project(&self, project: &str) -> impl Iterator<Item = &SessionInfo> {
+    pub(in crate::workspace) fn agents_of_project(
+        &self,
+        project: &str,
+    ) -> impl Iterator<Item = &SessionInfo> {
         let shown = self.others.shown_as(project).to_owned();
         self.sessions.iter().filter(move |tab| {
             self.others.shown_as(&tab.repository) == shown
@@ -488,9 +488,24 @@ impl Workspace {
         })
     }
 
+    /// The name of the topic a working tree is about. Where the topics were
+    /// not read, a branch works on the one of its name.
+    pub(in crate::workspace) fn name_of_topic_at(
+        &self,
+        project: &str,
+        place: &Place,
+    ) -> Option<String> {
+        let branch = &self.worktree(place).filter(|_| place.is_attached())?.branch;
+        let told = self.projects.told.get(project);
+        match told.filter(|told| told.topics.known.is_some()) {
+            Some(told) => Some(told.topics.of_branch(branch)?.name.clone()),
+            None => Some(branch.replace('/', "-")),
+        }
+    }
+
     /// The agent that would be started on a topic, if one can be with a first
     /// request.
-    pub(super) fn agent_to_start(&self, project: &str) -> Option<Runs> {
+    pub(in crate::workspace) fn agent_to_start(&self, project: &str) -> Option<Runs> {
         let agents = self.agents_of(project);
         let Action::NewWorktree { runs, .. } = menu::new_worktree(project, agents) else {
             return None;
@@ -530,7 +545,22 @@ impl Workspace {
             .map(|topic| topic.title())
             .filter(|title| !title.is_empty());
         let request = first_request(name, title.unwrap_or(name));
-        let prompt = WorktreePrompt::new(project, runs, branch.unwrap_or(name)).asking(request);
+        let branch = branch.unwrap_or(name).to_owned();
+        self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
+    }
+
+    /// Asks what to call the worktree of an agent that is asked something as
+    /// it starts.
+    pub(super) fn ask_for_a_worktree(
+        &mut self,
+        project: String,
+        runs: Runs,
+        branch: &str,
+        request: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = WorktreePrompt::new(project, runs, branch).asking(request);
         self.prompt = None;
         self.renaming = None;
         self.said = None;
@@ -794,10 +824,14 @@ mod tests {
         assert_eq!(says("e"), "Shipped");
         assert_eq!(says("f"), "Put aside");
         assert_eq!(
-            summary_in_words(1, 0, &picture.roadmap),
+            summary_in_words(1, "", &picture.roadmap),
             "1 agent at work, 1 topic can start, 1 can go on."
         );
-        assert_eq!(summary_in_words(0, 0, &Roadmap::default()), "");
+        assert_eq!(
+            summary_in_words(0, "1 decision is yours", &picture.roadmap),
+            "1 decision is yours. 1 topic can start, 1 can go on."
+        );
+        assert_eq!(summary_in_words(0, "", &Roadmap::default()), "");
     }
 
     #[test]

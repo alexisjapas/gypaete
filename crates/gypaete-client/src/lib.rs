@@ -30,7 +30,7 @@ use std::time::Duration;
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
     ClientMessage, ClientRequest, ErrorReply, ProtocolError, QuestionRequest, Receiver, Sender,
-    ServerEvent, ServerMessage, ServerReply,
+    ServerEvent, ServerMessage, ServerReply, SetupAbout, SetupRequest,
 };
 use gypaete_term::Palette;
 use parking_lot::Mutex;
@@ -40,23 +40,26 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
+pub use gypaete_proto::software;
 pub use gypaete_proto::{
-    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
-    BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
-    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree,
-    LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures,
-    PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch,
-    RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo,
-    SessionReview, Sheet, StartSession, Status, Tell, Together, TogetherMember, TogetherRequest,
-    TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeChanges, WorktreeInfo,
+    Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, AnswerDecision,
+    AnswerStep, Apart, Ask, Asked, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
+    ChangedLines, ChangedScene, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
+    CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Document, ErrorCode,
+    Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak, LeakSettings,
+    Leaks, LineChange, LookForLeaks, Looked, MergeTogether, MergedTogether, NamedTest, Outcome,
+    Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
+    Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
+    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
+    SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
+    TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
+    Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
-    ComputerStatus, LinkStatus, Pairable, Pairing, PairingNews, ask_link, link_is_running,
-    link_program, replace_link, start_link, watch_link,
+    Anywhere, ComputerStatus, LinkStatus, Pairable, Pairing, PairingNews, ask_link,
+    link_is_running, link_program, replace_link, start_link, watch_link,
 };
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
@@ -99,6 +102,20 @@ pub enum ClientError {
     /// The daemon answered that it could not do what was asked.
     #[error(transparent)]
     Refused(#[from] ErrorReply),
+    /// Another computer does not know what it was asked: the Gypaete there
+    /// is older than the request, or so much newer that it no longer has it
+    /// (ADR 0050).
+    #[error(
+        "{computer} has Gypaete {there}, which does not know how to do this: {update}, \
+         this computer has {}",
+        software::Release::here()
+    )]
+    UnknownThere {
+        computer: String,
+        there: String,
+        /// Which of the two is to be updated, in words.
+        update: &'static str,
+    },
     #[error("the daemon gave an answer that does not fit the question")]
     UnexpectedReply,
     /// No computer of that name is paired with this one (ADR 0051).
@@ -126,7 +143,7 @@ impl ClientError {
     pub fn is_unsupported(&self) -> bool {
         match self {
             Self::Refused(reply) => reply.code == ErrorCode::Unsupported,
-            Self::TooOldToStop => true,
+            Self::TooOldToStop | Self::UnknownThere { .. } => true,
             _ => false,
         }
     }
@@ -214,6 +231,8 @@ enum Waiter {
 pub(crate) struct Inner {
     sender: Mutex<Sender<UnixStream, ClientMessage>>,
     stream: UnixStream,
+    /// The paired computer the daemon is on; `None` for this one.
+    computer: Option<String>,
     /// Name and version of the daemon, from the handshake.
     daemon: String,
     /// Which build of its program the daemon said it is; empty when it did
@@ -239,6 +258,27 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
+        Self::open(socket, None, software, on_event)
+    }
+
+    /// The same for the daemon of the paired computer called `computer`, on
+    /// the socket the link gives it: what that daemon is too old to know is
+    /// then said of that computer, as [`ClientError::UnknownThere`].
+    pub fn connect_through(
+        socket: &Path,
+        computer: &str,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        Self::open(socket, Some(computer.to_owned()), software, on_event)
+    }
+
+    fn open(
+        socket: &Path,
+        computer: Option<String>,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
         let connect = |source| ClientError::Connect {
             path: socket.to_owned(),
             source,
@@ -251,7 +291,10 @@ impl Client {
         let inner = Arc::new(Inner {
             sender: Mutex::new(Sender::new(writing)),
             stream,
-            daemon: daemon.software,
+            computer,
+            // Shown to the user, and said by a program that can be that of
+            // another computer.
+            daemon: software::printable(&daemon.software),
             daemon_build: daemon.build,
             daemon_replaced: daemon.replaced,
             next_id: AtomicU64::new(1),
@@ -616,6 +659,111 @@ impl Client {
         }
     }
 
+    /// What the files of a repository say its owner has to decide: the
+    /// lines of its topics and the records that are still proposed. What
+    /// agents ask is told with the questions. A daemon older than this client
+    /// does not know of it ([`ClientError::is_unsupported`]). `other_mains`
+    /// are the commits that the main working trees of the same repository
+    /// have on other computers.
+    pub fn read_decisions(
+        &self,
+        repository: &str,
+        other_mains: &[String],
+    ) -> Result<DecisionList, ClientError> {
+        let request = ClientRequest::ReadDecisions {
+            repository: repository.to_owned(),
+            other_mains: other_mains.to_vec(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Decisions(list) => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The document of one of those decisions.
+    pub fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let request = ClientRequest::ReadDecisionDocument(read);
+        match self.inner.request(request)? {
+            ServerReply::Document(document) => Ok(document),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What is set up in a repository, and what could be. It is given by its
+    /// name, or an absolute path inside it. Git is run and files are read:
+    /// not to be called where waiting matters. A daemon older than this
+    /// client does not know of it ([`ClientError::is_unsupported`]).
+    pub fn read_setup(&self, repository: &str) -> Result<Setup, ClientError> {
+        match self.about_setup(repository, SetupAbout::Read)? {
+            ServerReply::Setup(setup) => Ok(setup),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Says that a line of [`Self::read_setup`] is not for this project, or
+    /// takes it back.
+    pub fn skip_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        skipped: bool,
+    ) -> Result<(), ClientError> {
+        let key = key.to_owned();
+        match self.about_setup(repository, SetupAbout::Skip { key, skipped })? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Does what a line of [`Self::read_setup`] says Gypaete can do by
+    /// itself, as the user was shown it: `seen` is that of its
+    /// [`SetupDirect`]. It can wait for another machine.
+    pub fn settle_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        seen: &str,
+    ) -> Result<SetupDone, ClientError> {
+        let (key, seen) = (key.to_owned(), seen.to_owned());
+        match self.about_setup(repository, SetupAbout::Settle { key, seen })? {
+            ServerReply::SetupDone(done) => Ok(done),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What marking a version of a repository with a tag would do. Without a
+    /// name, the likeliest one is taken. Nothing is written.
+    pub fn plan_version(&self, repository: &str, name: &str) -> Result<VersionPlan, ClientError> {
+        let name = name.to_owned();
+        match self.about_setup(repository, SetupAbout::PlanVersion { name })? {
+            ServerReply::VersionPlan(plan) => Ok(*plan),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Marks a version as the user agreed to it. It can wait for another
+    /// machine when it is sent.
+    pub fn make_version(
+        &self,
+        repository: &str,
+        made: VersionMade,
+    ) -> Result<SetupDone, ClientError> {
+        match self.about_setup(repository, SetupAbout::MakeVersion(made))? {
+            ServerReply::SetupDone(done) => Ok(done),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn about_setup(&self, repository: &str, about: SetupAbout) -> Result<ServerReply, ClientError> {
+        self.inner.request(ClientRequest::Setup(SetupRequest {
+            repository: repository.to_owned(),
+            about,
+        }))
+    }
+
     /// Asks what the agents are doing (ADR 0067), without waiting: it comes as
     /// a [`ClientEvent::Activity`], once it is not what was `seen`, which is
     /// the number of the last one, or 0. One answer comes for each request;
@@ -642,7 +790,30 @@ impl Client {
         self.inner.request_ok(ClientRequest::PushBranch {
             repository: repository.to_owned(),
             name: name.to_owned(),
+            commit: String::new(),
         })
+    }
+
+    /// The same up to `commit` alone, which was looked at: returns how many
+    /// commits the branch has since, which stay here. Refused when it no
+    /// longer has that one.
+    pub fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let request = ClientRequest::PushBranch {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            commit: commit.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Pushed { left } => Ok(left),
+            // From a daemon that pushes all of it.
+            ServerReply::Ok => Ok(0),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// Brings a worktree forward to the branch of the same name on its
@@ -674,6 +845,34 @@ impl Client {
     pub fn read_change(&self, read: ReadChange) -> Result<ChangedLines, ClientError> {
         match self.inner.request(ClientRequest::ReadChange(read))? {
             ServerReply::ChangedLines(lines) => Ok(lines),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What a merge or a push of a worktree would add that should perhaps not
+    /// leave the computer: it can take seconds, and is given up after a
+    /// while. A daemon older than this client does not know of it
+    /// ([`ClientError::is_unsupported`]).
+    pub fn look_for_leaks(&self, look: LookForLeaks) -> Result<Leaks, ClientError> {
+        match self.inner.request(ClientRequest::LookForLeaks(look))? {
+            ServerReply::Leaks(leaks) => Ok(leaks),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has them looked for in a repository, given by its name or a path
+    /// inside it, or in all of them when it is empty; or not.
+    pub fn set_leaks(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::SetLeaks {
+            repository: repository.to_owned(),
+            on,
+        })
+    }
+
+    /// How they are looked for on the computer of the daemon.
+    pub fn leak_settings(&self) -> Result<LeakSettings, ClientError> {
+        match self.inner.request(ClientRequest::ReadLeakSettings)? {
+            ServerReply::LeakSettings(settings) => Ok(settings),
             other => Err(unexpected(other)),
         }
     }
@@ -822,6 +1021,21 @@ impl Client {
         to: Option<SessionId>,
     ) -> Result<(), ClientError> {
         self.change_questions(QuestionRequest::Answer { id, answers, to })
+    }
+
+    /// Gives the answer of the user to something that is written in the files
+    /// of a repository: the agent it is for has it once it is at rest.
+    /// Returns once it is on disk, with the number of the answer.
+    pub fn decide(&self, answer: AnswerDecision) -> Result<u64, ClientError> {
+        match self.about_questions(QuestionRequest::Decide(Box::new(answer)))? {
+            ServerReply::Number(number) => Ok(number),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Takes back such an answer, which its agent was not given yet.
+    pub fn take_back_decision(&self, id: u64) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::TakeBackDecision(id))
     }
 
     /// Says what the user answered in the terminal of `session` to what its
@@ -1134,10 +1348,26 @@ impl Inner {
             return Err(error);
         }
         match replied.recv() {
-            Ok(Ok(ServerReply::Error(error))) => Err(ClientError::Refused(error)),
+            Ok(Ok(ServerReply::Error(error))) => Err(self.refused(error)),
             Ok(reply) => reply,
             // The reading thread ended without answering.
             Err(_) => Err(ClientError::Disconnected),
+        }
+    }
+
+    fn refused(&self, reply: ErrorReply) -> ClientError {
+        match &self.computer {
+            Some(computer) if reply.code == ErrorCode::Unsupported => {
+                let there = software::Release::of(&self.daemon);
+                ClientError::UnknownThere {
+                    computer: computer.clone(),
+                    there: software::Release::in_words(&self.daemon),
+                    update: there.map_or("update it there", |there| {
+                        there.what_to_update(software::Version::HERE)
+                    }),
+                }
+            }
+            _ => ClientError::Refused(reply),
         }
     }
 

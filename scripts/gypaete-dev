@@ -34,8 +34,9 @@ notify() {
 
 flake="path:$root"
 
-# Nothing is built here: this only asks whether something would be.
-if nix build "$flake" --dry-run 2>&1 | grep -q 'will be built'; then
+# Nothing is built here: this only asks whether the programs would be. A
+# commit that leaves them as they are only has them packaged again.
+if nix build "$flake" --dry-run 2>&1 | grep -q 'gypaete-programs.*\.drv'; then
     notify 'Gypaete (dev) is being built' \
         'Its sources changed. The window opens when the build is done.'
 fi

@@ -553,6 +553,42 @@ Dialing again when the Wi-Fi is back, as
 asks, would have shown the screen about 3 s after it, as after the cut of
 66 s: that was not tried.
 
+## Through a relay
+
+`gypaete-link` with the relays of
+[ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md),
+on 2026-12-31: release builds, two links with directories and throwaway keys
+of their own, in network namespaces of one computer, each behind a simulated
+NAT, and the public European relay, some 25 ms away. **Other programs were
+compiling** (load average between 15 and 60): the figures compare the paths
+with each other, and are not to be read against the budgets.
+
+| A key echoed by `cat`, three runs of 300 keys 40 ms apart | p50 | p99 |
+|---|---|---|
+| Straight to the daemon | 0.41 to 0.76 ms | 1.0 to 2.8 ms |
+| Through both links, directly, on loopback | 1.3 to 2.8 ms | 4.0 to 6.5 ms |
+| Straight to the daemon, in the same minute as the line above | 1.3 to 2.4 ms | 3.2 to 4.5 ms |
+| Through both links and the European relay | 51 to 56 ms | 116 to 152 ms |
+
+| A link that does nothing, over 5 to 6 minutes | Processor | Wakeups | Received and sent |
+|---|---|---|---|
+| "From anywhere" off, not connected | 0.5 ms a minute | 0.3 a second | nothing |
+| On, at the relay, not connected | 19 ms a minute | 1.8 a second | 73 MB a day |
+| On, connected through the relay | 28 and 29 ms a minute | 4 a second | 108 and 112 MB a day |
+
+The traffic of a day is computed from these minutes. It is that of iroh, which
+looks for its address every 20 to 26 seconds and keeps its connection to the
+relay alive. The local network was off for these. Resident memory was 13 to
+23 MB.
+
+**Finding each other again.**
+
+| What happened | Until the other computer answers |
+|---|---|
+| The other computer went to another network, both at the relay | 1.4 s for a command, of which the first second looks for a direct way |
+| No network for 40 s | 4.9 s after it was back |
+| The relay stopped, a second one in the list (in a test, on loopback) | 5.3 s |
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

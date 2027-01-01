@@ -970,8 +970,13 @@ fn the_commits_follow_the_branch_and_the_tabs_are_counted_apart() {
     }
     let main = Place::new("app", "");
     harness.click_on(&place("app", ""));
-    for _ in 0..2 {
+    // One after the other: a tab that is left before its session was asked for
+    // does not get one.
+    for number in 1..=2 {
         harness.act(|window, w, cx| window.open_tab(&main, &Runs::Terminal, w, cx));
+        harness.wait_for_window("the tab is there", |window| {
+            places::tabs(&window.sessions, &main).count() == number
+        });
     }
     harness.wait_for_window("three commits and two tabs", |window| {
         let ahead = window.worktrees[0].remote.as_ref().map(|there| there.ahead);

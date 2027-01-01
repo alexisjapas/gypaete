@@ -18,6 +18,7 @@ use crate::comments::Comment;
 use crate::drafts::{self, Drafts};
 use crate::pages::Pages;
 use crate::places::Place;
+use crate::replies::{self, Replies};
 use crate::split::{Axis, Layout, Part, Split};
 
 /// The least a window that is opened has, whatever was kept.
@@ -66,6 +67,9 @@ pub(crate) struct Left {
     /// What was chosen and written for the questions of agents, and was not
     /// sent.
     pub(crate) answers: Drafts,
+    /// What was answered to what is written in the files of a project, and
+    /// was not written down there yet.
+    pub(crate) replies: Replies,
     /// What the changes, or the questions, were given of the room, beside the
     /// terminals.
     pub(crate) side_share: Option<f32>,
@@ -154,6 +158,7 @@ impl Left {
             "in_words": in_words,
             "waved": waved,
             "answers": drafts::to_json(&self.answers),
+            "decisions": replies::to_json(&self.replies),
             "review_share": self.side_share,
         })
     }
@@ -242,6 +247,7 @@ impl Left {
                 .collect(),
             waved: list(&kept["waved"]).iter().filter_map(waved).collect(),
             answers: drafts::from_json(&kept["answers"]),
+            replies: replies::from_json(&kept["decisions"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
     }
@@ -420,6 +426,13 @@ mod tests {
                     choice: Some(1),
                     note: "Not yet.".to_owned(),
                 }],
+            )]),
+            replies: Replies::from([(
+                replies::About {
+                    project: "app".to_owned(),
+                    key: "docs/adr/0002-two.md".to_owned(),
+                },
+                "Not yet.".to_owned(),
             )]),
             side_share: Some(0.375),
         };

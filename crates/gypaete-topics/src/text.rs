@@ -8,6 +8,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::decision::Decision;
 use crate::words::{Kind, Stage, is};
 
 /// The heading a check list gets when a file has none.
@@ -86,6 +87,7 @@ struct Read {
     theme: Option<String>,
     needs: Vec<String>,
     branches: Vec<String>,
+    decisions: Vec<Decision>,
     goal: String,
     steps: Vec<Step>,
     step_lines: Vec<usize>,
@@ -111,19 +113,21 @@ enum Name {
     Theme,
     Needs,
     Branch,
+    Decide,
     /// One that is not ours: it is kept, and nothing is made of it.
     Other,
 }
 
 impl Name {
     /// The names as they are written.
-    const KNOWN: [(&str, Self); 6] = [
+    const KNOWN: [(&str, Self); 7] = [
         ("Kind", Self::Kind),
         ("Stage", Self::Stage),
         ("Meant to last", Self::Lasting),
         ("Theme", Self::Theme),
         ("Needs", Self::Needs),
         ("Branch", Self::Branch),
+        ("Decide", Self::Decide),
     ];
 
     fn of(written: &str) -> Self {
@@ -139,6 +143,11 @@ impl Name {
     /// Whether its value is a list, which can be on several lines.
     fn is_list(self) -> bool {
         matches!(self, Self::Needs | Self::Branch)
+    }
+
+    /// Whether it can be there several times.
+    fn is_repeated(self) -> bool {
+        self.is_list() || matches!(self, Self::Decide | Self::Other)
     }
 }
 
@@ -246,6 +255,23 @@ impl Topic {
     #[must_use]
     pub fn branches(&self) -> &[String] {
         &self.read.branches
+    }
+
+    /// What its owner has to decide, in the order of the file.
+    #[must_use]
+    pub fn decisions(&self) -> &[Decision] {
+        &self.read.decisions
+    }
+
+    /// The line a decision is on, from 1.
+    #[must_use]
+    pub fn decision_line(&self, nth: usize) -> Option<usize> {
+        Some(self.decision_fields().nth(nth)?.lines.start + 1)
+    }
+
+    fn decision_fields(&self) -> impl Iterator<Item = &Field> {
+        let fields = self.read.fields.iter();
+        fields.filter(|field| field.name == Name::Decide)
     }
 
     /// What it is for: the text between the lines under the title and the
@@ -388,6 +414,49 @@ impl Topic {
             None => self.insert_field(&mut lines, Name::Branch, branch),
         }
         self.replace(lines);
+    }
+
+    /// Says that the owner has something to decide, after what is there
+    /// already. A question that is there is written again, as it is now.
+    pub fn add_decision(&mut self, decision: &Decision) {
+        let new = decision.lines();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        // As it will be read, whatever it was given with.
+        let question = Self::read(new.join("\n")).read.decisions;
+        let question = question.first().map(|decision| decision.question.clone());
+        let known = self.read.decisions.iter();
+        let known = known
+            .map(|decision| Some(decision.question.clone()))
+            .position(|known| known == question);
+        let mut lines = self.split();
+        if let Some(field) = known.and_then(|nth| self.decision_fields().nth(nth)) {
+            let at = field.lines.clone();
+            insert(&mut lines, at.end, &new);
+            lines.drain(at);
+        } else if let Some(last) = self.read.fields.last() {
+            insert(&mut lines, last.lines.end, &new);
+        } else {
+            // Under the title, with what is around it, then its details.
+            let value = new[0].split_once(": ").map_or("", |(_, value)| value);
+            self.insert_field(&mut lines, Name::Decide, value);
+            self.replace(lines);
+            lines = self.split();
+            let end = self.decision_fields().next().map(|field| field.lines.end);
+            insert(&mut lines, end.unwrap_or(0), &new[1..]);
+        }
+        self.replace(lines);
+    }
+
+    /// Takes out a decision, by its number from 1, once it is taken. Returns
+    /// it, or nothing when there is none of that number.
+    pub fn remove_decision(&mut self, number: usize) -> Option<Decision> {
+        let nth = number.checked_sub(1)?;
+        let decision = self.read.decisions.get(nth)?.clone();
+        let at = self.decision_fields().nth(nth)?.lines.clone();
+        let mut lines = self.split();
+        lines.drain(at);
+        self.replace(lines);
+        Some(decision)
     }
 
     /// Says that the step `number`, from 1, is done, or is not.
@@ -566,7 +635,7 @@ fn read(text: &str) -> Read {
         ),
     }
     let body = read_fields(&mut read, &lines, at);
-    make_out_fields(&mut read);
+    make_out_fields(&mut read, &lines);
     read_body(&mut read, &lines, body);
     if read.goal.is_empty() {
         read.problem(
@@ -583,6 +652,16 @@ fn read(text: &str) -> Read {
             ),
         };
         read.problem(None, format!("it is shipped, and {what}"));
+    }
+    if let Some(stage) = read.stage.filter(|stage| stage.is_finished())
+        && !read.decisions.is_empty()
+    {
+        let at = read.fields.iter().find(|field| field.name == Name::Decide);
+        let at = at.map(|field| field.lines.start);
+        read.problem(
+            at,
+            format!("it is {stage}, and waits for a decision: take it out, or take it"),
+        );
     }
     for (at, line) in lines.iter().enumerate() {
         if line.starts_with("<<<<<<< ") {
@@ -686,13 +765,13 @@ fn field(line: &str) -> Option<(Name, String)> {
 }
 
 /// Makes out the fields we know, and says what is wrong with them.
-fn make_out_fields(read: &mut Read) {
+fn make_out_fields(read: &mut Read, lines: &[&str]) {
     let fields = std::mem::take(&mut read.fields);
     let mut seen: Vec<Name> = Vec::new();
     for field in &fields {
         let at = Some(field.lines.start);
         let name = field.name;
-        if name != Name::Other && !name.is_list() {
+        if !name.is_repeated() {
             if seen.contains(&name) {
                 read.problem(
                     at,
@@ -729,6 +808,14 @@ fn make_out_fields(read: &mut Read) {
             },
             Name::Needs => add_names(&mut read.needs, &field.value),
             Name::Branch => add_names(&mut read.branches, &field.value),
+            Name::Decide => {
+                let more = &lines[field.lines.start + 1..field.lines.end];
+                let (decision, wrong) = Decision::read(&field.value, more);
+                if let Some(wrong) = wrong {
+                    read.problem(at, wrong);
+                }
+                read.decisions.push(decision);
+            }
             Name::Other => {}
         }
     }

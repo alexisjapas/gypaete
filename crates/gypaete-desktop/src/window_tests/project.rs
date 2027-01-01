@@ -75,9 +75,20 @@ pub(super) fn agent_of(
     branch: &str,
     title: &str,
 ) -> SessionId {
-    // The name of the program is what tells which agent it is.
     let says = format!(r"printf '\033]0;{title}\007> hi\r\n'");
-    harness.install_program("claude", &says);
+    agent_that(harness, repository, branch, title, &says)
+}
+
+/// The same, with a program that does this before it repeats what it is sent.
+pub(super) fn agent_that(
+    harness: &mut Harness,
+    repository: &str,
+    branch: &str,
+    title: &str,
+    does: &str,
+) -> SessionId {
+    // The name of the program is what tells which agent it is.
+    harness.install_program("claude", does);
     let program = harness.connector.runtime_dir.path().join("agents/claude");
     let program = program.to_string_lossy().into_owned();
     let create = CreateSession {
@@ -167,7 +178,7 @@ fn a_click_on_the_name_of_a_project_opens_its_page() {
             .any(|tab| tab.status == Status::Waiting)
     });
     assert!(is_drawn(&mut harness, "project-waiting"));
-    harness.click_on(&format!("blocked:{agent}"));
+    harness.click_on(&format!("waits:{agent}"));
     let shown = agent.clone();
     harness.wait_for_window("the agent is shown", move |window| {
         window.selected() == Some(&shown) && window.project_shown().is_none()

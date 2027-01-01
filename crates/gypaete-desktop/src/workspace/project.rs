@@ -21,11 +21,13 @@
 
 mod graph;
 mod home;
+mod setup;
 mod topics;
+mod version;
 mod view;
 
 pub(super) use home::HOME_CELL;
-pub(super) use view::{NAME_PADDING, name_shown};
+pub(super) use view::{AROUND, NAME_PADDING, WIDE, name_shown};
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -51,6 +53,8 @@ const BEYOND: Pixels = px(800.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Head,
+    /// What is set up, in the place of all that follows.
+    Setup,
     Waiting,
     /// The topics, as a graph or a board.
     Topics,
@@ -64,8 +68,9 @@ enum Section {
     Readme,
 }
 
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; 9] = [
     Section::Head,
+    Section::Setup,
     Section::Waiting,
     Section::Topics,
     Section::Topic,
@@ -125,6 +130,7 @@ struct Told {
     read: Option<Instant>,
     /// Why it could not the last time.
     trouble: Option<Trouble>,
+    setup: setup::Shown,
     rows: ListState,
     /// The zoom the rows were measured with.
     zoom: zoom::Measured,
@@ -140,6 +146,7 @@ impl Default for Told {
             read: None,
             topics: Topics::default(),
             trouble: None,
+            setup: setup::Shown::default(),
             rows: ListState::new(SECTIONS.len(), ListAlignment::Top, BEYOND),
             zoom: zoom::Measured::default(),
         }
@@ -183,6 +190,8 @@ pub(super) struct Projects {
     open: bool,
     /// The topics are shown as a board, and not as a graph.
     pub(super) board: bool,
+    /// What is set up is shown in the place of the rest of the page.
+    setup: bool,
     /// The place it was opened from, which is shown again once it is closed.
     from: Option<Place>,
     /// By the name the window gives the repository.
@@ -229,7 +238,7 @@ impl Workspace {
 
     /// Whether what is shown is a place itself, and not the page of its
     /// project, nor that of all of them.
-    pub(super) fn shows_place(&self, place: &Place) -> bool {
+    pub(crate) fn shows_place(&self, place: &Place) -> bool {
         self.place == *place && !self.home_open() && self.project_open().is_none()
     }
 
@@ -239,6 +248,7 @@ impl Workspace {
         self.projects.open = false;
         self.projects.from = None;
         self.projects.home.leave();
+        self.decisions.leave();
     }
 
     /// Opens the page of a project. A repository the daemon does not list,
@@ -263,6 +273,7 @@ impl Workspace {
         };
         self.leave_pages();
         self.projects.open = true;
+        self.projects.setup = false;
         self.projects.from = from;
         self.projects.home.stay_behind(through_home);
         self.selection = self.tab_to_show(&main);
@@ -299,12 +310,17 @@ impl Workspace {
         if self.home_open() {
             self.refresh_home(window, cx);
         } else if let Some(repository) = self.project_open().map(str::to_owned) {
+            self.read_decisions([repository.clone()], window, cx);
+            if self.projects.setup {
+                self.read_setup(repository.clone(), window, cx);
+            }
             self.read_project(repository, window, cx);
         }
     }
 
     /// The user is back at the window: what is shown may have changed.
     pub(super) fn refresh_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_old_decisions(window, cx);
         if self.home_open() {
             self.refresh_what_is_old(window, cx);
         } else {
@@ -390,6 +406,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.read_decisions_where_it_changed(computer, before, window, cx);
         if self.home_open() {
             self.refresh_home_where_it_changed(computer, before, window, cx);
         } else if self
@@ -408,8 +425,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let project = self.others.shown_as(repository).to_owned();
+        if !project.is_empty() {
+            self.read_decisions([project.clone()], window, cx);
+        }
         if self.home_open() {
-            let project = self.others.shown_as(repository).to_owned();
             self.read_for_home([project], window, cx);
         } else if self.project_open() == Some(repository) {
             self.refresh_project(window, cx);

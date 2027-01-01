@@ -5,16 +5,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::{
-    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, TreeFile, Version, Worktree, porcelain,
+    Added, Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
+    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version,
+    Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
 /// is given, not at theirs.
-const REPOSITORY_VARIABLES: [&str; 8] = [
+pub const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -29,7 +31,7 @@ const REPOSITORY_VARIABLES: [&str; 8] = [
 const SAID_CHARACTERS: usize = 600;
 
 /// The user's `git` program.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GitCli {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -365,12 +367,36 @@ impl Git for GitCli {
         self.list_published(directory)
     }
 
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
-        self.push_branch(directory, branch)
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError> {
+        self.push_branch(directory, branch, commit)
     }
 
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
         self.fetch_remotes(directory, attended)
+    }
+
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        self.list_not_on(directory, commit, remote)
+    }
+
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        self.read_added(directory, commits, within, each)
     }
 
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {
@@ -439,6 +465,10 @@ impl Git for GitCli {
         self.files_of(directory, tree)
     }
 
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        self.names_in(directory, tree)
+    }
+
     fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
         self.blobs_of(directory, objects)
     }
@@ -461,6 +491,87 @@ impl Git for GitCli {
         self.check_version()?;
         let output = self.run(command)?;
         refusal(&output)
+    }
+
+    fn without_network(&self) -> Option<Box<dyn Git>> {
+        // One before 2.45 does not know it, and reads as before.
+        Some(Box::new(self.clone().env("GIT_NO_LAZY_FETCH", "1")))
+    }
+
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        self.list_remotes(directory)
+    }
+
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
+        self.ignored_of(directory, paths)
+    }
+
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
+        self.list_tags(directory, commit, most)
+    }
+
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        self.count_unpublished(directory, commit, remote)
+    }
+
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        self.read_subjects(directory, commit, since, most)
+    }
+
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        self.find_main_branch(directory, remote)
+    }
+
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        // Git reads a name that starts with a dash as an option.
+        if name.is_empty() || name.starts_with('-') {
+            return Ok(Tagging::NotAName);
+        }
+        let reference = format!("refs/tags/{name}");
+        let named = self.git(None, ["check-ref-format", &reference])?;
+        if !named.status.success() {
+            return Ok(Tagging::NotAName);
+        }
+        let args = ["show-ref", "--verify", "--quiet", &reference];
+        let output = self.git(Some(directory), args)?;
+        match output.status.code() {
+            Some(0) => Ok(Tagging::Exists),
+            Some(1) => Ok(Tagging::Possible),
+            _ => Err(GitError::Refused(said(&output.stderr))),
+        }
+    }
+
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        // A line of the message that starts with `#` is no remark.
+        let how = ["tag", "--annotate", "--cleanup=whitespace", "--message"];
+        let what = [message, "--", name, commit];
+        let output = self.git(Some(directory), how.iter().chain(&what))?;
+        refusal(&output)
+    }
+
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        self.find_push_hook(directory)
+    }
+
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        self.send_tag(directory, remote, name)
     }
 }
 

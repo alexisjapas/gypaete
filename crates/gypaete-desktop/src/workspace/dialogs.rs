@@ -5,7 +5,7 @@ use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
     deferred, div, prelude::*, px,
 };
-use gypaete_client::{Comparison, ReviewStep, SessionId};
+use gypaete_client::{Comparison, Leaks, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
@@ -61,6 +61,11 @@ pub(crate) enum Said {
     /// Such a merge is about to be given up, with what an agent did for it:
     /// Enter does it, any other key does not.
     GivingUp { repository: String },
+    /// A branch is about to be pushed with something that should perhaps not
+    /// leave this computer, or that could not be looked at. It comes by
+    /// itself, long after the click: the keys stay for what they were for,
+    /// and only its buttons answer it.
+    Pushing { place: Place, leaks: Leaks },
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
@@ -84,12 +89,14 @@ pub(crate) enum Compared {
 impl Workspace {
     /// Says or asks something over the window. The next key answers it, and
     /// is for nothing else.
-    pub(super) fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.naming = None;
         self.renaming = None;
         self.menu = None;
         self.said = Some(said);
+        self.looks.goes_on = false;
+        self.looks.came_back = false;
         // Whatever the key and however it is typed, it is not for the
         // terminal.
         window.focus(&self.focus_handle, cx);
@@ -100,9 +107,10 @@ impl Workspace {
     /// done if the user agreed, and nothing is otherwise. Agreeing to what a
     /// box is to be ticked for first is no answer: it is still asked.
     pub(crate) fn answer(&mut self, agreed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if agreed && !self.can_agree() {
+        if agreed && (!self.can_agree() || !self.goes_now(cx)) {
             return;
         }
+        self.push_is_answered();
         match self.said.take() {
             Some(Said::Removal {
                 repository,
@@ -128,6 +136,9 @@ impl Workspace {
                 }
             }
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
+            Some(Said::Pushing { place, leaks }) if agreed => {
+                self.push_anyway(place, &leaks, window, cx);
+            }
             Some(Said::GivingUp { repository }) if agreed => {
                 self.give_up(repository, window, cx);
             }
@@ -346,6 +357,7 @@ impl Workspace {
                 Question {
                     text: format!("{stops}{asks}{}", question.text),
                     first,
+                    agree: question.agree.map(|words| self.agree_in_words(words)),
                     ..question
                 }
             }
@@ -395,6 +407,23 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
+            Said::Pushing { place, .. } => {
+                let remote = (self.worktree(place))
+                    .and_then(|known| known.remote.as_ref())
+                    .map_or("its remote", |remote| &remote.remote);
+                Question {
+                    title: format!("Push {}?", self.heading_of(place)),
+                    first: None,
+                    text: format!(
+                        "Nothing was pushed yet. What is on {remote} can have been read by the \
+                         time it is taken back."
+                    ),
+                    agree: Some("Push anyway"),
+                    takes_away: false,
+                    refuse: "Not yet",
+                    tick: None,
+                }
+            }
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
                 let asks =
@@ -492,7 +521,11 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.dismiss(window, cx);
+                        // A click that was for what is under it is no answer
+                        // to what came by itself.
+                        if !this.leaves_the_keys() {
+                            this.dismiss(window, cx);
+                        }
                         // What is shown keeps the focus it was just given.
                         window.prevent_default();
                         cx.stop_propagation();
@@ -506,6 +539,7 @@ impl Workspace {
         let question = self.question(said);
         let can_agree = self.can_agree();
         let keys = match (question.agree, &question.tick) {
+            _ if self.takes_a_click() => TAKES_A_CLICK,
             (Some(_), Some(tick)) if tick.needed && !tick.ticked => "Space ticks the box",
             (Some(_), Some(tick)) if !tick.needed => "Enter agrees, Space ticks",
             (Some(_), _) => "Enter agrees, any other key does not",
@@ -558,6 +592,10 @@ impl Workspace {
             }
             _ => None,
         };
+        let leaks = match said {
+            Said::Pushing { leaks, .. } => Some(self.leaks_of_a_push(leaks, look)),
+            _ => self.leaks_in_the_question(look),
+        };
         Self::dialog_content(
             question.title,
             asked(look)
@@ -567,6 +605,7 @@ impl Workspace {
                         .map(|first| div().child(SharedString::from(first))),
                 )
                 .children(said_by_its_agent)
+                .children(leaks)
                 .child(
                     div()
                         .text_color(look.colors.dim)
@@ -619,6 +658,9 @@ impl Workspace {
 
 /// As wide as what is asked can be.
 const DIALOG_WIDTH: Pixels = px(460.);
+
+/// What the keys do for a question that came by itself.
+pub(super) const TAKES_A_CLICK: &str = "Only a click agrees to this";
 
 /// What the window asks, or says, once it is put in words.
 struct Question {

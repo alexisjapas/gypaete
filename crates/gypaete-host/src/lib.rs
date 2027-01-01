@@ -30,13 +30,14 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as Inbox, SyncSender, TrySendError};
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gypaete_proto::handshake::{self, Protocol, Told};
+use gypaete_proto::software;
 use gypaete_proto::{
     Exit, Frame, HostMessage, HostRequest, Receiver, Sender, SessionId, SessionInfo, Status,
 };
@@ -48,7 +49,7 @@ use gypaete_term::{
 use parking_lot::Mutex;
 
 /// How this program names itself in a handshake.
-pub const SOFTWARE: &str = concat!("gypaete-host ", env!("CARGO_PKG_VERSION"));
+pub static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-host"));
 
 /// Events waiting for the host's main loop. Requests from the daemon wait
 /// here; a daemon that sends faster than the host handles is slowed down.
@@ -884,7 +885,7 @@ fn serve_connection(mut stream: UnixStream, id: u64, events: &SyncSender<Event>,
     // The daemon is told which build this host is: it can be another one,
     // which then says so of the session.
     let told = Told {
-        software: SOFTWARE,
+        software: &SOFTWARE,
         build,
         replaced: &[],
     };

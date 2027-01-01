@@ -15,6 +15,7 @@ use gypaete_git::{GitError, Published, Worktree};
 use gypaete_proto::{ErrorReply, RemoteBranch};
 
 use crate::launcher::Report;
+use crate::leaks::is_commit;
 use crate::repositories::{Known, Repositories, called, failed, git_error};
 
 /// When the remotes of a repository were asked last, and why they did not
@@ -119,7 +120,7 @@ impl Repositories {
     }
 
     /// The worktree that is called `name`, and where its branch goes.
-    fn goes_to(
+    pub(crate) fn goes_to(
         &self,
         repository: &str,
         name: &str,
@@ -149,7 +150,37 @@ impl Repositories {
     /// Sends the branch of a worktree to its remote.
     pub(crate) fn push(&self, repository: &str, name: &str) -> Result<(), ErrorReply> {
         let (known, _, there) = self.goes_to(repository, name)?;
-        self.git.push(&known.path, &there).map_err(git_error)
+        self.git.push(&known.path, &there, None).map_err(git_error)
+    }
+
+    /// The same up to `commit` alone, which the user was told of. Answers how
+    /// many commits the branch has since.
+    pub(crate) fn push_up_to(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ErrorReply> {
+        let (known, worktree, there) = self.goes_to(repository, name)?;
+        let path = &known.path;
+        // A client gave it, and git takes other things than names.
+        let has_it = is_commit(commit)
+            && (self.git)
+                .common_ancestor(path, commit, &worktree.head)
+                .map_err(git_error)?
+                .is_some_and(|ancestor| ancestor == commit);
+        if !has_it {
+            return Err(failed(format!(
+                "{} no longer has the commit that was looked at: push it again",
+                there.branch
+            )));
+        }
+        self.git
+            .push(path, &there, Some(commit))
+            .map_err(git_error)?;
+        self.git
+            .commits_missing_from(path, commit, &worktree.head)
+            .map_err(git_error)
     }
 
     /// Brings a worktree forward to what its remote is known to have.

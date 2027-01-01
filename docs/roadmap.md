@@ -454,6 +454,11 @@ have the command line alone first.
    paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
    The icon of every computer is not built.
 4. **Another network**: the choice of a relay.
+   Built: the public relays of iroh or one of the user's own, off until the
+   user says yes
+   ([ADR-0068](adr/0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md),
+   [ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)).
+   Not used yet between two real homes, nor on a mobile network.
 
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.

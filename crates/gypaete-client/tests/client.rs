@@ -12,7 +12,7 @@ use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, ErrorCode, Exit, RemoteEvent, RemoteTerminal,
     RuntimeDir, SessionId, StartSession,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, LeakTools, ThreadLauncher};
 use gypaete_term::{GridSize, Modes, Pointed, Selection, Snapshot, Unit};
 
 /// How long a test waits for something before it is declared missing.
@@ -46,6 +46,8 @@ impl TestDir {
             program,
             git: Arc::new(GitCli::default()),
             data_dir: self.0.path().join("data"),
+            programs: None,
+            leaks: LeakTools::default(),
         })
         .expect("the daemon starts")
     }
@@ -600,6 +602,8 @@ fn a_client_is_told_which_of_its_program_and_the_daemon_replaced_the_other() {
         program: program.to_owned(),
         git: Arc::new(GitCli::default()),
         data_dir: directory.0.path().join("data"),
+        programs: None,
+        leaks: LeakTools::default(),
     };
 
     let daemon = Daemon::start(config(&old)).expect("the daemon starts");

@@ -201,7 +201,7 @@ pub(super) fn now_unix_ms() -> u64 {
 }
 
 /// How long ago something was, as short as it can be said.
-fn age(then: u64, now: u64) -> String {
+pub(super) fn age(then: u64, now: u64) -> String {
     let minutes = now.saturating_sub(then) / 60_000;
     match (minutes, minutes / 60, minutes / 60 / 24) {
         (0, ..) => "now".to_owned(),
@@ -296,8 +296,10 @@ impl Workspace {
             list.questions.extend(theirs.questions);
             list.follow_ups.extend(theirs.follow_ups);
             list.sheets.extend(theirs.sheets);
+            list.decided.extend(theirs.decided);
         }
         self.take_questions(list, window, cx);
+        self.read_what_was_let_go(window, cx);
     }
 
     fn take_questions(&mut self, list: QuestionList, window: &mut Window, cx: &mut Context<Self>) {

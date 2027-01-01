@@ -14,9 +14,10 @@ use gypaete_client::start_daemon;
 use gypaete_proto::handshake::refusal;
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{ClientMessage, ClientRequest, Sender};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::SOFTWARE;
 
@@ -24,7 +25,7 @@ use crate::SOFTWARE;
 const LONGEST_HELLO: usize = 4096;
 
 /// The `Hello` of a connection, read as it is: its length, then itself.
-async fn hello<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Vec<u8>> {
+pub(crate) async fn hello<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     reader.read_exact(&mut length).await?;
     let length = u32::from_le_bytes(length) as usize;
@@ -104,7 +105,7 @@ pub(crate) async fn carry_in(
         Ok(local) => local,
         Err(why) => {
             log::warn!("a client of {computer} was refused: {why}");
-            let _ = send.write_all(&refusal(SOFTWARE, &why)).await;
+            let _ = send.write_all(&refusal(&SOFTWARE, &why)).await;
             let _ = send.finish();
             // The words are sent before the stream is let go of.
             let _ = send.stopped().await;
@@ -120,57 +121,61 @@ pub(crate) async fn carry_in(
     join(local_read, local_write, send, recv).await;
 }
 
-/// Carries a connection of a client of this computer to the daemon of
-/// another one, on a stream of `connection`. A connection that is closed
-/// before the other end answered is refused with the reason `closed` gives
-/// of it.
-pub(crate) async fn carry_out(
-    local: UnixStream,
-    connection: Connection,
-    closed: impl Fn(&iroh::endpoint::ConnectionError) -> String,
-) {
-    let (mut local_read, mut local_write) = local.into_split();
-    let Ok(hello) = hello(&mut local_read).await else {
-        return;
-    };
+/// A stream of a connection to another computer on which its daemon, or its
+/// link, began to answer.
+pub(crate) struct Opened {
+    send: SendStream,
+    recv: RecvStream,
+    first: Vec<u8>,
+}
+
+/// Why no answer came on a new stream.
+pub(crate) enum NotOpened {
+    /// The connection was closed under it.
+    Closed(ConnectionError),
+    /// The stream ended, in these words, and the connection did not.
+    HungUp(String),
+}
+
+/// Opens a stream of `connection` for a client of this computer that said
+/// `hello`, and waits for the other end to answer. Until it does, a
+/// connection that is closed under the stream is told as such: it is how a
+/// computer that forgot this one, or refuses it, says so.
+pub(crate) async fn open(hello: &[u8], connection: &Connection) -> Result<Opened, NotOpened> {
     let why = |otherwise: &str| {
-        connection
-            .close_reason()
-            .map_or_else(|| otherwise.to_owned(), |reason| closed(&reason))
+        connection.close_reason().map_or_else(
+            || NotOpened::HungUp(otherwise.to_owned()),
+            NotOpened::Closed,
+        )
     };
-    let opened = async {
-        let (mut send, mut recv) = connection
-            .open_bi()
-            .await
-            .map_err(|error| why(&error.to_string()))?;
-        send.write_all(&hello)
-            .await
-            .map_err(|_| why("the connection was lost"))?;
-        // Until the other end answers, a connection that is closed under
-        // the stream is told in words: it is how a computer that forgot
-        // this one, or refuses it, says so.
-        let mut first = vec![0; 4096];
-        let read = tokio::select! {
-            read = recv.read(&mut first) => read,
-            reason = connection.closed() => return Err(closed(&reason)),
-        };
-        match read {
-            Ok(Some(read)) => {
-                first.truncate(read);
-                Ok((send, recv, first))
-            }
-            Ok(None) | Err(_) => Err(why("the other computer hung up")),
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .map_err(|error| why(&error.to_string()))?;
+    send.write_all(hello)
+        .await
+        .map_err(|_| why("the connection was lost"))?;
+    let mut first = vec![0; 4096];
+    let read = tokio::select! {
+        read = recv.read(&mut first) => read,
+        reason = connection.closed() => return Err(NotOpened::Closed(reason)),
+    };
+    match read {
+        Ok(Some(read)) => {
+            first.truncate(read);
+            Ok(Opened { send, recv, first })
         }
+        Ok(None) | Err(_) => Err(why("the other computer hung up")),
     }
-    .await;
-    let (send, recv, first) = match opened {
-        Ok(opened) => opened,
-        Err(why) => {
-            let _ = local_write.write_all(&refusal(SOFTWARE, &why)).await;
-            let _ = local_write.shutdown().await;
-            return;
-        }
-    };
+}
+
+/// Carries a connection of a client of this computer to the daemon of
+/// another one, on a stream that was opened for it.
+pub(crate) async fn carry_out(
+    (local_read, mut local_write): (OwnedReadHalf, OwnedWriteHalf),
+    Opened { send, recv, first }: Opened,
+    connection: &Connection,
+) {
     if local_write.write_all(&first).await.is_err() {
         return;
     }
@@ -182,14 +187,11 @@ pub(crate) async fn carry_out(
     }
 }
 
-/// Refuses a client of this computer, in the place of a daemon, and says
-/// why.
-pub(crate) async fn refuse(local: UnixStream, why: &str) {
-    let (mut read, mut write) = local.into_split();
-    if hello(&mut read).await.is_ok() {
-        let _ = write.write_all(&refusal(SOFTWARE, why)).await;
-        let _ = write.shutdown().await;
-    }
+/// Refuses a client of this computer that said its `Hello`, in the place of
+/// a daemon, and says why.
+pub(crate) async fn refuse(mut write: OwnedWriteHalf, why: &str) {
+    let _ = write.write_all(&refusal(&SOFTWARE, why)).await;
+    let _ = write.shutdown().await;
 }
 
 /// Copies both ways until either side ends, then ends the other: a client

@@ -1,6 +1,8 @@
-//! How the page of all projects is drawn: what waits for the user in gold,
-//! then a line for each project, whose parts go one under the other where
-//! there is no room for them side by side.
+//! How the page of all projects is drawn: what waits for the user (see
+//! [`super::waits`]), then a line for each project, whose parts go one under
+//! the other where there is no room for them side by side.
+
+use std::collections::HashMap;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Pixels, SharedString,
@@ -12,7 +14,8 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
-use super::{ABOVE, Target, Waits};
+use super::waits::waits_in_words;
+use super::{ABOVE, Group, Target};
 use crate::computers::{bare, computer_of};
 use crate::drawn::Named as _;
 use crate::marks::{self, MARK};
@@ -23,10 +26,11 @@ use crate::voices::Voices;
 use crate::workspace::Workspace;
 use crate::workspace::list::name_of_line;
 use crate::workspace::look::{
-    ALL_PROJECTS, Look, SMALL_TEXT_SIZE, TERMINALS, TITLE_SIZE, Tip, button, small, small_said,
-    touched,
+    ALL_PROJECTS, Look, SMALL_TEXT_SIZE, TITLE_SIZE, Tip, button, small, small_said, touched,
 };
-use crate::workspace::project::topics::{first_to_look_at, is_idea, state_in_words, things};
+use crate::workspace::project::topics::{
+    first_to_look_at, is_idea, state_in_words, things, to_decide_in_words,
+};
 use crate::workspace::project::view::{AROUND, WIDE};
 use crate::workspace::project::{Told, Trouble};
 use crate::workspace::usage::now;
@@ -42,10 +46,6 @@ const TWO: Pixels = px(480.);
 const BETWEEN: Pixels = px(26.);
 /// How wide the last part of a line is: the others share the rest.
 const ACTIVITY: Pixels = px(DAYS as f32 * DAY + (DAYS - 1) as f32 * BETWEEN_DAYS);
-/// How wide a card of what waits is at least.
-const CARD: Pixels = px(260.);
-/// How wide the room of the page is for two of them to be side by side.
-pub(super) const CARDS_SIDE_BY_SIDE: Pixels = px(600.);
 /// The days that are drawn, the last one today.
 const DAYS: usize = 16;
 const DAY: f32 = 8.;
@@ -86,9 +86,9 @@ fn day_in_words(then: Date, today: Date) -> String {
     }
 }
 
-/// How many agents work on how many projects, and how many things wait.
+/// How many agents work on how many projects, and what waits for the user.
 /// `elsewhere` are those that work in no project.
-fn summary(working: usize, projects: usize, elsewhere: usize, waits: usize) -> String {
+fn summary(working: usize, projects: usize, elsewhere: usize, waits: &str) -> String {
     let work = |count: usize| things(count, "agent works", "agents work");
     let mut work = match (working, elsewhere) {
         (0, 0) => "No agent is at work".to_owned(),
@@ -103,11 +103,8 @@ fn summary(working: usize, projects: usize, elsewhere: usize, waits: usize) -> S
         work.push_str(&format!(", and {elsewhere} outside of any"));
     }
     match waits {
-        0 => format!("{work}. Nothing waits for you."),
-        waits => format!(
-            "{work}. {}.",
-            things(waits, "thing waits for you", "things wait for you")
-        ),
+        "" => format!("{work}. Nothing waits for you."),
+        waits => format!("{waits}. {work}."),
     }
 }
 
@@ -137,13 +134,18 @@ fn in_squares(roadmap: &Roadmap) -> Vec<&Standing> {
 }
 
 /// What is said under the squares: what can be done and what cannot. Where
-/// there is nothing of it, what there is.
-fn topics_in_words(roadmap: &Roadmap) -> String {
+/// there is nothing of it, what there is. Those with something to decide, by
+/// their names, wait for the user wherever they stand.
+fn topics_in_words(roadmap: &Roadmap, to_decide: &HashMap<String, String>) -> String {
+    let state = |topic: &Standing| match to_decide.contains_key(&topic.name) {
+        true => State::Waiting,
+        false => topic.state,
+    };
     let count = |is_one: &dyn Fn(&Standing) -> bool| {
         roadmap.topics.iter().filter(|topic| is_one(topic)).count()
     };
-    let of = |state: State| count(&|topic| topic.state == state);
-    let ready = |idea: bool| count(&|it| it.state == State::Ready && is_idea(it) == idea);
+    let of = |wanted: State| count(&|topic| state(topic) == wanted);
+    let ready = |idea: bool| count(&|it| state(it) == State::Ready && is_idea(it) == idea);
     let waiting = match of(State::Waiting) {
         1 => "waits for you",
         _ => "wait for you",
@@ -153,7 +155,7 @@ fn topics_in_words(roadmap: &Roadmap) -> String {
         (ready(false), "can go on"),
         (ready(true), "can start"),
         (
-            count(&|it| matches!(it.state, State::Missing(_))),
+            count(&|it| matches!(state(it), State::Missing(_))),
             "blocked",
         ),
     ];
@@ -205,15 +207,6 @@ fn bar_height(count: u32, most: u32) -> f32 {
 fn last_days(overview: &Overview) -> &[u32] {
     let days = &overview.days;
     &days[days.len().saturating_sub(DAYS)..]
-}
-
-/// What the tests ask a card by.
-fn name_of_card(waits: &Waits) -> String {
-    match waits {
-        Waits::Agent(session) => format!("waits:{session}"),
-        Waits::Question(id) => format!("waits:question:{id}"),
-        Waits::Ready(place) => format!("waits:{}/{}", place.repository, place.worktree),
-    }
 }
 
 /// What a line says of a project where one of its parts would be.
@@ -363,7 +356,14 @@ impl Workspace {
                 elsewhere += 1;
             }
         }
-        let words = summary(in_projects, on.len(), elsewhere, self.what_waits().len());
+        let waits = self.what_waits(None);
+        let count = |group: Group| waits.iter().filter(|it| it.group() == group).count();
+        let waits = waits_in_words(
+            count(Group::ToDecide),
+            count(Group::ToMerge),
+            count(Group::Stopped),
+        );
+        let words = summary(in_projects, on.len(), elsewhere, &waits);
         let narrow = self.beside.room < px(520.);
         let size = if look.compact || narrow {
             PAGE_TITLE_SIZE
@@ -412,147 +412,32 @@ impl Workspace {
         if of.is_empty() {
             return None;
         }
-        let names: Vec<&str> = of
+        let said: Vec<String> = of
             .iter()
-            .map(|computer| computer.unwrap_or("this computer"))
+            .map(|computer| self.older_gypaete(*computer))
             .collect();
         Some(format!(
-            "The daemon of {} is older than this window: it does not tell of the topics, of what \
-             was committed nor of what a project is. \u{201c}gypaete daemon restart\u{201d} \
-             replaces it, and the sessions keep running.",
-            names.join(" and that of ")
+            "{} Until then the topics, what was committed and what a project is are not told.",
+            said.join(" ")
         ))
     }
 
     // ------------------------------------------------------- What waits
 
     fn home_waits(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
-        let (waits, more) = self.cards();
-        if waits.is_empty() {
-            return None;
-        }
-        let cards = waits
-            .into_iter()
-            .map(|waits| self.waiting_card(waits, look, cx));
-        let cards: Vec<AnyElement> = cards.flatten().collect();
-        let more = (more > 0).then(|| {
-            let chosen = self.projects.home.chosen == Some(Target::More);
-            self.gold_card("waits-more".into(), "waits:more".to_owned(), chosen, look)
-                .flex_none()
-                .items_center()
-                .text_color(look.colors.gold_text)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_all_that_waits(cx)))
-                .child(
-                    div()
-                        .ours()
-                        .child(SharedString::from(format!("{more} more"))),
-                )
-        });
+        let room = self.home_room(look);
+        let blocks = self.blocks_of_what_waits(None, room, look, cx)?;
         Some(
             div()
                 .named(&self.drawn, || "home-waits".to_owned())
                 .relative()
                 .pb(px(if look.compact { 12. } else { 28. }))
-                .flex()
-                .flex_wrap()
-                .gap(px(12.))
-                .children(cards)
-                .children(more),
-        )
-    }
-
-    fn gold_card(&self, id: ElementId, name: String, chosen: bool, look: Look) -> Stateful<Div> {
-        let colors = look.colors;
-        div()
-            .id(id)
-            .named(&self.drawn, || name)
-            .relative()
-            .flex_grow(1.)
-            .flex_shrink(1.)
-            .flex_basis(CARD)
-            .min_w_0()
-            .px(px(16.))
-            .py(px(if look.compact { 7. } else { 13. }))
-            .flex()
-            .items_start()
-            .gap(px(12.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if chosen { colors.lit } else { colors.wash_line })
-            .bg(colors.wash)
-            .cursor_pointer()
-            .hover(move |style| style.border_color(colors.gold))
-    }
-
-    /// One thing that waits: in which project, and what it is.
-    fn waiting_card(&self, waits: Waits, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let colors = look.colors;
-        // What the agent is about to do is said where it is answered.
-        let (repository, words, aside) = match &waits {
-            Waits::Agent(session) => {
-                let tab = self.session(session)?;
-                let label = status::label_without_sign(tab).to_owned();
-                (tab.repository.clone(), label, "An agent cannot go on")
-            }
-            Waits::Question(id) => {
-                let question = self.pending().find(|question| question.id == *id)?;
-                let what = if question.document.is_empty() {
-                    "A question"
-                } else {
-                    "A question, with a document"
-                };
-                (question.repository.clone(), question.title.clone(), what)
-            }
-            Waits::Ready(place) => {
-                let title = self.title_of_place(place);
-                (
-                    place.repository.clone(),
-                    format!("{title} is ready to merge"),
-                    "Work that is done",
-                )
-            }
-        };
-        let project = match self.others.shown_as(&repository) {
-            "" => Voices::ours(TERMINALS),
-            project => Voices::theirs(bare(project)),
-        };
-        let project = match computer_of(&repository) {
-            Some(computer) => project.and_ours(" on ").and_theirs(computer),
-            None => project,
-        };
-        let chosen = self.projects.home.chosen == Some(Target::Waits(waits.clone()));
-        let name = name_of_card(&waits);
-        Some(
-            self.gold_card(ElementId::Name(name.clone().into()), name, chosen, look)
-                .tooltip(Tip::ours(aside.to_owned(), look))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.go_to_what_waits(&waits, window, cx);
-                }))
-                .child(div().flex_shrink_0().child(self.sized_mark(
-                    px(20.),
-                    Mark::Waiting,
-                    colors.gold,
-                    look,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(small_said(project).truncate().text_color(colors.gold_text))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .line_clamp(3)
-                                .child(SharedString::from(words)),
-                        ),
-                )
-                .into_any_element(),
+                .child(blocks),
         )
     }
 
     /// What a worktree is about: its topic when it is on one, or its name.
-    fn title_of_place(&self, place: &Place) -> String {
+    pub(super) fn title_of_place(&self, place: &Place) -> String {
         let told = self
             .projects
             .told
@@ -857,6 +742,7 @@ impl Workspace {
             return Some(part.children(none.then(|| quiet("No topics", look))));
         };
         let topics = in_squares(&picture.roadmap);
+        let to_decide = self.to_decide_on_topics(project);
         let left_out = topics.len().saturating_sub(SQUARES);
         // What works does not turn in there: it does beside its name.
         let still = Look {
@@ -865,12 +751,17 @@ impl Workspace {
             ..look
         };
         let squares = topics.iter().skip(left_out).enumerate().map(|(at, topic)| {
-            let (ground, ink) = square_colors(topic.state, &colors);
+            let decision = to_decide.get(&topic.name);
+            let state = decision.map_or(topic.state, |_| State::Waiting);
+            let (ground, ink) = square_colors(state, &colors);
             let title = match topic.topic.title() {
                 "" => topic.name.as_str(),
                 title => title,
             };
-            let tip = Voices::theirs(title).then_theirs(state_in_words(topic, None));
+            let tip = Voices::theirs(title).then_theirs(decision.map_or_else(
+                || state_in_words(topic, None),
+                |decision| to_decide_in_words(decision),
+            ));
             div()
                 .id(("home-topic", at))
                 .size(SQUARE)
@@ -881,7 +772,7 @@ impl Workspace {
                 .rounded(px(2.))
                 .bg(ground)
                 .tooltip(Tip::of(tip.to_string(), look))
-                .child(self.sign_of_topic(topic.state, SIGN, ink, still))
+                .child(self.sign_of_topic(state, SIGN, ink, still))
         });
         Some(
             part.child(
@@ -900,7 +791,7 @@ impl Workspace {
                     }))
                     .children(squares),
             )
-            .child(small(topics_in_words(&picture.roadmap)).text_color(colors.dim)),
+            .child(small(topics_in_words(&picture.roadmap, &to_decide)).text_color(colors.dim)),
         )
     }
 
@@ -1056,23 +947,23 @@ mod tests {
     #[test]
     fn one_sentence_says_how_it_goes() {
         assert_eq!(
-            summary(4, 2, 0, 3),
-            "4 agents work on 2 projects. 3 things wait for you."
+            summary(4, 2, 0, "3 decisions are yours"),
+            "3 decisions are yours. 4 agents work on 2 projects."
         );
         assert_eq!(
-            summary(1, 1, 0, 1),
-            "1 agent works on 1 project. 1 thing waits for you."
+            summary(1, 1, 0, "1 decision is yours"),
+            "1 decision is yours. 1 agent works on 1 project."
         );
         assert_eq!(
-            summary(0, 0, 0, 0),
+            summary(0, 0, 0, ""),
             "No agent is at work. Nothing waits for you."
         );
         assert_eq!(
-            summary(2, 1, 1, 0),
+            summary(2, 1, 1, ""),
             "2 agents work on 1 project, and 1 outside of any. Nothing waits for you."
         );
         assert_eq!(
-            summary(0, 0, 1, 0),
+            summary(0, 0, 1, ""),
             "1 agent works outside of any project. Nothing waits for you."
         );
     }
@@ -1106,7 +997,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["f", "d", "g", "c", "a", "e"]);
         assert_eq!(
-            topics_in_words(&roadmap).replace('\u{a0}', " "),
+            topics_in_words(&roadmap, &HashMap::new()).replace('\u{a0}', " "),
             "1 waits for you, 1 can start, 1 blocked"
         );
     }
@@ -1114,10 +1005,13 @@ mod tests {
     #[test]
     fn where_nothing_can_be_done_what_there_is_is_said() {
         let over = roadmap(&[("a", "shipped"), ("b", "trial"), ("c", "shipped")], &[]);
-        let over = topics_in_words(&over).replace('\u{a0}', " ");
+        let over = topics_in_words(&over, &HashMap::new()).replace('\u{a0}', " ");
         assert_eq!(over, "1 being tried, 2 shipped");
         let begun = roadmap(&[("a", "development")], &[]);
-        assert_eq!(topics_in_words(&begun), "1\u{a0}can\u{a0}go\u{a0}on");
+        assert_eq!(
+            topics_in_words(&begun, &HashMap::new()),
+            "1\u{a0}can\u{a0}go\u{a0}on"
+        );
     }
 
     #[test]

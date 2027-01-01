@@ -34,17 +34,23 @@ the [user guide](guide.md).
 | Repositories where nothing is active folded to their name in the list, and unfolded by a click on the arrow before it | 3 | Implemented, tried in tests only |
 | The page of a project, opened by a click on its name: what was committed lately, what waits, who works where, the branches and the README; and `gypaete project` for the same in a terminal (ADR-0065) | 3 | Implemented, tried in tests only: with real repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
 | The page of all projects: what waits for the user in any of them, and a line for each with its agents, its topics and its last days (ADR-0065) | - | Implemented, tried in tests only: up to fifteen made-up repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
+| What the user has to decide, in one place: the questions of agents, the `Decide` lines of topics and the records still proposed, each once, on the page of all projects and on that of each; and an answer given to the agent on the topic, or to one started for it | - | Implemented, tried in tests only: made-up repositories and stand-ins for the agents. No real agent was seen to write such a line, nor to write an answer down. Two computers were tried as two daemons on one. Not yet by hand |
 | What is used of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
 | Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
+| What should not leave the computer (passwords, keys, addresses, home directories, words of the user) looked for with Betterleaks before a merge or a push, and shown in the question, which goes on anyway; `.gypaete/scan` in its place; turned off per repository or in all | - | Implemented, tried in tests only: with stand-ins, and with the real Betterleaks 1.10.1 on a made-up repository. Its rules were run by hand on the whole histories of four real repositories, of 91 to 478 commits: 3, 2, 0 and 0 things told, of which the first 3 are false, in 0.7 to 2.1 seconds each. Not yet by hand in the window |
 | The topics of a project (ADR-0066): a small file each in `.gypaete/topics`, read, checked and changed by `gypaete topic`, without the daemon; told to the agents that start in a repository that has some | - | Implemented. Tried in tests, on a throwaway repository by hand, and to write the topics of this repository. No real agent was seen to keep them up to date yet |
 | The topics on the page of a project: a graph by theme with what each lacks, a board by stage, the topic that is looked at, an agent started on it, and what each agent is doing as it happens (ADR-0066, ADR-0067) | - | Implemented, tried in tests only: real repositories, stand-ins for the agents, and pictures with the topics of this repository and those of another. The words of what is done come from Claude Code only. Not yet by hand, nor with another computer |
+| What is set up in a project, on its page: eighteen lines found without the network, each settled by an agent, by Gypaete in a worktree, or put aside; and files of `.gypaete/` kept on this computer only | - | Implemented, tried in tests: real repositories, stand-ins for the agents and for `gh`, `cargo audit`, `cargo deny`, `npm` and `pnpm`. What is found was read by hand on four real repositories. The look at the history was tried with a script and with the real Betterleaks, on made-up repositories. No real `gh` made a repository, and no real look for faults was started from there. Not yet by hand in the window, nor with another computer |
+| A new version marked with a tag, from the page or the menu of a project, and sent when asked; what starts for it is read in `.github/workflows` | - | Implemented, tried in tests only, with a folder as the other side. Not yet by hand |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
-| The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| Computers reached from other networks through the public relays or one of the user's own, off until the user says yes, and whether each is reached directly or through a relay (ADR-0068, ADR-0069) | 4 | Implemented; tried in tests with relays on one computer, and by hand through the public European relay between two simulated networks of one computer. Not between two real homes, on a mobile network or across a sleep |
+| The version and the commit of each program, of each paired computer on the page "Computers" and in `gypaete computer list`, one that is behind or ahead said in words, and what an older one cannot do; `scripts/compatibility`, which tries the programs of an earlier version against those of the checkout | 4 | Implemented, tried in tests and between programs of two commits on one computer. No version is tagged yet |
+| The icon for the other computer, main branches that follow each other, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -84,6 +90,27 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The relays** are those of iroh run by the tests on 127.0.0.1, and two
+  "computers" that share no address, one with IPv4 only and one with IPv6
+  only: each reaches the other at its own relay; nothing is contacted before
+  the user said so, nor closed, nor offline, nor after a "no"; a relay that
+  stops is left for the next one, and taken again once it is back; a computer
+  that went to another relay is found by the list it told; a direct path is
+  taken when there is one, before a relay and after; a stranger who comes
+  through the relay is sent nothing, in 200 attempts, and does not end a pairing
+  that waits; a computer that was just paired, or is listed while it dials, is
+  let in; two that are paired again are, though the relay is the faster way; a relay
+  that lets in and hangs up at once is left, and gone back to once it works,
+  however long that took. That only the DNS of the system
+  is asked, and that iroh does not follow what is announced on the local
+  network, was looked at in a network namespace. By hand on 2026-12-31, with throwaway keys and
+  the public European relay, two links in network namespaces, each behind a
+  NAT of its own: paired on one network, one moved to the other, was reached
+  at once, and again 5 s after a cut of 40 s. Both NAT were simulated: that
+  two computers behind real ones come to a direct path was not seen. A relay
+  of the user's own with a certificate was not tried, only its place in the
+  list. A Gypaete without relays pairs and works with this one, in both
+  directions, on one network.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its
@@ -116,6 +143,20 @@ The X11 backend is compiled in but has not been tried.
   Replacing a link of another build was tried through `gypaete daemon
   restart`. The autostart entry was tried in a test whose
   directories are laid out as the user's, not in a real session.
+- **Two versions together** were tried on 2026-12-31 with
+  `scripts/compatibility`, all on one computer: these programs with those of
+  09946d5, of the same morning, whose protocols are nearly the same, in both
+  directions: a client and a daemon, a session kept by the other daemon, the
+  data directory, two links that pair on the loopback interface; and with those of 53fd893,
+  of 2026-12-25, which know nothing of the page of a project and are said to
+  be older. No incompatibility was found. A request that was given another
+  number on purpose, its own one reserved, was found by the comparison of the
+  schemas and by the programs. The choice of versions by their tags was tried
+  in a clone with tags of its own. The page "Computers" with a computer
+  behind, one ahead and one built from another commit was tried in a window
+  test, with stand-ins.
+  Not tried: the window and the icon of one version with the programs of the
+  other, the files the window keeps, and two real computers.
 - **Merging** was tried on 2026-12-25 on a throwaway repository with a
   `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
   driven through the client protocol as the window drives it, not by clicks

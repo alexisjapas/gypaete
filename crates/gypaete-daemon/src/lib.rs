@@ -18,11 +18,13 @@ mod asked;
 mod changes;
 mod combine;
 mod connection;
+mod decisions;
 mod environment;
 mod files;
 mod handovers;
 mod in_the_way;
 mod launcher;
+mod leaks;
 mod messages;
 mod names;
 mod overview;
@@ -35,24 +37,27 @@ mod registry;
 mod remotes;
 mod repositories;
 mod reviews;
+mod setup;
 mod together;
 mod topics;
 mod updates;
 mod usage;
 
+use std::ffi::OsString;
 use std::fs::{File, TryLockError};
 use std::io::{self, BufReader, ErrorKind, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::local::{RuntimeDir, build_of};
+use gypaete_proto::software;
 use gypaete_proto::{
     ClientMessage, ClientRequest, ErrorCode, ProtocolError, Receiver as Messages, Sender,
     ServerMessage, ServerReply,
@@ -64,14 +69,16 @@ use crate::questions::Questions;
 use crate::records::Records;
 use crate::registry::{Event, Parts, Registry};
 use crate::repositories::Repositories;
+use crate::setup::Programs;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
+pub use crate::leaks::LeakTools;
 pub use gypaete_git::{Git, GitCli};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
 /// How this program names itself in a handshake.
-pub const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+pub static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete"));
 
 /// Events waiting for the thread that owns the state. Whoever produces them
 /// faster than they are handled is slowed down.
@@ -102,6 +109,12 @@ pub struct DaemonConfig {
     /// user: the list of repositories, and the worktrees it creates. Unlike
     /// the runtime directory, it survives a reboot.
     pub data_dir: PathBuf,
+    /// Where the programs a project can need are looked for, such as `gh`,
+    /// written as `PATH` is; `None` for the `PATH` of the daemon.
+    pub programs: Option<OsString>,
+    /// What looks for what should not leave this computer, before a merge or
+    /// a push.
+    pub leaks: LeakTools,
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -263,7 +276,8 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let repositories = Repositories::new(config.git, config.data_dir.clone());
+        let repositories = Repositories::new(config.git, config.data_dir.clone(), config.leaks)
+            .with_programs(Programs::new(config.programs));
         let news = events.clone();
         repositories.trying.tell_with(move || {
             let _ = news.send(Event::WorktreesChanged);
@@ -387,7 +401,7 @@ fn ask_to_stop(mut stream: UnixStream) -> Result<Vec<String>, DaemonError> {
     stream
         .set_read_timeout(Some(STOP_PATIENCE))
         .map_err(|error| failed(&error))?;
-    let running = handshake::connect(&mut stream, Protocol::Client, SOFTWARE)
+    let running = handshake::connect(&mut stream, Protocol::Client, &SOFTWARE)
         .map_err(|error| failed(&error))?;
     let writing = stream.try_clone().map_err(|error| failed(&error))?;
     let request = ClientMessage {

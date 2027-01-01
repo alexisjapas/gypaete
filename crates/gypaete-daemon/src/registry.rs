@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{
-    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, WorktreeInfo,
+    AgentEvent, ClientMessage, DecisionList, ErrorCode, ErrorReply, HostMessage, HostRequest,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, WorktreeInfo,
 };
 
 use crate::activity::Activities;
@@ -34,7 +34,7 @@ use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
 use crate::messages::Messages;
 use crate::proposals::Proposals;
-use crate::questions::Questions;
+use crate::questions::{Questions, ToRead};
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Repositories, Running};
 use crate::updates::Updates;
@@ -119,6 +119,12 @@ pub(crate) enum Event {
     /// What agents ask was written to disk, or could not be: what came of it
     /// is there to be taken.
     QuestionsWritten,
+    /// A thread read what is to be decided in a repository again, for an
+    /// answer that is about to be given.
+    ReadAgain {
+        read: ToRead,
+        found: Result<DecisionList, ErrorReply>,
+    },
     HostMessage {
         link: u64,
         session: SessionId,
@@ -559,6 +565,7 @@ impl Registry {
                 Event::Relocated(relocated) => self.follow(&relocated),
                 // Looked at after each event: see `answer_what_is_written`.
                 Event::QuestionsWritten => {}
+                Event::ReadAgain { read, found } => self.take_what_is_written(&read, &found),
                 Event::HostMessage {
                     link,
                     session,

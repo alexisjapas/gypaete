@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{SessionId, Together, TogetherMember, TogetherStep};
+use gypaete_proto::{Leak, Looked, SessionId, Together, TogetherMember, TogetherStep};
 use serde_json::{Value, json};
 
 use crate::files::Keeper;
@@ -54,6 +54,15 @@ pub(crate) struct Merge {
     pub(crate) failure: String,
     /// What goes on after it (ADR 0056).
     pub(crate) carry: Carry,
+    /// What was found in it that should perhaps not leave this computer, and
+    /// that the user was not told of: they are asked before the main working
+    /// tree moves. And how much more there is.
+    pub(crate) leaks: Vec<Leak>,
+    pub(crate) more_leaks: u32,
+    /// Who looked for them, and why not all of it could be looked at: it is
+    /// told, and nobody is asked for it alone.
+    pub(crate) looked: Looked,
+    pub(crate) trouble: String,
 }
 
 /// What goes on after a merge, when the user agreed to more than it: those
@@ -71,6 +80,8 @@ pub(crate) struct Carry {
     /// The worktrees whose agent was asked to repair what failed the check:
     /// it is asked once.
     pub(crate) asked_to_fix: Vec<String>,
+    /// The commits whose leaks the user was told of, and agreed to merge.
+    pub(crate) seen: Vec<String>,
 }
 
 /// A worktree, and the commit the user agreed to.
@@ -142,6 +153,27 @@ impl Step {
 }
 
 impl Merge {
+    /// It is to be looked at again, or the user agreed to them.
+    pub(crate) fn forget_leaks(&mut self) {
+        self.leaks.clear();
+        self.more_leaks = 0;
+        self.trouble.clear();
+    }
+
+    /// Why the user is asked before it goes on, and what they have to know
+    /// first.
+    fn to_agree_to(&self) -> String {
+        let not_looked_at = (!self.trouble.is_empty()).then(|| {
+            format!(
+                "not all of it was looked at for what should not leave this computer: {}",
+                self.trouble
+            )
+        });
+        let why = Some(self.ask.clone()).filter(|ask| !ask.is_empty());
+        let all: Vec<String> = why.into_iter().chain(not_looked_at).collect();
+        all.join(" · ")
+    }
+
     /// What clients are told of it.
     pub(crate) fn described(&self) -> Together {
         Together {
@@ -150,7 +182,7 @@ impl Merge {
                 Step::Merging | Step::Removing => TogetherStep::Merging,
                 Step::Failed => TogetherStep::Failed(self.failure.clone()),
                 Step::Repairing => TogetherStep::Repairing,
-                Step::Passed => TogetherStep::Passed(self.ask.clone()),
+                Step::Passed => TogetherStep::Passed(self.to_agree_to()),
                 Step::Stopped => TogetherStep::Stopped(self.failure.clone()),
             },
             base: self.branch.clone(),
@@ -162,6 +194,8 @@ impl Merge {
             tests: self.tests.clone(),
             agent: self.agent.clone(),
             repairs: self.repairs,
+            leaks: self.leaks.clone(),
+            more_leaks: self.more_leaks,
         }
     }
 }
@@ -252,6 +286,10 @@ fn render<'a>(
                 "ask": merge.ask,
                 "failure": merge.failure,
                 "carry": render_carry(&merge.carry),
+                "leaks": render_leaks(&merge.leaks),
+                "more_leaks": merge.more_leaks,
+                "looked": name_of(merge.looked),
+                "trouble": merge.trouble,
             })
         })
         .collect();
@@ -272,6 +310,32 @@ fn render<'a>(
     text
 }
 
+const LOOKED: [(Looked, &str); 4] = [
+    (Looked::Off, "off"),
+    (Looked::WithoutScanner, "without-scanner"),
+    (Looked::WithBetterleaks, "betterleaks"),
+    (Looked::WithScript, "script"),
+];
+
+fn name_of(looked: Looked) -> &'static str {
+    let mut known = LOOKED.iter();
+    known
+        .find(|(known, _)| *known == looked)
+        .map_or("", |(_, name)| *name)
+}
+
+fn render_leaks(leaks: &[Leak]) -> Vec<Value> {
+    let render = |leak: &Leak| {
+        json!({
+            "path": leak.path,
+            "line": leak.line,
+            "kind": leak.kind,
+            "commit": leak.commit,
+        })
+    };
+    leaks.iter().map(render).collect()
+}
+
 fn render_carry(carry: &Carry) -> Value {
     let then: Vec<Value> = (carry.then.iter())
         .map(|agreed| json!({ "name": agreed.name, "head": agreed.head }))
@@ -281,6 +345,7 @@ fn render_carry(carry: &Carry) -> Value {
         "round": carry.round,
         "resolved": carry.resolved,
         "asked_to_fix": carry.asked_to_fix,
+        "seen": carry.seen,
     })
 }
 
@@ -342,9 +407,10 @@ fn carry_of(entry: &Value) -> Result<Carry, String> {
                 })
             })
             .collect::<Result<_, String>>()?,
-        round: u32::try_from(count_of(carry, "round")).unwrap_or(u32::MAX),
+        round: number_of(carry, "round"),
         resolved: texts_of(carry, "resolved"),
         asked_to_fix: texts_of(carry, "asked_to_fix"),
+        seen: texts_of(carry, "seen"),
     })
 }
 
@@ -382,6 +448,14 @@ fn merge(entry: &Value) -> Result<Merge, String> {
             head: text_of(entry, "head")?,
         })
     };
+    let leak = |entry: &Value| {
+        Ok(Leak {
+            path: text_of(entry, "path")?,
+            line: number_of(entry, "line"),
+            kind: text_of(entry, "kind")?,
+            commit: text_of(entry, "commit")?,
+        })
+    };
     let step = text("step")?;
     Ok(Merge {
         repository: text("repository")?,
@@ -405,6 +479,17 @@ fn merge(entry: &Value) -> Result<Merge, String> {
         ask: text("ask")?,
         failure: text("failure")?,
         carry: carry_of(entry)?,
+        // A file of an older Gypaete has none.
+        leaks: list("leaks")
+            .iter()
+            .map(leak)
+            .collect::<Result<_, String>>()?,
+        more_leaks: number_of(entry, "more_leaks"),
+        looked: LOOKED
+            .iter()
+            .find(|(_, name)| entry.get("looked").and_then(Value::as_str) == Some(name))
+            .map_or(Looked::Unknown, |(looked, _)| *looked),
+        trouble: text("trouble").unwrap_or_default(),
     })
 }
 
@@ -416,6 +501,11 @@ fn text_of(entry: &Value, key: &str) -> Result<String, String> {
 
 fn count_of(entry: &Value, key: &str) -> u64 {
     entry.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// A number that this program wrote, and that is not larger than it writes.
+fn number_of(entry: &Value, key: &str) -> u32 {
+    u32::try_from(count_of(entry, key)).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -459,7 +549,17 @@ mod tests {
                 round: 1,
                 resolved: vec!["fix: its agent resolved src/tabs.rs".to_owned()],
                 asked_to_fix: vec!["tarn".to_owned()],
+                seen: vec!["aa".to_owned()],
             },
+            leaks: vec![Leak {
+                path: "src/tabs.rs".to_owned(),
+                line: 12,
+                kind: "e-mail address".to_owned(),
+                commit: "bb".to_owned(),
+            }],
+            more_leaks: 2,
+            looked: Looked::WithScript,
+            trouble: "it took too long".to_owned(),
         };
         let carried = Carried {
             repository: "app".to_owned(),

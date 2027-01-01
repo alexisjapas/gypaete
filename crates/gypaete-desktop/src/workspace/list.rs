@@ -28,7 +28,7 @@ use crate::voices::Voices;
 
 /// The room the number of agents that wait takes next to the name of the
 /// window, with what is around it.
-const WAITING_WIDTH: Pixels = px(96.);
+const WAITING_WIDTH: Pixels = px(110.);
 
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
@@ -749,7 +749,8 @@ impl Workspace {
         }
         let missing = self.is_missing(&Place::new(&name, ""));
         let agents = self.agents_of(&name);
-        let actions = menu::of_repository(&name, missing, self.is_reviewed(&name), agents);
+        let (reviewed, leaks) = (self.is_reviewed(&name), self.looks_for_leaks(&name));
+        let actions = menu::of_repository(&name, missing, reviewed, leaks, agents);
         let new = menu::new_worktree(&name, agents);
         // On the other computers that have it, from the arrow beside.
         let elsewhere: Vec<Action> = self
@@ -758,7 +759,7 @@ impl Workspace {
             .filter(|there| *there != name && !self.others.is_away(there))
             .flat_map(|there| {
                 let agents = self.agents_of(&there);
-                menu::of_repository(&there, false, true, agents)
+                menu::of_repository(&there, false, true, None, agents)
                     .into_iter()
                     .filter(|action| matches!(action, Action::NewWorktree { .. }))
                     .collect::<Vec<_>>()
@@ -773,7 +774,7 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
-        let asked = self.asked_in(&name);
+        let asked = self.decisions_in(&name);
         let line = line.children((asked > 0).then(|| {
             div()
                 .id(("asked", index))
@@ -783,7 +784,10 @@ impl Workspace {
                 .mr(px(6.))
                 .font_family(TEXT_FONT)
                 .cursor_pointer()
-                .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
+                .tooltip(Tip::of(
+                    "Show what you have to decide there".to_owned(),
+                    look,
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_overview(window, cx);
                 }))

@@ -30,7 +30,7 @@ const README_BYTES: usize = 256 << 10;
 
 /// What a README is called, whatever its capitals, the first that is there
 /// being the one that is read.
-const README_NAMES: [&str; 6] = [
+pub(crate) const README_NAMES: [&str; 6] = [
     "readme.md",
     "readme.markdown",
     "readme",
@@ -140,16 +140,19 @@ fn readme(root: &Path) -> Option<Readme> {
 
 /// The file `name` at `root` is, once links are followed. A repository can
 /// come from anywhere: a link in it that leads out of it is not followed,
-/// and what is not a file, such as a pipe, is not opened.
-fn inside(root: &Path, name: &str) -> Option<PathBuf> {
+/// and what is not a file, such as a pipe, is not opened. Neither is what git
+/// keeps for itself, which can hold a password.
+pub(crate) fn inside(root: &Path, name: &str) -> Option<PathBuf> {
     let path = root.join(name).canonicalize().ok()?;
     let is_file = path.metadata().is_ok_and(|found| found.is_file());
-    (is_file && path.starts_with(root)).then_some(path)
+    let within = path.strip_prefix(root).ok()?;
+    let is_ours = !(within.iter()).any(|part| part.eq_ignore_ascii_case(".git"));
+    (is_file && is_ours).then_some(path)
 }
 
 /// What was read, as text. What is not valid is replaced, but for a last
 /// character that was cut in the middle, which goes.
-fn text_of(mut bytes: Vec<u8>) -> String {
+pub(crate) fn text_of(mut bytes: Vec<u8>) -> String {
     if let Err(error) = std::str::from_utf8(&bytes)
         && error.error_len().is_none()
     {
@@ -219,6 +222,13 @@ mod tests {
         assert_eq!(readme(&root), None);
         symlink("nowhere", root.join("README.txt")).expect("a link");
         std::fs::create_dir(root.join("readme.rst")).expect("a directory");
+        assert_eq!(readme(&root), None);
+
+        // Nor is one to what git keeps for itself.
+        std::fs::create_dir(root.join(".git")).expect("a directory");
+        write(root.join(".git/config"), "url = https://name:password@host");
+        std::fs::remove_file(root.join("README.txt")).expect("remove");
+        symlink(".git/config", root.join("README.txt")).expect("a link");
         assert_eq!(readme(&root), None);
 
         // One that stays inside is.

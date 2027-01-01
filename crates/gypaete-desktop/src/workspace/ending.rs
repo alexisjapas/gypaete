@@ -97,6 +97,10 @@ impl Workspace {
             delete_branch: true,
         };
         self.say(ending, window, cx);
+        if self.end_of(place) == Some(End::Ready) {
+            let asked = vec![(place.clone(), self.head_of(place))];
+            self.look_for_leaks(asked, window, cx);
+        }
         // What was committed there since the last listing is noticed, and
         // takes the question back.
         self.list_worktrees(window, cx);
