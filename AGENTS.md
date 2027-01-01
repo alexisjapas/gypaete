@@ -119,3 +119,5 @@ read (see CONTRIBUTING.md).
   finished roadmap milestone, an intermediate state that matters, or a request
   from the owner: do not create one for anything else. Naming is in
   CONTRIBUTING.md.
+- The version in `Cargo.toml` changes only on `main`, when the owner makes a
+  version.
