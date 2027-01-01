@@ -1,7 +1,7 @@
 # Topics started together, and an auto-mode that goes through them
 
 - Kind: feature
-- Stage: design
+- Stage: development
 - Meant to last: yes
 - Theme: Automation
 - Needs: topics, project-page, independent-review
@@ -14,7 +14,7 @@ with the next batch.
 ## Steps
 
 - [ ] The decision accepted (ADR-0070)
-- [ ] Several topics started at once from the page of a project
+- [x] Several topics started at once from the page of a project
 - [ ] The files each topic would change foreseen, and the batch made from them
 - [ ] One batch, merged and cleaned up
 - [ ] Batch after batch

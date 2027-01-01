@@ -157,6 +157,11 @@ by side.
   to finish first, in order, what it opens the way to, its steps and its text.
   "Start an agent" is there for a topic that lacks nothing: it proposes a
   worktree of the same name and shows you what the agent is asked first.
+  "Start several", at the top, lists all the topics that lack nothing and have no
+  agent. What is still an idea is not ticked: you choose. You tick up to nine, say
+  which model and which effort they all run with, and each gets an agent in a
+  worktree of its own, while you stay on the page. On an idea, the agent is asked
+  to put to you what there is to decide before it builds anything.
   "Go to its agent", or Enter, goes to the one that is on it. A topic belongs
   to an agent when the branch it is on has the name of the topic, or when the
   file of the topic names that branch. What is finished is folded, unless

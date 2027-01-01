@@ -2182,6 +2182,12 @@ agents or the width changed. An agent is on a topic when its branch has the name
 topic, or when the file names its branch. Nothing on the page is
 done without the user: starting an agent opens the prompt for a new worktree,
 which shows the first request that will be sent.
+"Start several" (`workspace/project/several.rs`) asks for topics instead, nine at
+most, and makes a session for each, one after the other and away from the UI
+thread. What to run them with goes as the `choice` of `CreateSession`, without a
+proposal: the daemon then starts that agent on the message that is its only
+argument. A daemon from before that starts it with its usual model. A topic whose
+worktree has an agent is not offered, be it one that has not said anything yet.
 
 **What is set up in a project** is worked out by the daemon, in `setup/`, and
 the window only draws it (`workspace/project/setup.rs`, `version.rs`). `facts.rs`

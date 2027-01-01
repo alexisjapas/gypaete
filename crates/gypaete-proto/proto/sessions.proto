@@ -176,7 +176,9 @@ message CreateSession {
   // gone once the session is there. 0 for none.
   uint64 proposal = 12;
   // What the user chose to start it with, in the place of what was proposed.
-  // Absent: what was proposed.
+  // Absent: what was proposed. Without a proposal, the agent to start on the
+  // message that `args` holds alone; `agent` is then not read. A daemon from
+  // before that starts it with its usual model and effort.
   AgentChoice choice = 13;
 }
 

@@ -51,10 +51,23 @@ impl Workspace {
         if self.said.is_some() && !self.leaves_the_keys() {
             let held = event.keystroke.modifiers;
             // The arrows are for the boxes, where there are several.
-            if let (Some(Said::Together(picks)), "up" | "down") =
-                (&mut self.said, event.keystroke.key.as_str())
-            {
-                picks.step(event.keystroke.key == "down");
+            let way = match event.keystroke.key.as_str() {
+                "up" => Some(false),
+                "down" => Some(true),
+                _ => None,
+            };
+            let stepped = match (&mut self.said, way) {
+                (Some(Said::Together(picks)), Some(down)) => {
+                    picks.step(down);
+                    true
+                }
+                (Some(Said::Several(several)), Some(down)) => {
+                    several.step(down);
+                    true
+                }
+                _ => false,
+            };
+            if stepped {
                 cx.stop_propagation();
                 cx.notify();
                 return;
