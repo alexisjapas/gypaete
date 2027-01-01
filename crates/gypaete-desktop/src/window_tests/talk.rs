@@ -98,9 +98,13 @@ fn first_turn(migrate: &Value) -> Vec<Value> {
         uses("t1", "Grep", &search),
         gave("t1", "src/server.ts:4", &json!({})),
         uses("t2", "Read", &read("src/server.ts")),
-        gave("t2", &server, &json!({})),
+        gave("t2", &server, &json!({"file": {"content": server}})),
         uses("t3", "Read", &read(EDIT)),
-        gave("t3", "export function forecast() {}", &json!({})),
+        gave(
+            "t3",
+            "export function forecast() {}",
+            &json!({"file": {"numLines": 1}}),
+        ),
     ];
     lines.extend(says(
         "The offset is read **once**, when the server starts, so it is wrong after a clock \

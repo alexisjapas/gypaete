@@ -151,7 +151,8 @@ message Step {
   // All of it, when that is more: a command as it is run, what is searched
   // for, what the agent it started is asked.
   string detail = 4;
-  // The start of what it gave, or why it failed.
+  // The start of what it gave, or why it failed. For one that read a file,
+  // how much of it in a few words, such as "118 lines", and not what it has.
   string output = 5;
   // There is more of it, for `ReadOutput`.
   bool more_output = 6;

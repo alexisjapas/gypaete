@@ -132,14 +132,6 @@ pub(super) fn time(ms: u64) -> String {
     }
 }
 
-/// How many lines of tokens there are to read, for a step: "118 lines".
-pub(super) fn lines(text: &str) -> String {
-    match text.lines().count() {
-        1 => "1 line".to_owned(),
-        lines => format!("{lines} lines"),
-    }
-}
-
 /// What a step does, before what it does it to. What this version does not
 /// know is called as the agent calls it.
 pub(super) fn verb(step: &Step) -> String {

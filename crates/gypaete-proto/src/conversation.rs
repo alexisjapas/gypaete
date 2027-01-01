@@ -182,7 +182,8 @@ pub struct Step {
     pub what: String,
     /// All of it, when that is more.
     pub detail: String,
-    /// The start of what it gave, or why it failed.
+    /// The start of what it gave, or why it failed. For one that read a file,
+    /// how much of it in a few words, such as "118 lines".
     pub output: String,
     pub more_output: bool,
     pub change: Option<StepChange>,

@@ -369,6 +369,7 @@ impl Stream {
 
     pub(crate) fn heard(&mut self, thread: &mut Thread, line: &[u8]) {
         let Ok(line) = serde_json::from_slice::<Value>(line) else {
+            log::debug!("the agent printed a line that is not JSON");
             return;
         };
         match text(&line, "type") {
@@ -403,7 +404,8 @@ impl Stream {
                 self.held = 0;
                 thread.change_state(|state| state.filled = 0);
             }
-            _ => {}
+            // Its kind alone: what it has may be of the user.
+            kind => log::debug!("the agent said something of a kind that is not known: {kind}"),
         }
     }
 
@@ -603,10 +605,7 @@ impl Stream {
             (StepState::Refused | StepState::Left, _) => String::new(),
             (StepState::Done, StepKind::Change) => String::new(),
             // How much of it, and not the file itself.
-            (StepState::Done, StepKind::Read) => match result.pointer("/file/numLines") {
-                Some(Value::Number(lines)) => format!("{lines} lines"),
-                _ => String::new(),
-            },
+            (StepState::Done, StepKind::Read) => lines_read(&result["file"]),
             _ if tool == "AskUserQuestion" => answers(result),
             _ => what_it_gave(block, result),
         };
@@ -992,6 +991,21 @@ fn know_mode(thread: &mut Thread, name: &str) {
 }
 
 // ------------------------------------------------------- The uses of tools
+
+/// How much of a file was read: "118 lines". Claude Code counts one more when
+/// the last one ends, as they all do.
+fn lines_read(file: &Value) -> String {
+    let counted = file["numLines"].as_u64();
+    let lines = match file["content"].as_str() {
+        Some(content) => Some(content.lines().count() as u64),
+        None => counted,
+    };
+    match lines {
+        Some(1) => "1 line".to_owned(),
+        Some(lines) => format!("{lines} lines"),
+        None => String::new(),
+    }
+}
 
 /// What the use of a tool is, before it is known how it went.
 fn step(tool: &str, input: &Value, cwd: &Path) -> Step {

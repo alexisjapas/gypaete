@@ -3060,6 +3060,7 @@ version = "0.3.0"
 dependencies = [
  "gypaete-proto",
  "gypaete-term",
+ "log",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",

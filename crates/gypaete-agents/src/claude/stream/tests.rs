@@ -611,9 +611,9 @@ fn the_steps_of_an_agent_it_started_are_within_its_own() {
     run.gave(
         "t2",
         json!("1\thello"),
-        json!({"type": "text", "file": {"numLines": 3}}),
+        json!({"type": "text", "file": {"content": "hello\nworld\n", "numLines": 3}}),
     );
-    assert_eq!(run.last_step().output, "3 lines");
+    assert_eq!(run.last_step().output, "2 lines");
     run.gave(
         "t1",
         json!([{"type": "text", "text": "[hand-back] one file"}]),

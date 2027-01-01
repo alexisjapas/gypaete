@@ -453,8 +453,8 @@ impl TalkView {
             words.push(state.to_owned());
         }
         let is_read = step.kind == StepKind::Read && step.state == StepState::Done;
-        if is_read && !step.more_output && !step.output.is_empty() {
-            words.push(rows::lines(&step.output));
+        if is_read && !step.output.is_empty() {
+            words.push(step.output.clone());
         }
         match one.inside {
             0 => {}
