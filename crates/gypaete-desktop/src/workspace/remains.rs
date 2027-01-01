@@ -291,56 +291,65 @@ impl Workspace {
 
     /// Puts the finished worktrees of each repository under one line, when
     /// there are several: folded, they are not shown but for the one the
-    /// window is on.
+    /// window is on. Those of each computer are under its own main working
+    /// tree.
     pub(crate) fn rows_shown(&self) -> Vec<Row> {
-        let rows = self.rows();
-        let mut shown: Vec<Row> = Vec::with_capacity(rows.len());
-        let mut rows = rows.into_iter().peekable();
+        let mut shown: Vec<Row> = Vec::new();
+        let mut rows = self.rows().into_iter().peekable();
         while let Some(row) = rows.next() {
-            let Row::Repository { name, .. } = &row else {
+            let Row::Worktree(first) = row else {
                 shown.push(row);
                 continue;
             };
-            let name = name.clone();
-            shown.push(row);
-            let mut lines = Vec::new();
-            while let Some(Row::Worktree(line)) =
-                rows.next_if(|next| matches!(next, Row::Worktree(_)))
-            {
+            let repository = first.place.repository.clone();
+            let mut lines = vec![first];
+            while let Some(Row::Worktree(line)) = rows.next_if(
+                |next| matches!(next, Row::Worktree(line) if line.place.repository == repository),
+            ) {
                 lines.push(line);
             }
-            let is_over = |line: &places::Line| line.merge.is_none() && self.is_over(&line.place);
-            if lines.iter().filter(|line| is_over(line)).count() < FOLDED_FROM {
-                shown.extend(lines.into_iter().map(Row::Worktree));
-                continue;
-            }
-            let (over, others): (Vec<_>, Vec<_>) = lines.into_iter().partition(is_over);
-            let unfolded = self.remaining.unfolded.contains(&name);
-            let places: Vec<Place> = over.iter().map(|line| line.place.clone()).collect();
-            let over = over
-                .into_iter()
-                .filter(|line| unfolded || self.shows_place(&line.place));
-            let over: Vec<_> = over.collect();
-            shown.extend(others.into_iter().map(|line| {
-                Row::Worktree(places::Line {
-                    last: false,
-                    ..line
-                })
-            }));
-            shown.push(Row::Finished {
-                repository: name,
-                places,
-                last: over.is_empty(),
-            });
-            let count = over.len();
-            shown.extend(over.into_iter().enumerate().map(|(at, line)| {
-                Row::Worktree(places::Line {
-                    last: at + 1 == count,
-                    ..line
-                })
-            }));
+            self.put_finished_together(repository, lines, &mut shown);
         }
         shown
+    }
+
+    /// The same for the lines a repository has on one computer.
+    fn put_finished_together(
+        &self,
+        repository: String,
+        lines: Vec<places::Line>,
+        shown: &mut Vec<Row>,
+    ) {
+        let is_over = |line: &places::Line| line.merge.is_none() && self.is_over(&line.place);
+        if lines.iter().filter(|line| is_over(line)).count() < FOLDED_FROM {
+            shown.extend(lines.into_iter().map(Row::Worktree));
+            return;
+        }
+        let (over, others): (Vec<_>, Vec<_>) = lines.into_iter().partition(is_over);
+        let unfolded = self.remaining.unfolded.contains(&repository);
+        let places: Vec<Place> = over.iter().map(|line| line.place.clone()).collect();
+        let over = over
+            .into_iter()
+            .filter(|line| unfolded || self.shows_place(&line.place));
+        let over: Vec<_> = over.collect();
+        shown.extend(others.into_iter().map(|line| {
+            Row::Worktree(places::Line {
+                last: false,
+                ..line
+            })
+        }));
+        shown.push(Row::Finished {
+            repository,
+            places,
+            last: over.is_empty(),
+        });
+        let count = over.len();
+        shown.extend(over.into_iter().enumerate().map(|(at, line)| {
+            Row::Worktree(places::Line {
+                last: at + 1 == count,
+                ..line
+            })
+        }));
     }
 
     /// The finished worktrees shown under a repository, when one line stands
@@ -449,6 +458,11 @@ impl Workspace {
                     )
                     .child(small(NOTHING_LEFT).ours().truncate()),
             )
+            .children(self.computer_label(repository).map(|computer| {
+                small(computer)
+                    .flex_shrink_0()
+                    .when(self.others.is_away(repository), |label| label.italic())
+            }))
             .child(remove);
         div()
             .relative()
@@ -557,7 +571,7 @@ impl Workspace {
         };
         self.say(Said::Clearing(Box::new(clearing)), window, cx);
         // What was done there since the last listing is noticed.
-        self.list_worktrees(window, cx);
+        self.list_worktrees_of(self.computer_of(repository), window, cx);
     }
 
     /// Whether one of them can still go: it is as it was when it was asked.
