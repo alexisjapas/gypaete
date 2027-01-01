@@ -10,7 +10,7 @@ use gpui::{
     MouseDownEvent, Pixels, SharedString, Subscription, Window, anchored, deferred, div, point,
     prelude::*,
 };
-use gypaete_client::{AgentChoice, ClientError, CreateSession, ErrorCode, Proposal, SessionInfo};
+use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
 use gypaete_term::GridSize;
 
 use super::look::{Look, button, small};
@@ -613,18 +613,8 @@ impl Workspace {
             // The directory is that of the proposal, there.
             create.cwd.clear();
         }
-        let starting = cx.background_spawn(async move {
-            match daemons.create_session(&computer, create.clone()) {
-                // Nobody said that its files can be trusted, and nobody
-                // is there to be asked: in its terminal, the agent asks
-                // it.
-                Err(ClientError::Refused(refusal)) if refusal.code == ErrorCode::NotTrusted => {
-                    create.conversation = false;
-                    daemons.create_session(&computer, create)
-                }
-                started => started,
-            }
-        });
+        let starting =
+            cx.background_spawn(async move { daemons.create_unattended(&computer, create) });
         cx.spawn_in(window, async move |this, cx| {
             let started = starting.await;
             let _ = this.update_in(cx, |this, window, cx| {

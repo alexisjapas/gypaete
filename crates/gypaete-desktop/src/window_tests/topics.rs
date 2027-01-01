@@ -607,6 +607,53 @@ fn several_topics_are_started_at_once() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn topics_that_are_started_follow_the_choice_of_a_conversation() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "more", "# More\n\n- Stage: design\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    harness.act(|window, w, cx| window.set(|settings| settings.conversations = true, w, cx));
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+    let converses = |window: &Workspace, name: &str| {
+        let mut tabs = window.sessions.iter();
+        let tab = tabs.find(|tab| tab.worktree == name);
+        tab.map(|tab| tab.conversation)
+    };
+
+    // Nobody said that the files there can be trusted: its terminal asks.
+    harness.click_on("topics-several");
+    harness.click_on("start:look");
+    harness.click_on("start:more");
+    harness.press("enter");
+    harness.wait_for_window("it is in its terminal", |window| {
+        converses(window, "fix") == Some(false) && window.drawn.at("topics-several").is_some()
+    });
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect");
+    let agents = harness.connector.runtime_dir.path().join("agents");
+    let trusted = CreateSession {
+        cwd: app.to_string_lossy().into_owned(),
+        conversation: true,
+        trusted: true,
+        ..session_to_create(&[agents.join("claude").to_string_lossy().into_owned()])
+    };
+    client.create_session(trusted).expect("it starts");
+    harness.click_on("topics-several");
+    harness.press("enter");
+    harness.wait_for_window("both are conversations", |window| {
+        ["look", "more"]
+            .iter()
+            .all(|name| converses(window, name) == Some(true))
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn auto_mode_is_asked_for_followed_and_stopped_on_the_page() {
     use gypaete_client::{AutoRun, AutoState, AutoStep, AutoTopic};
 

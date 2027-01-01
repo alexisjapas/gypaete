@@ -11,12 +11,12 @@ use gypaete_topics::roadmap::{Standing, State};
 
 use super::topics::stage_in_words;
 use crate::choice::{self, Entry, Part};
-use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::workspace::look::{Look, asked, button, chip, main_button, small, tick_box};
 use crate::workspace::{Said, Workspace, session_to_create};
 use crate::zoom::px;
+use crate::{describe, settings};
 
 /// How auto-mode goes through the topics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +318,7 @@ impl Workspace {
                         base: String::new(),
                     }),
                     choice: Some(several.choice.clone()),
+                    conversation: agent.converses && settings::current(cx).conversations,
                     ..session_to_create(&[agent.program.clone(), row.request()])
                 };
                 (row.title.clone(), create)
@@ -329,7 +330,7 @@ impl Workspace {
         let starting = cx.background_spawn(async move {
             let mut failed = Vec::new();
             for (title, create) in creates {
-                if let Err(error) = daemons.create_session(&computer, create) {
+                if let Err(error) = daemons.create_unattended(&computer, create) {
                     failed.push(format!("{title}: {}", describe(&error)));
                 }
             }

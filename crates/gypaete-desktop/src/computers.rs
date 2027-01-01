@@ -12,11 +12,11 @@ use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
     AgentInfo, AnswerDecision, AutoRequest, Candidate, ChangedLines, CheckLog, Client, ClientError,
     Combination, CommitChanges, Comparison, CreateSession, DecisionList, Discussion, Document,
-    JoinedMain, Leaks, LookForLeaks, OpenPullRequest, Overview, PullRequest, PullRequestDraft,
-    QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadDecisionDocument, ReadPicture,
-    RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone,
-    StartSession, SwitchSession, TogetherRequest, VersionMade, VersionPlan, WorktreeChanges,
-    WorktreeInfo,
+    ErrorCode, JoinedMain, Leaks, LookForLeaks, OpenPullRequest, Overview, PullRequest,
+    PullRequestDraft, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadDecisionDocument,
+    ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, Setup,
+    SetupDone, StartSession, SwitchSession, TogetherRequest, VersionMade, VersionPlan,
+    WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -160,6 +160,23 @@ impl Daemons {
         let mut info = self.client(computer)?.create_session(create)?;
         computer.name_session(&mut info);
         Ok(info)
+    }
+
+    /// As [`Self::create_session`], where nobody is there to be asked whether
+    /// the files can be trusted: unless somebody said so before, the agent
+    /// starts in its terminal, which asks it.
+    pub(crate) fn create_unattended(
+        &self,
+        computer: &Computer,
+        mut create: CreateSession,
+    ) -> Result<SessionInfo, ClientError> {
+        match self.create_session(computer, create.clone()) {
+            Err(ClientError::Refused(refusal)) if refusal.code == ErrorCode::NotTrusted => {
+                create.conversation = false;
+                self.create_session(computer, create)
+            }
+            started => started,
+        }
     }
 
     pub(crate) fn start_session(
