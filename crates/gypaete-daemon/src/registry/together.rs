@@ -110,6 +110,9 @@ struct Reading {
     to_its_agent: bool,
 }
 
+/// Why a merge that auto-mode began goes no further.
+const STOPPED: &str = "you stopped auto-mode";
+
 /// What a thread did for a merge.
 pub(crate) enum Done {
     Begun {
@@ -1040,7 +1043,16 @@ impl Registry {
     }
 
     fn bring_forward(&mut self, repository: &str, agreed: bool) {
+        let is_dropped = !agreed && self.autos.drops(repository);
         let known = self.merges.of(repository);
+        if is_dropped {
+            if let Some(one) = known {
+                one.merge.step = Step::Stopped;
+                STOPPED.clone_into(&mut one.merge.failure);
+            }
+            self.tell_merges();
+            return;
+        }
         let env = known.map_or_else(Vec::new, |one| one.start.env.clone());
         self.go_on(repository, move |all, _, merge| {
             // Nothing moves that the user did not have in front of them, nor
@@ -1095,7 +1107,7 @@ impl Registry {
     /// Why the user is asked before a merge moves the main branch: something
     /// was asked from one of its worktrees since they agreed, and its agent
     /// has not had the answer. Once it has, nothing stops (ADR 0068).
-    fn asked_meanwhile(&self, repository: &str) -> Option<String> {
+    pub(super) fn asked_meanwhile(&self, repository: &str) -> Option<String> {
         let (merge, names) = self.worktrees_of_the_merge(repository)?;
         names.into_iter().find_map(|name| {
             let known = &merge.carry.unanswered;
@@ -1145,9 +1157,16 @@ impl Registry {
     /// just made if it is to be `set_up`.
     fn run_the_tests(&mut self, repository: &str, set_up: bool) {
         let request = self.merges.own_request();
+        let is_dropped = self.autos.drops(repository);
         let Some(one) = self.merges.of(repository) else {
             return;
         };
+        if is_dropped {
+            one.merge.step = Step::Stopped;
+            STOPPED.clone_into(&mut one.merge.failure);
+            self.tell_merges();
+            return;
+        }
         one.merge.step = Step::Testing;
         one.merge.failure.clear();
         one.merge.forget_leaks();
@@ -1733,7 +1752,7 @@ impl Registry {
     }
 
     /// Whether an agent works in a worktree, or waits for the user there.
-    fn is_at_work(&self, repository: &str, name: &str) -> bool {
+    pub(super) fn is_at_work(&self, repository: &str, name: &str) -> bool {
         self.listed().iter().any(|session| {
             session.repository == repository
                 && session.worktree == name

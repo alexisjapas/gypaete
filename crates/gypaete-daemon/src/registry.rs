@@ -139,6 +139,8 @@ pub(crate) enum Event {
     /// A thread did something for the auto-mode of a repository (ADR 0070).
     Auto {
         repository: String,
+        /// The number of the auto-mode it was done for, if it was for one.
+        run: Option<u64>,
         done: Box<AutoDone>,
     },
     /// A thread asked the forge what the agent of a worktree is to be told:
@@ -626,7 +628,11 @@ impl Registry {
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
                 Event::Review(done) => self.take_review(*done),
-                Event::Auto { repository, done } => self.take_auto(&repository, *done),
+                Event::Auto {
+                    repository,
+                    run,
+                    done,
+                } => self.take_auto(&repository, run, *done),
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {

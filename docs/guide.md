@@ -178,7 +178,9 @@ by side.
   The page says where each topic is, and a click goes to its worktree. "Stop
   after this batch" and "Stop now" end it; the agents at work finish what they
   are on. It ends by itself when nothing can start or when a batch merged
-  nothing, and a notification says what is left. Close to a limit of your
+  nothing, or when the tests still fail after a repair, and a notification says
+  what is left. A program you left running in a worktree keeps it from being
+  merged until you end it. Close to a limit of your
   subscription, the next batch waits until that limit starts again.
   It needs `.gypaete/check` and the review of the work, and is not for a
   project that merges by pull request.

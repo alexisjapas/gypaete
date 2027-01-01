@@ -11128,3 +11128,292 @@ fn auto_mode_goes_on_with_another_daemon() {
     assert_eq!(Topics::states(&run), [("one", AutoState::Merged)]);
     assert!(topics.is_in_main("a"));
 }
+
+/// What a review of auto-mode found, and that it does no more.
+impl Topics {
+    fn give_verdict(&mut self, worktree: &str, blocking: bool) {
+        let reviewer =
+            self.session(|session| session.worktree == worktree && session.is_reviewer());
+        self.conclude(&reviewer.id, blocking);
+    }
+
+    fn conclude(&mut self, reviewer: &SessionId, blocking: bool) {
+        let reply = self.client.request(ClientRequest::Reviewed {
+            session: reviewer.clone(),
+            verdict: verdict(blocking),
+        });
+        assert!(matches!(reply, ServerReply::Note(_)), "{reply:?}");
+    }
+
+    /// One whose tests failed, and whose merge an agent repaired by adding
+    /// this file too.
+    fn repaired_with(file: &str, words: &str) -> (Self, SessionId) {
+        let check = "test ! -e a || test -e fixed";
+        let mut topics = Self::new(&["one"], check, FAKE_CLAUDE);
+        let begin = topics.begin(&["one"], false);
+        topics.client.expect_ok(begin);
+        let one = topics.agent_of("one");
+        topics.work("one", &one, "a", true);
+        topics.review("one");
+        let agent =
+            topics.session(|session| session.cwd.ends_with(FOLDER) && session.agent == "claude");
+        topics
+            .client
+            .report(&agent.id, AgentEvent::new(AgentEventKind::TurnStarted));
+        let folder = PathBuf::from(&agent.cwd);
+        for (file, words) in [("fixed", "yes\n"), (file, words)] {
+            let path = folder.join(file);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+            std::fs::write(path, words).expect("write a file");
+        }
+        git(&folder, &["add", "."]);
+        git(&folder, &["commit", "--quiet", "--message", "fix"]);
+        let reply = topics.client.request(ClientRequest::MarkReady {
+            directory: text(&folder),
+            summary: String::new(),
+            session: Some(agent.id.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        (topics, agent.id)
+    }
+
+    /// Waits for the merge to be left to the user, for this reason.
+    fn waits_for_you(&mut self, why: &str) {
+        let run = self.wait_for(|run| run.words.contains("waits for you"));
+        assert!(run.words.contains(why), "{}", run.words);
+        assert!(!self.is_in_main("fixed"));
+    }
+}
+
+/// Waits for what no event tells of.
+fn wait_until(what: &str, mut is_it: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_it() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn auto_mode_merges_nothing_that_was_changed_after_the_last_review() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_CLAUDE);
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    topics.work("one", &one, "a", false);
+    let asked = topics.directory.worktree("app", "one.asked");
+    let asked = || std::fs::read_to_string(&asked).unwrap_or_default();
+    let mut before = asked().len();
+    topics.give_verdict("one", true);
+    for (file, blocking) in [("b", true), ("c", false)] {
+        // What blocks is written to it, and it goes on.
+        wait_until("what blocks is given back", || asked().len() > before);
+        before = asked().len();
+        topics
+            .client
+            .report(&one, AgentEvent::new(AgentEventKind::TurnStarted));
+        topics.work("one", &one, file, false);
+        topics.give_verdict("one", blocking);
+    }
+    // It is sent back: its topic did not follow.
+    wait_until("it is told what is missing", || {
+        asked().contains("was not changed")
+    });
+    topics
+        .client
+        .report(&one, AgentEvent::new(AgentEventKind::TurnStarted));
+    topics.work("one", &one, "unread", true);
+    let run = topics.wait_for(|run| run.step == AutoStep::Over);
+    assert_eq!(Topics::states(&run), [("one", AutoState::LeftOut)]);
+    assert!(run.topics[0].words.contains("nobody read"), "{run:?}");
+    assert!(!topics.is_in_main("unread") && !topics.is_in_main("a"));
+}
+
+#[test]
+fn an_agent_that_ends_at_once_holds_no_other_topic() {
+    let agent = "#!/bin/sh\ncase $PWD in */one) exit 1 ;; esac\nexec cat\n";
+    let mut topics = Topics::new(&["one", "two"], "exit 0", agent);
+    let begin = topics.begin(&["one", "two"], false);
+    topics.client.expect_ok(begin);
+    topics.foresee(&[("one", &["a"]), ("two", &["b"])]);
+    let two = topics.agent_of("two");
+    topics.work("two", &two, "b", true);
+    topics.review("two");
+    let is_merged = |run: &AutoRun| run.topics[1].state == AutoState::Merged;
+    topics.wait_for(is_merged);
+    assert!(topics.is_in_main("b"));
+}
+
+#[test]
+fn an_agent_that_does_not_begin_holds_no_other_topic() {
+    let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one", "two"], false);
+    topics.client.expect_ok(begin);
+    topics.foresee(&[("one", &["a"]), ("two", &["b"])]);
+    // That of "one" says nothing, as one that asks whether to trust a folder.
+    let two = topics.agent_of("two");
+    topics.work("two", &two, "b", true);
+    topics.review("two");
+    let run = topics.wait_for(|run| {
+        run.topics[1].state == AutoState::Merged && run.topics[0].state == AutoState::NeedsYou
+    });
+    assert!(topics.is_in_main("b"));
+    assert!(run.topics[0].words.contains("has not begun"), "{run:?}");
+}
+
+#[test]
+fn an_agent_that_is_closed_before_its_turn_holds_no_other_topic() {
+    let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one", "two"], false);
+    topics.client.expect_ok(begin);
+    topics.foresee(&[("one", &["a"]), ("two", &["b"])]);
+    let one = topics.session(|session| session.worktree == "one");
+    let close = ClientRequest::CloseSession(one.id);
+    topics.client.expect_ok(close);
+    let two = topics.agent_of("two");
+    topics.work("two", &two, "b", true);
+    topics.review("two");
+    topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(topics.is_in_main("b"));
+}
+
+#[test]
+fn auto_mode_that_is_stopped_while_it_puts_worktrees_together_merges_nothing() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    // A large checkout.
+    write_program(
+        &topics.app.join(".git/hooks/post-checkout"),
+        "#!/bin/sh\nsleep 1\n",
+    );
+    topics.work("one", &one, "a", true);
+    topics.review("one");
+    topics.wait_for(|run| run.step == AutoStep::Merging);
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
+    // It is seen being put together, then given up.
+    let holds = |topics: &mut Topics| {
+        let worktrees = topics.client.worktrees("app");
+        worktrees.iter().any(|one| one.together.is_some())
+    };
+    let folder = topics
+        .directory
+        .data_dir()
+        .join("together/app")
+        .join(FOLDER);
+    wait_until("they are put together", || folder.exists());
+    wait_until("it is given up", || !folder.exists());
+    assert!(!holds(&mut topics));
+    assert!(!topics.is_in_main("a"), "main moved once it was stopped");
+    assert!(topics.directory.worktree("app", "one").exists());
+}
+
+#[test]
+fn auto_mode_waits_for_the_answer_to_the_agent_that_repaired() {
+    let (mut topics, agent) = Topics::repaired_with("other", "x\n");
+    let reviewer = topics.session(|session| session.worktree == FOLDER && session.is_reviewer());
+    ask_from(&mut topics.client, &agent, "Is it right?");
+    topics
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnEnded));
+    topics.conclude(&reviewer.id, false);
+    topics.waits_for_you("Is it right?");
+}
+
+#[test]
+fn auto_mode_leaves_a_record_that_a_repair_proposes_to_the_user() {
+    let record = "# ADR-0001: Words\n\n- Status: Proposed\n\n## Decision\n\nWe do it.\n";
+    let (mut topics, agent) = Topics::repaired_with("docs/adr/0001-words.md", record);
+    topics
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnEnded));
+    topics.review(FOLDER);
+    topics.waits_for_you("docs/adr/0001-words.md");
+}
+
+#[test]
+fn auto_mode_leaves_a_repair_of_the_check_to_the_user() {
+    let (mut topics, agent) = Topics::repaired_with(".gypaete/check", "#!/bin/sh\nexit 0\n");
+    topics
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnEnded));
+    topics.review(FOLDER);
+    topics.waits_for_you(".gypaete/check");
+}
+
+#[test]
+fn auto_mode_starts_only_what_was_ticked_last() {
+    for _ in 0..8 {
+        let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+        let begin = topics.begin(&["one"], false);
+        topics.client.expect_ok(begin);
+        topics
+            .client
+            .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
+        let begin = topics.begin(&["two"], false);
+        topics.client.expect_ok(begin);
+        let run = topics.wait_for(|run| {
+            run.step == AutoStep::Over || run.topics.iter().any(|one| !one.worktree.is_empty())
+        });
+        assert_eq!(Topics::states(&run), [("two", AutoState::Working)]);
+    }
+}
+
+#[test]
+fn what_a_later_gypaete_kept_of_auto_mode_is_put_aside() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
+    let most = Topics::asked(AutoRequest::SetMost(3));
+    topics.client.expect_ok(most);
+    let Topics {
+        client,
+        daemon,
+        directory,
+        ..
+    } = topics;
+    drop((client, daemon));
+    let all = directory.0.path().join("data/sessions");
+    let mut all = std::fs::read_dir(&all).expect("what is kept of the sessions");
+    let of_this_one = all.next().expect("one").expect("one").path();
+    let file = of_this_one.join("auto.json");
+    assert!(file.exists());
+    let later = "{\"version\": 2, \"runs\": [\"later\"]}";
+    std::fs::write(&file, later).expect("write");
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(Topics::asked(AutoRequest::SetMost(4)));
+    let aside = std::fs::read_to_string(of_this_one.join("auto.json.unusable"));
+    assert_eq!(aside.expect("it is put aside"), later);
+}
+
+#[test]
+fn auto_mode_closes_no_program_of_the_user() {
+    let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    let one = topics.agent_of("one");
+    let path = topics.directory.worktree("app", "one");
+    let editor = topics
+        .client
+        .try_create(CreateSession {
+            program: "sleep".to_owned(),
+            args: vec!["1000".to_owned()],
+            cwd: text(&path),
+            size: GridSize::new(80, 8),
+            ..CreateSession::default()
+        })
+        .expect("it starts");
+    topics.work("one", &one, "a", true);
+    topics.review("one");
+    let run = topics.wait_for(|run| run.topics[0].words.contains("a program of yours"));
+    assert_eq!(run.topics[0].state, AutoState::NeedsYou);
+    // Once it is ended, nothing holds it.
+    let close = ClientRequest::CloseSession(editor.id);
+    topics.client.expect_ok(close);
+    topics.wait_for(|run| run.step == AutoStep::Over);
+    assert!(topics.is_in_main("a"));
+}

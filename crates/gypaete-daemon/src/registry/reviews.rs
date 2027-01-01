@@ -1093,6 +1093,9 @@ impl Registry {
         }
         let kept = &live.kept;
         match &kept.review.step {
+            ReviewStep::Over if kept.unread => ForASet::Stops(
+                "its agent changed it after the last review, and nobody read that".to_owned(),
+            ),
             ReviewStep::Over if reviews::ended_well(&kept.review) => ForASet::Goes,
             ReviewStep::Over => ForASet::Stops("its review leaves something to you".to_owned()),
             ReviewStep::Void(why) => ForASet::Stops(format!("its review does not count: {why}")),

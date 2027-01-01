@@ -21,7 +21,7 @@ use crate::files::Keeper;
 const FILE_NAME: &str = "auto.json";
 
 /// The version of the file this program writes. A file of another version is
-/// left alone.
+/// put aside.
 const FILE_VERSION: u64 = 1;
 
 /// One that runs, or that is over and was not read.
@@ -159,20 +159,9 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// Reads what is kept in `directory`. What cannot be used is left alone
-    /// until something else is to be kept.
+    /// Reads what is kept in `directory`. What cannot be used is put aside.
     pub(crate) fn open(directory: &Path) -> (Self, Known) {
-        let path = directory.join(FILE_NAME);
-        let text = crate::files::read(&path).unwrap_or_else(|error| {
-            log::warn!("{}", error.message);
-            None
-        });
-        let known = text.map(|text| {
-            parse(&text).unwrap_or_else(|reason| {
-                log::warn!("{} cannot be used: {reason}", path.display());
-                Known::default()
-            })
-        });
+        let known = crate::records::read_or_put_aside(directory, FILE_NAME, parse);
         let kept = Self {
             file: Keeper::new(directory, FILE_NAME),
         };

@@ -1784,6 +1784,14 @@ It is the daemon of one computer that leads, without an agent above the others.
   What conflicted is late then, and its agent takes the main branch in as after any
   merge. A check that fails is repaired once; the repair goes without the
   user only when its review ends well and it touches no file that guards.
+- What its agent changed once the task had its three reviews was read by nobody:
+  `ready.json` keeps that (`unread`), and it is left to the user. So is a repair
+  that proposes a record or asks something, even while it is being reviewed.
+- An agent that has not begun when another of its batch is done holds nobody
+  back, nor does one that ended. A program of the user in a worktree holds that
+  worktree, which would be closed with it.
+- "Stop now" while worktrees are put together gives the merge up as soon as
+  nothing is being done there, before its tests and before the main branch moves.
 - The reviewer of such a worktree is told its topic, and that its steps, the
   roadmap and the guide have to follow.
 - A limit of the subscription used at 90% holds the next batch: a thread waits

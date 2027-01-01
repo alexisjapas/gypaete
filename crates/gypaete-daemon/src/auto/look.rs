@@ -242,7 +242,7 @@ impl Repositories {
         merge: &Merge,
     ) -> Result<Option<String>, ErrorReply> {
         let changes = self.changes_of(&merge.folder, &merge.combined, &merge.tested)?;
-        Ok(guards(&changes))
+        Ok(guards(&changes).or_else(|| is_to_decide(&merge.folder, &changes)))
     }
 
     fn changes_of(&self, path: &Path, from: &str, to: &str) -> Result<Changes, ErrorReply> {
@@ -294,6 +294,33 @@ fn guards(changes: &Changes) -> Option<String> {
         .map(|path| format!("it changes {path}, which guards what is merged without you"))
 }
 
+/// What the changes of the worktree at `top` leave for the user to decide: a
+/// record that is proposed, or a question written in a topic. What cannot be
+/// read counts as one.
+fn is_to_decide(top: &Path, changes: &Changes) -> Option<String> {
+    let all: Vec<String> = changes.files.iter().flat_map(paths).collect();
+    for path in all.iter().filter(|path| path.starts_with(RECORDS)) {
+        match read(&top.join(path)) {
+            Ok(Some(text)) if Record::read(&text).is_proposed => {
+                return Some(format!("{path} waits for you to accept it"));
+            }
+            Ok(_) => {}
+            Err(why) => return Some(format!("{path} is for you to look at: {why}")),
+        }
+    }
+    let entries = match Topics::of(top).list() {
+        Ok(entries) => entries,
+        Err(_) if all.iter().all(|path| !path.starts_with(DIRECTORY)) => return None,
+        Err(error) => return Some(error.to_string()),
+    };
+    entries
+        .iter()
+        .filter(|entry| all.contains(&format!("{DIRECTORY}/{}.md", entry.name)))
+        .filter_map(|entry| entry.topic.as_ref().ok())
+        .find_map(|topic| topic.decisions().first().map(|one| one.question.clone()))
+        .map(|question| format!("it has something for you to decide: {question}"))
+}
+
 /// What keeps the work of the worktree at `top` from being merged without the
 /// user, or sends it back to its agent.
 fn what_keeps(top: &Path, changes: &Changes, topic: &str) -> Option<Why> {
@@ -301,18 +328,12 @@ fn what_keeps(top: &Path, changes: &Changes, topic: &str) -> Option<Why> {
         return Some(Why::ForTheUser(why));
     }
     let all: Vec<String> = changes.files.iter().flat_map(paths).collect();
-    for path in all.iter().filter(|path| path.starts_with(RECORDS)) {
-        let is_proposed = read(&top.join(path)).is_some_and(|text| Record::read(&text).is_proposed);
-        if is_proposed {
-            return Some(Why::ForTheUser(format!(
-                "{path} waits for you to accept it"
-            )));
-        }
+    if let Some(why) = is_to_decide(top, changes) {
+        return Some(Why::ForTheUser(why));
     }
     let file = format!("{DIRECTORY}/{topic}.md");
-    // The file of a topic that is finished goes with its milestone.
     if !top.join(&file).exists() && all.contains(&file) {
-        return None;
+        return Some(Why::ForTheUser(format!("it takes {file} away")));
     }
     if !all.contains(&file) {
         return Some(Why::ForItsAgent(format!(
@@ -323,12 +344,6 @@ fn what_keeps(top: &Path, changes: &Changes, topic: &str) -> Option<Why> {
         Ok(entries) => {
             let of_it = entries.iter().find(|entry| entry.name == topic);
             match of_it.map(|entry| &entry.topic) {
-                Some(Ok(known)) if !known.decisions().is_empty() => {
-                    return Some(Why::ForTheUser(format!(
-                        "it has something for you to decide: {}",
-                        known.decisions()[0].question
-                    )));
-                }
                 Some(Ok(known)) => problem_of(known).or_else(|| {
                     let all = roadmap::problems(&entries);
                     let mut of_it = all.iter().filter(|(name, _)| name == topic);
@@ -347,12 +362,21 @@ fn problem_of(topic: &Topic) -> Option<String> {
     topic.problems().first().map(ToString::to_string)
 }
 
-/// A plain file of a worktree, unless it is too long.
-fn read(path: &Path) -> Option<String> {
-    let about = std::fs::symlink_metadata(path).ok()?;
-    (about.is_file() && about.len() <= RECORD_BYTES)
-        .then(|| std::fs::read_to_string(path).ok())
-        .flatten()
+/// A plain file of a worktree; `None` when it is not there.
+fn read(path: &Path) -> Result<Option<String>, String> {
+    let about = match std::fs::symlink_metadata(path) {
+        Ok(about) => about,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !about.is_file() {
+        return Err("it is no plain file".to_owned());
+    }
+    if about.len() > RECORD_BYTES {
+        return Err("it is too long to be read".to_owned());
+    }
+    let text = std::fs::read_to_string(path);
+    text.map(Some).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

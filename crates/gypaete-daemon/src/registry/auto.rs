@@ -44,6 +44,9 @@ const CLOSE_TO_A_LIMIT: f64 = 90.;
 /// it is left to the user.
 const TRIES: u32 = 3;
 
+/// What is said of a topic whose agent was started and did nothing yet.
+const STARTING: &str = "its agent is starting";
+
 /// What a thread did for the auto-mode of a repository.
 #[derive(Debug)]
 pub(crate) enum AutoDone {
@@ -73,10 +76,17 @@ pub(super) struct Autos {
     /// What is known of each of them besides, by repository, which is not
     /// kept.
     now: HashMap<String, Now>,
+    /// How many were begun by this daemon.
+    begun: u64,
+    /// The repositories where the merge under way goes no further: their
+    /// auto-mode was stopped while it was being made.
+    dropped: HashSet<String>,
 }
 
 #[derive(Default)]
 struct Now {
+    /// What tells it from the one before in the same repository.
+    number: u64,
     /// What its sessions are started with. Not kept: a daemon that starts
     /// has its own environment only.
     start: StartSession,
@@ -114,6 +124,8 @@ impl Autos {
             kept,
             known,
             now: HashMap::new(),
+            begun: 0,
+            dropped: HashSet::new(),
         }
     }
 
@@ -125,6 +137,11 @@ impl Autos {
                 worktree.auto = Some(self.known.described(&worktree.repository));
             }
         }
+    }
+
+    /// Whether the merge under way in a repository goes no further.
+    pub(super) fn drops(&self, repository: &str) -> bool {
+        self.dropped.contains(repository)
     }
 
     /// The repositories where one runs.
@@ -231,7 +248,7 @@ impl Registry {
             return;
         }
         let of = repository.clone();
-        let begun = self.aside_for_auto(&repository, move |all| AutoDone::Allowed {
+        let begun = self.aside_for_auto(&repository, None, move |all| AutoDone::Allowed {
             request,
             begin,
             allowed: all.can_run_auto(&of),
@@ -264,7 +281,9 @@ impl Registry {
             step: AutoStep::Foreseeing,
             ..Run::default()
         });
+        self.autos.begun += 1;
         let now = Now {
+            number: self.autos.begun,
             start: begin.start,
             ..Now::default()
         };
@@ -299,13 +318,34 @@ impl Registry {
             self.close(&id);
         }
         self.autos.now(repository).planned = None;
-        // The tests of a merge that was begun for it go with it. One that
-        // already moves the main branch is not held back.
-        if at_once && merges && self.is_of_auto(repository) {
-            let request = self.merges.own_request();
-            self.give_up(request, repository);
+        // What is being merged for it goes with it, as soon as nothing is
+        // being done there. A main branch that already moves is not held back.
+        let is_putting = self.autos.now(repository).putting.is_some();
+        if at_once && merges && (is_putting || self.is_of_auto(repository)) {
+            self.autos.dropped.insert(repository.to_owned());
         }
         self.tell_autos();
+    }
+
+    /// Gives up the merges whose auto-mode was stopped, once nothing is being
+    /// done for them.
+    fn drop_merges(&mut self) {
+        let dropped: Vec<String> = self.autos.dropped.iter().cloned().collect();
+        for repository in dropped {
+            if let Some((merge, is_busy)) = self.merges.under_way_in(&repository) {
+                let of_it = [&merge.tests, &merge.agent];
+                let mut starting = self.starting.iter();
+                let starts = starting.any(|(_, id, _)| of_it.contains(&&Some(id.clone())));
+                if is_busy || starts {
+                    continue;
+                }
+                let request = self.merges.own_request();
+                self.give_up(request, &repository);
+            } else if self.merges.has(&repository) {
+                continue;
+            }
+            self.autos.dropped.remove(&repository);
+        }
     }
 
     /// Takes what the agent of a session foresees of the topics it was asked
@@ -520,7 +560,7 @@ impl Registry {
         }
     }
 
-    pub(super) fn take_auto(&mut self, repository: &str, done: AutoDone) {
+    pub(super) fn take_auto(&mut self, repository: &str, run: Option<u64>, done: AutoDone) {
         if let AutoDone::Allowed {
             request,
             begin,
@@ -537,7 +577,12 @@ impl Registry {
             self.autos.now(repository).wakes_at = 0;
             return;
         }
-        self.autos.now(repository).busy = false;
+        // What was done for one that was stopped tells nothing of the next.
+        let now = self.autos.now(repository);
+        if run != Some(now.number) {
+            return;
+        }
+        now.busy = false;
         let known = self.autos.known.of(repository).cloned();
         let Some(mut run) = known.filter(|run| !run.is_over()) else {
             return;
@@ -552,7 +597,10 @@ impl Registry {
                 Err(error) => end(&mut run, error.message),
             },
             AutoDone::Judged { tested, why } => {
+                let is_held = self.holds_the_repair(repository);
                 let why = match why {
+                    // It is looked at again once nothing holds it.
+                    Ok(None) if is_held.is_some() => None,
                     Ok(None) => {
                         let request = self.merges.own_request();
                         self.agree(request, repository, &tested);
@@ -575,6 +623,7 @@ impl Registry {
     fn aside_for_auto(
         &self,
         repository: &str,
+        run: Option<u64>,
         job: impl FnOnce(&Repositories) -> AutoDone + Send + 'static,
     ) -> Result<(), String> {
         let events = self.events.clone();
@@ -584,7 +633,11 @@ impl Registry {
             .name("gypaete-git".to_owned())
             .spawn(move || {
                 let done = Box::new(job(&repositories));
-                let _ = events.send(Event::Auto { repository, done });
+                let _ = events.send(Event::Auto {
+                    repository,
+                    run,
+                    done,
+                });
             })
             .map(drop)
             .map_err(|error| format!("failed to start a thread for auto-mode: {error}"))
@@ -596,7 +649,8 @@ impl Registry {
         run: &mut Run,
         job: impl FnOnce(&Repositories) -> AutoDone + Send + 'static,
     ) {
-        match self.aside_for_auto(&run.repository, job) {
+        let number = self.autos.now(&run.repository).number;
+        match self.aside_for_auto(&run.repository, Some(number), job) {
             Ok(()) => self.autos.now(&run.repository).busy = true,
             Err(why) => end(run, why),
         }
@@ -643,6 +697,7 @@ impl Registry {
         if self.quitting.is_some() {
             return;
         }
+        self.drop_merges();
         for repository in self.autos.live() {
             let Some(mut run) = self.autos.known.of(&repository).cloned() else {
                 continue;
@@ -677,10 +732,13 @@ impl Registry {
         if entered || never {
             self.list_for_auto(&run.repository);
         }
-        let sessions = &self.sessions;
-        let is_at_rest = |id: &SessionId| {
-            let status = sessions.get(id).map(|session| session.info.status);
-            !matches!(status, Some(Status::Working | Status::Waiting))
+        // One that is gone begins nothing.
+        let (sessions, starting) = (&self.sessions, &self.starting);
+        let is_at_rest = |id: &SessionId| match sessions.get(id).map(|session| &session.info) {
+            Some(info) => {
+                info.exit.is_none() && !matches!(info.status, Status::Working | Status::Waiting)
+            }
+            None => starting.iter().any(|(_, starting, _)| starting == id),
         };
         let now = self.autos.now.entry(run.repository.clone()).or_default();
         now.to_begin.retain(is_at_rest);
@@ -697,6 +755,38 @@ impl Registry {
                 member.words = words;
             }
         }
+        // One whose agent has not begun when another of its batch is done
+        // is most often asked something in its terminal: it holds no other.
+        let is_done =
+            |member: &&Member| matches!(member.state, AutoState::Ready | AutoState::Merged);
+        let last = run.members.iter().filter(is_done);
+        let last = last.map(|member| member.batch).max().unwrap_or(0);
+        let last = if run.step == AutoStep::Merging {
+            run.batch
+        } else {
+            last
+        };
+        for member in &mut run.members {
+            if member.state == AutoState::Working
+                && member.words == STARTING
+                && member.batch <= last
+            {
+                member.state = AutoState::NeedsYou;
+                "its agent has not begun: look at its terminal".clone_into(&mut member.words);
+            }
+        }
+    }
+
+    /// Whether a program that is no agent runs in a worktree: it may hold
+    /// what the user has not saved.
+    fn has_a_program(&self, repository: &str, worktree: &str) -> bool {
+        self.sessions.values().any(|session| {
+            let info = &session.info;
+            info.repository == repository
+                && info.worktree == worktree
+                && info.exit.is_none()
+                && info.agent.is_empty()
+        })
     }
 
     fn place_of(&self, repository: &str, member: &Member, now: &Now) -> (AutoState, String) {
@@ -705,7 +795,7 @@ impl Registry {
             return (AutoState::LeftOut, member.words.clone());
         };
         if self.starting.iter().any(|(_, starting, _)| starting == id) {
-            return say(AutoState::Working, "its agent is starting");
+            return say(AutoState::Working, STARTING);
         }
         if member.worktree.is_empty() {
             return say(AutoState::LeftOut, "its agent could not be started");
@@ -729,6 +819,10 @@ impl Registry {
         };
         if statuses().any(|status| status == Status::Waiting) {
             return say(AutoState::NeedsYou, "its agent waits for you");
+        }
+        let own = self.sessions.get(id).map(|session| &session.info);
+        if own.is_some_and(|info| info.exit.is_none() && info.status == Status::None) {
+            return say(AutoState::Working, STARTING);
         }
         if now.to_begin.contains(id) || statuses().any(|status| status == Status::Working) {
             return say(AutoState::Working, "");
@@ -758,14 +852,15 @@ impl Registry {
                     Some((head, why)) if *head == worktree.head => {
                         (AutoState::LeftOut, why.clone())
                     }
+                    _ if self.has_a_program(repository, &member.worktree) => say(
+                        AutoState::NeedsYou,
+                        "a program of yours runs in it, and would be closed: end it first",
+                    ),
                     _ => say(AutoState::Ready, ""),
                 },
             };
         }
         match self.sessions.get(id).map(|session| &session.info) {
-            Some(info) if info.exit.is_none() && info.status == Status::None => {
-                say(AutoState::Working, "its agent is starting")
-            }
             Some(info) if info.exit.is_none() => say(
                 AutoState::NeedsYou,
                 "its agent stopped without saying that the work is ready",
@@ -814,7 +909,11 @@ impl Registry {
             .spawn(move || {
                 thread::sleep(waits);
                 let done = Box::new(AutoDone::Wake);
-                let _ = events.send(Event::Auto { repository, done });
+                let _ = events.send(Event::Auto {
+                    repository,
+                    run: None,
+                    done,
+                });
             });
         if let Err(error) = spawned {
             log::warn!("nothing waits for the limit of the account: {error}");
@@ -1091,7 +1190,12 @@ impl Registry {
                     let mut all = combination.members.iter();
                     let tried = all.find(|member| member.name == *name);
                     match tried {
-                        Some(tried) if tried.conflict.is_none() => going.push(one.worktree),
+                        Some(tried) if tried.conflict.is_none() => {
+                            // Opened while it was being looked at.
+                            if !self.has_a_program(&run.repository, name) {
+                                going.push(one.worktree);
+                            }
+                        }
                         // With another that goes: once that one is merged,
                         // its agent is asked to take it in.
                         _ => {}
@@ -1173,6 +1277,16 @@ impl Registry {
         }
     }
 
+    /// Why a merge that passed waits: something was asked in it that is not
+    /// answered, or an agent still works there.
+    fn holds_the_repair(&self, repository: &str) -> Option<String> {
+        if let Some(asked) = self.asked_meanwhile(repository) {
+            return Some(format!("its merge waits for you: {asked}"));
+        }
+        self.is_at_work(repository, gypaete_proto::local::MERGING_FOLDER)
+            .then(|| "the agent that repaired is still at work".to_owned())
+    }
+
     /// Whether the merge under way in a repository is one of its auto-mode.
     fn is_of_auto(&self, repository: &str) -> bool {
         let merge = self.merges.under_way_in(repository);
@@ -1215,10 +1329,15 @@ impl Registry {
                 self.repair(request, &repository, start);
             }
             Step::Failed => {
-                run.words = format!(
+                let words = format!(
                     "the tests failed ({}): have it repaired, or give this merge up",
                     merge.failure
                 );
+                if run.repaired {
+                    end(run, words);
+                } else {
+                    run.words = words;
+                }
             }
             Step::Stopped => run.words = format!("its merge stopped: {}", merge.failure),
             Step::Passed => {
@@ -1230,7 +1349,9 @@ impl Registry {
                     });
                 let judged = self.autos.now(&repository).judged.clone();
                 let judged = judged.filter(|(tested, _)| *tested == merge.tested);
-                if let Some((_, why)) = judged {
+                if let Some(why) = self.holds_the_repair(&repository) {
+                    run.words = why;
+                } else if let Some((_, why)) = judged {
                     run.words = format!("its merge waits for you: {why}");
                 } else if is_clean {
                     self.go_on_aside(run, move |all| AutoDone::Judged {
