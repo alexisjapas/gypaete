@@ -10,8 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -80,7 +80,15 @@ pub(super) struct Autos {
     begun: u64,
     /// The repositories where the merge under way goes no further: their
     /// auto-mode was stopped while it was being made.
-    dropped: HashSet<String>,
+    dropped: Dropped,
+}
+
+/// The same is looked at by the thread that moves a main branch.
+type Dropped = Arc<Mutex<HashSet<String>>>;
+
+pub(super) fn is_in(dropped: &Dropped, repository: &str) -> bool {
+    let dropped = dropped.lock().unwrap_or_else(PoisonError::into_inner);
+    dropped.contains(repository)
 }
 
 #[derive(Default)]
@@ -125,7 +133,7 @@ impl Autos {
             known,
             now: HashMap::new(),
             begun: 0,
-            dropped: HashSet::new(),
+            dropped: Dropped::default(),
         }
     }
 
@@ -141,7 +149,15 @@ impl Autos {
 
     /// Whether the merge under way in a repository goes no further.
     pub(super) fn drops(&self, repository: &str) -> bool {
-        self.dropped.contains(repository)
+        is_in(&self.dropped, repository)
+    }
+
+    pub(super) fn dropped(&self) -> Dropped {
+        Arc::clone(&self.dropped)
+    }
+
+    fn change_dropped(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.dropped.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The repositories where one runs.
@@ -322,7 +338,7 @@ impl Registry {
         // being done there. A main branch that already moves is not held back.
         let is_putting = self.autos.now(repository).putting.is_some();
         if at_once && merges && (is_putting || self.is_of_auto(repository)) {
-            self.autos.dropped.insert(repository.to_owned());
+            self.autos.change_dropped().insert(repository.to_owned());
         }
         self.tell_autos();
     }
@@ -330,7 +346,7 @@ impl Registry {
     /// Gives up the merges whose auto-mode was stopped, once nothing is being
     /// done for them.
     fn drop_merges(&mut self) {
-        let dropped: Vec<String> = self.autos.dropped.iter().cloned().collect();
+        let dropped: Vec<String> = self.autos.change_dropped().iter().cloned().collect();
         for repository in dropped {
             if let Some((merge, is_busy)) = self.merges.under_way_in(&repository) {
                 let of_it = [&merge.tests, &merge.agent];
@@ -344,7 +360,7 @@ impl Registry {
             } else if self.merges.has(&repository) {
                 continue;
             }
-            self.autos.dropped.remove(&repository);
+            self.autos.change_dropped().remove(&repository);
         }
     }
 
@@ -529,16 +545,17 @@ impl Registry {
         }
     }
 
-    /// Worktrees were put together, or could not be, for this reason.
+    /// Worktrees were put together, or could not be, for this reason. Returns
+    /// whether it was for an auto-mode.
     pub(super) fn put_together_for_auto(
         &mut self,
         repository: &str,
         request: Request,
         why: Option<&str>,
-    ) {
+    ) -> bool {
         let now = self.autos.now.get_mut(repository);
         let Some(now) = now.filter(|now| now.putting == Some(request)) else {
-            return;
+            return false;
         };
         now.putting = None;
         if let (Some(why), Some(run)) = (why, self.autos.known.of_mut(repository)) {
@@ -546,6 +563,7 @@ impl Registry {
             end(run, words);
             self.tell_autos();
         }
+        true
     }
 
     /// The user gave a merge up.
@@ -755,11 +773,11 @@ impl Registry {
                 member.words = words;
             }
         }
-        // One whose agent has not begun when another of its batch is done
-        // is most often asked something in its terminal: it holds no other.
-        let is_done =
-            |member: &&Member| matches!(member.state, AutoState::Ready | AutoState::Merged);
-        let last = run.members.iter().filter(is_done);
+        // One whose agent has not begun when another of its batch went as far
+        // as it can is most often asked something in its terminal: it holds
+        // no other.
+        let went_on = |member: &&Member| member.state != AutoState::Working;
+        let last = run.members.iter().filter(went_on);
         let last = last.map(|member| member.batch).max().unwrap_or(0);
         let last = if run.step == AutoStep::Merging {
             run.batch
@@ -1283,19 +1301,33 @@ impl Registry {
         if let Some(asked) = self.asked_meanwhile(repository) {
             return Some(format!("its merge waits for you: {asked}"));
         }
-        self.is_at_work(repository, gypaete_proto::local::MERGING_FOLDER)
+        let folder = gypaete_proto::local::MERGING_FOLDER;
+        let asks = self.sessions.values().any(|session| {
+            let info = &session.info;
+            info.repository == repository
+                && info.worktree == folder
+                && info.exit.is_none()
+                && info.status == Status::Waiting
+        });
+        if asks {
+            let why = "its merge waits for you: the agent that repaired asks you something";
+            return Some(why.to_owned());
+        }
+        self.is_at_work(repository, folder)
             .then(|| "the agent that repaired is still at work".to_owned())
     }
 
-    /// Whether the merge under way in a repository is one of its auto-mode.
+    /// Whether the merge under way in a repository is one that its auto-mode
+    /// began, and not the user, nor an auto-mode before it.
     fn is_of_auto(&self, repository: &str) -> bool {
         let merge = self.merges.under_way_in(repository);
         let run = self.autos.known.of(repository);
         merge.zip(run).is_some_and(|((merge, _), run)| {
-            (merge.members.iter()).all(|member| {
-                let mut ours = run.members.iter();
-                ours.any(|one| one.worktree == member.about.name)
-            })
+            merge.by_auto
+                && (merge.members.iter()).all(|member| {
+                    let mut ours = run.members.iter();
+                    ours.any(|one| one.worktree == member.about.name)
+                })
         })
     }
 
@@ -1306,6 +1338,10 @@ impl Registry {
         let repository = run.repository.clone();
         if !self.is_of_auto(&repository) {
             // One the user asked for, or one that is being put together.
+            if self.merges.under_way_in(&repository).is_some() {
+                "another merge is under way in this project: it waits for its end"
+                    .clone_into(&mut run.words);
+            }
             return;
         }
         let Some((merge, is_busy)) = self.merges.under_way_in(&repository) else {

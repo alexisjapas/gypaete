@@ -262,8 +262,8 @@ pub(crate) fn next(
                 open: Vec::new(),
                 ..resolution.clone()
             })),
-            // One that is read again is read with all that changed since.
-            unread: unread || changed && !returned,
+            // Only the resolution is read, be it again.
+            unread: unread || changed,
         };
     }
     match &before.review.step {

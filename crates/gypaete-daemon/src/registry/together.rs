@@ -25,6 +25,7 @@ use gypaete_proto::{
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
+use super::auto::is_in;
 use super::requests::{Work, close_and_wait, what_runs};
 use super::reviews::ForASet;
 use super::starting::{Starting, emulator, environ};
@@ -761,11 +762,11 @@ impl Registry {
                 self.merges.keep();
             }
             let why = merge.as_ref().err().map(|error| error.message.clone());
-            self.put_together_for_auto(repository, request, why.as_deref());
+            let by_auto = self.put_together_for_auto(repository, request, why.as_deref());
             match merge {
                 Ok(merge) => {
                     self.merges.under_way.push(UnderWay {
-                        merge: *merge,
+                        merge: Merge { by_auto, ..*merge },
                         busy: false,
                         start,
                         reading: None,
@@ -1054,6 +1055,7 @@ impl Registry {
             return;
         }
         let env = known.map_or_else(Vec::new, |one| one.start.env.clone());
+        let dropped = self.autos.dropped();
         self.go_on(repository, move |all, _, merge| {
             // Nothing moves that the user did not have in front of them, nor
             // what they would perhaps not have leave this computer.
@@ -1062,6 +1064,14 @@ impl Registry {
             } else {
                 all.leaks_of_merge(merge, &env)
             };
+            // Auto-mode may have been stopped while they were looked for.
+            if !agreed && is_in(&dropped, &merge.repository) {
+                return Done::Forward {
+                    outcome: Outcome::Over(STOPPED.to_owned()),
+                    agreed,
+                    leaks,
+                };
+            }
             let is_to_ask = merge.repairs > 0 || !merge.ask.is_empty() || !leaks.found.is_empty();
             Done::Forward {
                 outcome: all.bring_forward(merge, !agreed && is_to_ask),

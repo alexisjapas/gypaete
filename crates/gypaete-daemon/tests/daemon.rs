@@ -11417,3 +11417,89 @@ fn auto_mode_closes_no_program_of_the_user() {
     topics.wait_for(|run| run.step == AutoStep::Over);
     assert!(topics.is_in_main("a"));
 }
+
+impl Topics {
+    /// "one" changes what guards the merges: it is left to the user, who
+    /// merges it while "two" is at work.
+    fn where_the_user_merges_one(check: &str) -> Self {
+        let mut topics = Self::new(&["one", "two"], check, FAKE_AGENT);
+        let begin = topics.begin(&["one", "two"], false);
+        topics.client.expect_ok(begin);
+        topics.foresee(&[("one", &["a"]), ("two", &["b"])]);
+        let (one, _two) = (topics.agent_of("one"), topics.agent_of("two"));
+        topics.work("one", &one, "AGENTS.md", true);
+        topics.review("one");
+        topics.wait_for(|run| run.topics[0].state == AutoState::Ready);
+        let head = git(
+            &topics.directory.worktree("app", "one"),
+            &["rev-parse", "HEAD"],
+        );
+        let merge = ClientRequest::Together {
+            repository: "app".to_owned(),
+            request: TogetherRequest::Merge(MergeTogether {
+                worktrees: vec![Candidate {
+                    name: "one".to_owned(),
+                    head,
+                }],
+                close: vec![one],
+                delete_branches: true,
+                start: start(),
+                ..MergeTogether::default()
+            }),
+        };
+        topics.client.expect_ok(merge);
+        topics.wait_for(|run| run.words.contains("another merge is under way"));
+        topics
+    }
+}
+
+#[test]
+fn auto_mode_that_is_stopped_leaves_a_merge_of_the_user_alone() {
+    let mut topics = Topics::where_the_user_merges_one("sleep 1");
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
+    let file = topics.app.join("AGENTS.md");
+    wait_until("the merge of the user goes on", || file.exists());
+}
+
+#[test]
+fn auto_mode_repairs_no_merge_of_the_user() {
+    let mut topics = Topics::where_the_user_merges_one("exit 1");
+    loop {
+        let worktrees = topics.client.worktrees("app");
+        let told = worktrees.into_iter().find_map(|one| one.together);
+        if told.is_some_and(|told| matches!(told.step, TogetherStep::Failed(_))) {
+            break;
+        }
+        topics
+            .client
+            .event(|event| *event == ServerEvent::WorktreesChanged);
+    }
+    let run = topics.told().run.expect("it goes on");
+    assert_eq!(run.topics[1].state, AutoState::Working);
+    assert_ne!(run.step, AutoStep::Over);
+    let sessions = topics.client.list();
+    let repairs =
+        |session: &SessionInfo| session.cwd.ends_with(FOLDER) && session.agent == "claude";
+    assert!(!sessions.iter().any(repairs));
+}
+
+#[test]
+fn auto_mode_that_is_stopped_while_a_repair_is_reviewed_gives_it_up() {
+    let (mut topics, agent) = Topics::repaired_with("other", "x\n");
+    topics
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnEnded));
+    topics.session(|session| session.worktree == FOLDER && session.is_reviewer());
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::Stop { now: true }));
+    let folder = topics
+        .directory
+        .data_dir()
+        .join("together/app")
+        .join(FOLDER);
+    wait_until("it is given up", || !folder.exists());
+    assert!(!topics.is_in_main("fixed"));
+}
