@@ -237,7 +237,7 @@ impl Registry {
             self.switching.push((id.clone(), request, switch.start));
             self.send_to_host(id, HostRequest::Close);
         } else {
-            self.start_again_as(request, id, switch.start, switch.conversation);
+            self.start_again_as(request, id, switch.start, true);
         }
     }
 
@@ -257,18 +257,17 @@ impl Registry {
             self.no_such_session(request, id);
             return;
         }
-        let from_terminal = self.records.get(id).is_some_and(|record| record.converses);
-        self.start_again_as(request, id, start, from_terminal);
+        self.start_again_as(request, id, start, true);
     }
 
-    /// [`Self::start_again`]. `from_terminal` for an agent that goes on
-    /// without the terminal it was in.
+    /// [`Self::start_again`]. `switched` for an agent that goes on in its
+    /// terminal, or without the one it was in.
     fn start_again_as(
         &mut self,
         request: Request,
         id: &SessionId,
         start: StartSession,
-        from_terminal: bool,
+        switched: bool,
     ) {
         // Asked of a session that runs, by whoever did not see it start:
         // it is started, which is what was wanted.
@@ -307,13 +306,15 @@ impl Registry {
             trust: Arc::clone(&self.trust),
             trusted: false,
             file: self.records.conversation_file(id),
-            from_terminal,
+            // Where nothing was said, nothing went on.
+            from_terminal: switched && !record.conversation.is_empty(),
         });
         // An agent that never said which conversation it is in is started
         // as it was asked: with its first request, if it was given one.
         // Without its terminal there is nowhere to ask, and nothing that the
         // user does not see.
         let at_once = record.shell
+            || switched
             || conversation.is_some()
             || (agent.is_some() && (!record.conversation.is_empty() || record.args.is_empty()));
         let program =

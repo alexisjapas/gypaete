@@ -71,6 +71,8 @@ const REFUSED: &str = "The user doesn't want to proceed with this tool use. The 
 const REFUSED_STOP: &str =
     "STOP what you are doing and wait for the user to tell you how to proceed.";
 const REFUSED_WITH_WORDS: &str = "To tell you how to proceed, the user said:";
+/// What it is told of a step it gave up as something was said meanwhile.
+const SKIPPED: &str = "[Tool call skipped";
 
 /// The model of what Claude Code says by itself, as the answer to a command.
 const NO_MODEL: &str = "<synthetic>";
@@ -585,7 +587,8 @@ impl Stream {
         let goes_on = !failed
             && (self.tasks.values().any(|of| of == tool_use)
                 || !text(result, "backgroundTaskId").is_empty());
-        let state = if self.refused.remove(tool_use) || failed && self.interrupted {
+        let skipped = failed && what_it_gave(block, result).starts_with(SKIPPED);
+        let state = if self.refused.remove(tool_use) || failed && self.interrupted || skipped {
             StepState::Refused
         } else if failed {
             StepState::Failed
@@ -813,11 +816,10 @@ impl Stream {
                 (RequestKind::Step(Box::new(asked)), always)
             }
         };
-        let within = self
-            .steps
-            .get(tool_use)
+        let step = self.steps.get(tool_use);
+        let (entry, within) = step
             .and_then(|entry| thread.all().find(|known| known.id == *entry))
-            .map_or(0, |entry| entry.within);
+            .map_or((0, 0), |entry| (entry.id, entry.within));
         self.waiting.push(Waiting {
             id: id.to_owned(),
             tool_use: tool_use.to_owned(),
@@ -827,6 +829,7 @@ impl Stream {
         let request = AgentRequest {
             id: id.to_owned(),
             within,
+            entry,
             what,
         };
         thread.change_state(|state| state.requests.push(request));
@@ -1003,7 +1006,11 @@ fn step(tool: &str, input: &Value, cwd: &Path) -> Step {
         "NotebookEdit" => (StepKind::Change, file("notebook_path"), ""),
         "Bash" => {
             let command = text(input, "command");
-            (StepKind::Command, first_line(command), command)
+            (
+                StepKind::Command,
+                without_our_path(&first_line(command)),
+                command,
+            )
         }
         "Grep" | "Glob" => (
             StepKind::Search,
@@ -1029,7 +1036,7 @@ fn step(tool: &str, input: &Value, cwd: &Path) -> Step {
                 .iter()
                 .map(|question| text(question, "question"))
                 .collect();
-            (StepKind::Other, first_line(&asked.join(" ")), "")
+            (StepKind::Ask, first_line(&asked.join(" ")), "")
         }
         _ => {
             let given = input
@@ -1062,6 +1069,16 @@ fn step(tool: &str, input: &Value, cwd: &Path) -> Step {
         tool: tool.to_owned(),
         ..Step::default()
     }
+}
+
+/// A command line without where Gypaete is installed: its agents are told of
+/// its commands by their whole path, which hides what they do.
+fn without_our_path(command: &str) -> String {
+    let words = command.split(' ').map(|word| match word.rsplit_once('/') {
+        Some((path, "gypaete")) if path.starts_with('/') => "gypaete",
+        _ => word,
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// A file as it is called from where the agent works.
@@ -1290,7 +1307,8 @@ fn from_then_on(proposed: &[Value]) -> (String, Vec<Value>) {
                 |rule| match (text(rule, "toolName"), text(rule, "ruleContent")) {
                     ("Bash", command) if !command.is_empty() => command.to_owned(),
                     (tool, "") => tool.to_owned(),
-                    (tool, content) => format!("{tool} {content}"),
+                    // Claude Code writes a path from the root with two.
+                    (tool, content) => format!("{tool} {}", content.replacen("//", "/", 1)),
                 },
             )
             .collect();

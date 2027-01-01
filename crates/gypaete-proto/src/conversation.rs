@@ -203,6 +203,8 @@ pub enum StepKind {
     Web,
     /// It started another agent.
     Agent,
+    /// It asked the user something.
+    Ask,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -294,6 +296,9 @@ pub struct AgentRequest {
     pub id: String,
     /// As [`Entry::within`].
     pub within: u64,
+    /// The entry of the step it is about, which is not under way until it is
+    /// answered; 0 when there is none.
+    pub entry: u64,
     pub what: RequestKind,
 }
 
@@ -653,6 +658,7 @@ fn step_to_wire(step: &Step) -> wire::Step {
             StepKind::Command => wire::StepKind::Command,
             StepKind::Web => wire::StepKind::Web,
             StepKind::Agent => wire::StepKind::Agent,
+            StepKind::Ask => wire::StepKind::Ask,
         } as i32,
         state: match step.state {
             StepState::None => wire::StepState::Unspecified,
@@ -689,6 +695,7 @@ fn step_from_wire(step: wire::Step) -> Step {
             wire::StepKind::Command => StepKind::Command,
             wire::StepKind::Web => StepKind::Web,
             wire::StepKind::Agent => StepKind::Agent,
+            wire::StepKind::Ask => StepKind::Ask,
         },
         state: match step.state() {
             wire::StepState::Unspecified => StepState::None,
@@ -795,6 +802,7 @@ fn asked_to_wire(request: &AgentRequest) -> wire::AgentRequest {
     wire::AgentRequest {
         id: request.id.clone(),
         within: request.within,
+        entry: request.entry,
         what,
     }
 }
@@ -832,6 +840,7 @@ fn asked_from_wire(request: wire::AgentRequest) -> AgentRequest {
     AgentRequest {
         id: request.id,
         within: request.within,
+        entry: request.entry,
         what,
     }
 }
@@ -1012,6 +1021,7 @@ pub(crate) mod tests {
         let request = |what| AgentRequest {
             id: "r".to_owned(),
             within: 2,
+            entry: 4,
             what,
         };
         vec![

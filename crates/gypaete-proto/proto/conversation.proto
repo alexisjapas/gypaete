@@ -172,6 +172,8 @@ enum StepKind {
   STEP_KIND_WEB = 5;
   // It started another agent: what that one does is `within` this one.
   STEP_KIND_AGENT = 6;
+  // It asked the user something.
+  STEP_KIND_ASK = 7;
 }
 
 enum StepState {
@@ -270,6 +272,9 @@ message AgentRequest {
   string id = 1;
   // As `Entry.within`, when an agent it started asks.
   uint64 within = 2;
+  // The entry of the step it is about, which is not under way until it is
+  // answered; 0 when there is none.
+  uint64 entry = 3;
   oneof what {
     AskedStep step = 10;
     AskedQuestions questions = 11;

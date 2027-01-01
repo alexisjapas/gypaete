@@ -160,7 +160,12 @@ impl Conversation {
     /// another is in the step that started it, and only counted here.
     pub fn blocks(&self) -> Vec<Block> {
         let mut blocks: Vec<Block> = Vec::new();
-        for entry in &self.entries {
+        // What it waits to be allowed is told by what it asks.
+        let asked = |id: u64| {
+            let mut requests = self.state.requests.iter();
+            requests.any(|request| request.entry == id)
+        };
+        for entry in self.entries.iter().filter(|entry| !asked(entry.id)) {
             let is_step = matches!(entry.what, EntryKind::Step(_));
             if entry.within != 0 {
                 let parent = blocks.iter_mut().rev().find_map(|block| match block {
@@ -210,6 +215,11 @@ impl Steps {
         self.0.iter().filter_map(OneStep::step)
     }
 
+    /// Those that do not go on any more.
+    fn over(&self) -> impl Iterator<Item = &Step> {
+        self.steps().filter(|step| step.state != StepState::Running)
+    }
+
     /// Whether one of them goes on.
     pub fn is_under_way(&self) -> bool {
         self.steps().any(|step| step.state == StepState::Running)
@@ -229,11 +239,12 @@ impl Steps {
         ended.checked_sub(began)
     }
 
-    /// What they are, in a few words: "Searched once, read 3 files".
+    /// What was done, in a few words: "Searched once, read 3 files". Empty
+    /// while the first of them goes on.
     pub fn in_words(&self) -> String {
         // Each kind once, where it first comes.
         let mut kinds: Vec<StepKind> = Vec::new();
-        for step in self.steps() {
+        for step in self.over() {
             if !kinds.contains(&step.kind) {
                 kinds.push(step.kind);
             }
@@ -248,7 +259,7 @@ impl Steps {
     }
 
     fn of_kind(&self, kind: StepKind) -> String {
-        let of_kind = || self.steps().filter(|step| step.kind == kind);
+        let of_kind = || self.over().filter(|step| step.kind == kind);
         let count = of_kind().count();
         // A file that is read or changed twice is one file.
         let files = || {
@@ -268,6 +279,7 @@ impl Steps {
             StepKind::Command => many("ran 1 command", "ran {} commands", count),
             StepKind::Web => many("looked at the web", "looked at the web {} times", count),
             StepKind::Agent => many("started 1 agent", "started {} agents", count),
+            StepKind::Ask => many("asked you once", "asked you {} times", count),
             StepKind::Other => many("1 other step", "{} other steps", count),
         }
     }
@@ -515,5 +527,36 @@ mod tests {
         assert_eq!(second.in_words(), "Started 1 agent, ran 1 command");
         assert_eq!(second.0[0].inside, 1);
         assert_eq!(second.0.len(), 2);
+    }
+
+    #[test]
+    fn what_is_not_done_yet_is_not_told_as_done() {
+        let mut goes_on = step(3, 0, StepKind::Command, "make");
+        if let EntryKind::Step(step) = &mut goes_on.what {
+            step.state = StepState::Running;
+        }
+        let mut known = Conversation::default();
+        let read = step(2, 0, StepKind::Read, "a.rs");
+        known.apply(update(1, vec![read, goes_on]));
+        let in_words = |known: &Conversation| match known.blocks().last() {
+            Some(Block::Steps(steps)) => (steps.in_words(), steps.0.len()),
+            _ => panic!("steps"),
+        };
+        assert_eq!(in_words(&known), ("Read 1 file".to_owned(), 2));
+        // What it waits to be allowed is not among them.
+        let request = gypaete_proto::AgentRequest {
+            id: "1".to_owned(),
+            within: 0,
+            entry: 3,
+            what: gypaete_proto::RequestKind::Unknown,
+        };
+        known.apply(ConversationUpdate {
+            state: Some(ConversationState {
+                requests: vec![request],
+                ..ConversationState::default()
+            }),
+            ..update(2, Vec::new())
+        });
+        assert_eq!(in_words(&known), ("Read 1 file".to_owned(), 1));
     }
 }

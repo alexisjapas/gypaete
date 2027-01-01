@@ -495,8 +495,20 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     // one after `/clear`, and after a conversation was picked to go on
     // with: the last one told is the one the session is in. Only what
     // Claude Code itself does is taken to tell: a session is taken up
-    // again where it was, not where one of its sub-agents was.
-    let conversation = if own { text("session_id") } else { "" };
+    // again where it was, not where one of its sub-agents was. Nor one
+    // in which nothing may have been said, as it begins and as it ends:
+    // until then Claude Code keeps nothing of it, and refuses to go on
+    // with it.
+    let may_be_empty = match text("hook_event_name") {
+        "SessionStart" => matches!(text("source"), "startup" | "clear"),
+        "SessionEnd" => true,
+        _ => false,
+    };
+    let conversation = if own && !may_be_empty {
+        text("session_id")
+    } else {
+        ""
+    };
     // The model, by its full name: Claude Code tells it to most hooks,
     // `UserPromptSubmit` and `SessionEnd` excepted. `/model` runs no hook,
     // so what it chose is told by the first tool call or end of turn that
@@ -1181,11 +1193,12 @@ mod tests {
             said(
                 r#"{"session_id":"bd1928a8-ced5-4400-81de-0b47fdcbde8e","transcript_path":"/home/someone/.claude/projects/-work/bd1928a8.jsonl","cwd":"/work","hook_event_name":"SessionStart","source":"startup","model":"claude-haiku-5-5"}"#
             ),
-            Some(
-                AgentEvent::new(AgentEventKind::Started)
-                    .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
-                    .model("claude-haiku-5-5")
-            )
+            Some(AgentEvent::new(AgentEventKind::Started).model("claude-haiku-5-5"))
+        );
+        let named = AgentEvent::new(AgentEventKind::Started).conversation("bd1928a8");
+        assert_eq!(
+            said(r#"{"session_id":"bd1928a8","hook_event_name":"SessionStart","source":"resume"}"#),
+            Some(named)
         );
         assert_eq!(
             said(r#"{"hook_event_name":"SessionStart","source":"compact"}"#),
@@ -1221,7 +1234,7 @@ mod tests {
         );
         assert_eq!(
             said(
-                r#"{"prompt_id":"1fef3eea","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#
+                r#"{"session_id":"bd1928a8","prompt_id":"1fef3eea","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#
             ),
             plain(AgentEventKind::Ended)
         );

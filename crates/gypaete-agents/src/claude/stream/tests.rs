@@ -254,6 +254,10 @@ fn a_change_is_asked_for_then_shown_as_it_was_made() {
         "permission_suggestions": [edits]}}),
     );
     let asked = run.requests();
+    assert_eq!(
+        Some(asked[0].entry),
+        run.entries().last().map(|entry| entry.id)
+    );
     let RequestKind::Step(asked) = &asked[0].what else {
         panic!("a step");
     };
@@ -318,6 +322,30 @@ fn a_file_that_is_created_is_shown_up_to_a_length() {
     assert_eq!(change.added, CHANGE_LINES as u64 + 30);
     assert_eq!(change.lines.len(), CHANGE_LINES);
     assert_eq!(change.lines[1].new, 2);
+}
+
+#[test]
+fn our_commands_are_told_without_where_we_are_installed() {
+    let command = "git status && /nix/store/x-gypaete/bin/gypaete ready --help";
+    let step = step("Bash", &json!({"command": command}), Path::new(CWD));
+    assert_eq!(step.what, "git status && gypaete ready --help");
+    // What is to be allowed is the command as it is.
+    assert_eq!(step.detail, command);
+}
+
+#[test]
+fn a_step_given_up_for_what_was_said_meanwhile_did_not_fail() {
+    let mut run = Run::new();
+    run.says("Clean up");
+    run.uses("t1", "Bash", json!({"command": "ls"}));
+    run.hears(
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true,
+            "content": "[Tool call skipped: the turn paused before this call ran.]"}]}}),
+    );
+    let step = run.last_step();
+    assert_eq!(step.state, StepState::Refused);
+    assert!(step.output.is_empty());
 }
 
 #[test]

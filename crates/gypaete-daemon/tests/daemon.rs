@@ -21,16 +21,16 @@ use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, b
 use gypaete_proto::{
     AgentEvent, AgentEventKind, AnswerDecision, AnswerStep, Approval, Ask, Asked, Audience,
     Candidate, Card, ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest, Combination,
-    CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision, DecisionChoice,
-    DecisionList, Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree,
-    Input, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether,
-    OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft,
-    PullRequestRequest, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
-    QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines, Readiness,
-    Receiver, Remains, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
-    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeInfo,
+    CombinedMember, CommitChanges, Comparison, Conflict, ConversationReply, ConversationRequest,
+    CreateSession, Decision, DecisionChoice, DecisionList, Document, Entry, EntryKind, ErrorCode,
+    ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, Leaks, LineChange, LookForLeaks,
+    Looked, MainBranch, MergeTogether, MergedTogether, OpenPullRequest, OtherMain, Outcome,
+    Overview, Point, Proposal, PullRequest, PullRequestDraft, PullRequestRequest, PullRequestState,
+    Query, QueryAnswer, Question, QuestionChange, QuestionRequest, QuestionStep, ReadChange,
+    ReadDecisionDocument, ReadLines, Readiness, Receiver, Remains, RemoteBranch, RepositoryInfo,
+    Resize, ReviewStep, Say, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
+    SessionInfo, SessionReview, StartSession, Status, SwitchSession, Together, TogetherRequest,
+    TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -10807,4 +10807,260 @@ fn a_finished_worktree_is_only_removed_while_nobody_is_seen_there() {
     client.expect_ok(removal_of("fix", &head));
     assert!(!fix.exists());
     assert_eq!(git(&app, &["branch", "--list", "fix"]), "");
+}
+
+/// A program that speaks as Claude Code does without its terminal, and shows
+/// what it was started with in one. Its answer says what it was told.
+const FAKE_TALKER: &str = r#"#!/bin/sh
+case " $* " in
+    *" --print "*) ;;
+    *) printf '%s\r\n' "args: $*"; exec cat ;;
+esac
+while read -r line; do
+    case $line in
+        *'"initialize"'*)
+            echo '{"type":"control_response","response":{"request_id":"gypaete-1","response":{}}}'
+            ;;
+        *'"type":"user"'*)
+            uuid=${line##*'"uuid":"'}
+            uuid=${uuid%%'"'*}
+            said=${line##*'"content":"'}
+            said=${said%%'"'*}
+            echo '{"type":"command_lifecycle","command_uuid":"'$uuid'","state":"started"}'
+            echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Heard: '"$said"'"}]}}'
+            echo '{"type":"result","num_turns":1,"is_error":false}'
+            ;;
+    esac
+done
+"#;
+
+impl TestDir {
+    fn fake_talker(&self) -> String {
+        let path = self.0.path().join("bin").join("claude");
+        text(&write_program(&path, FAKE_TALKER))
+    }
+}
+
+/// What starts `program` as a conversation in `directory`.
+fn to_talk(program: &str, directory: &Path, args: &[&str]) -> CreateSession {
+    CreateSession {
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        cwd: text(directory),
+        size: GridSize::new(200, 6),
+        conversation: true,
+        trusted: true,
+        ..CreateSession::default()
+    }
+}
+
+impl TestClient {
+    fn converse(
+        &mut self,
+        session: &SessionId,
+        request: ConversationRequest,
+    ) -> Result<ConversationReply, ErrorReply> {
+        let request = ClientRequest::Conversation {
+            session: session.clone(),
+            request,
+        };
+        match self.request(request) {
+            ServerReply::Conversation(reply) => Ok(reply),
+            ServerReply::Error(error) => Err(error),
+            other => panic!("expected an answer, got {other:?}"),
+        }
+    }
+
+    /// The words of both sides, once the last of them are `last`.
+    fn words_until(&mut self, session: &SessionId, last: &str) -> Vec<String> {
+        let (mut run, mut seen) = (0, 0);
+        let mut known: Vec<Entry> = Vec::new();
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(Instant::now() < deadline, "never said: {last}; {known:?}");
+            let next = ConversationRequest::Next { run, seen };
+            let update = match self.converse(session, next) {
+                Ok(ConversationReply::Update(update)) => update,
+                other => panic!("expected what is new, got {other:?}"),
+            };
+            if update.whole {
+                known.clear();
+            }
+            (run, seen) = (update.run, update.number);
+            for entry in update.entries {
+                known.retain(|one| one.id != entry.id);
+                known.push(entry);
+            }
+            known.sort_by_key(|entry| entry.id);
+            let words = known.iter().filter_map(|entry| match &entry.what {
+                EntryKind::Said(said) => Some(format!("> {}", said.text)),
+                EntryKind::Words { text, .. } => Some(text.clone()),
+                EntryKind::Notice { kind, .. } => Some(format!("{kind:?}")),
+                _ => None,
+            });
+            let words: Vec<String> = words.collect();
+            if words.last().is_some_and(|said| said == last) {
+                return words;
+            }
+        }
+    }
+
+    fn say(&mut self, session: &SessionId, words: &str) {
+        let say = ConversationRequest::Say(Say {
+            key: words.to_owned(),
+            text: words.to_owned(),
+            pictures: Vec::new(),
+        });
+        assert_eq!(self.converse(session, say), Ok(ConversationReply::Ok));
+    }
+
+    fn switch(&mut self, session: &SessionId, conversation: bool) -> Result<SessionInfo, String> {
+        let switch = SwitchSession {
+            conversation,
+            start: StartSession {
+                size: GridSize::new(200, 6),
+                ..StartSession::default()
+            },
+            trusted: false,
+        };
+        let session = session.clone();
+        match self.request(ClientRequest::SwitchSession { session, switch }) {
+            ServerReply::Session(session) => Ok(*session),
+            ServerReply::Error(error) => Err(error.message),
+            other => panic!("expected the session, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_conversation_goes_on_after_its_host_and_its_daemon() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let program = directory.fake_talker();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let create = to_talk(&program, Path::new("/"), &["Hello there"]);
+    let session = client.try_create(create).expect("it starts");
+    assert!(session.conversation);
+    let id = session.id;
+    client.attach(&id);
+    let first = ["> Hello there", "Heard: Hello there"];
+    assert_eq!(client.words_until(&id, first[1]), first);
+    client.report(&id, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&id, Status::Done);
+
+    // What Gypaete tells an agent is said in the conversation.
+    client.expect_ok(ClientRequest::TellAgent {
+        session: id.clone(),
+        words: "Rename it".to_owned(),
+        besides: String::new(),
+    });
+    let words = client.words_until(&id, "Heard: Rename it");
+    assert_eq!(words.len(), 4, "{words:?}");
+
+    // A terminal has no conversation to ask for.
+    let plain = client.create("cat").id;
+    let next = ConversationRequest::Next { run: 0, seen: 0 };
+    assert!(client.converse(&plain, next).is_err());
+
+    drop(client);
+    directory.stop_everything(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let started = client.start_again(&id).expect("it starts again");
+    assert!(started.conversation);
+    client.attach(&id);
+    client.say(&id, "Again");
+    let words = client.words_until(&id, "Heard: Again");
+    assert_eq!(
+        words[..4].last().map(String::as_str),
+        Some("Heard: Rename it")
+    );
+    // Its first request is not made twice.
+    let hellos = words.iter().filter(|said| *said == "> Hello there").count();
+    assert_eq!(hellos, 1, "{words:?}");
+}
+
+#[test]
+fn an_agent_goes_from_its_terminal_to_a_conversation_and_back() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let program = directory.fake_talker();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let id = client
+        .create_agent(&program, &["--model", "opus", "Hello"], "")
+        .expect("it starts")
+        .id;
+    client.screen(&id, |screen| screen.row_text(0).starts_with("args: "));
+    let turn = |kind| AgentEvent::new(kind).conversation("bd1928a8");
+    client.report(&id, turn(AgentEventKind::TurnStarted));
+    client.status(&id, Status::Working);
+    // What it is at would be lost.
+    let refused = client.switch(&id, true).expect_err("it is at work");
+    assert!(refused.contains("at work"), "{refused}");
+    client.report(&id, turn(AgentEventKind::TurnEnded));
+    client.status(&id, Status::Done);
+    // Nobody said that its files can be trusted: it stays as it is.
+    let refused = client.switch(&id, true).expect_err("nobody said so");
+    assert!(refused.contains("trusted"), "{refused}");
+    assert!(client.list().iter().all(|info| !info.stopped));
+
+    let other = client.try_create(to_talk(&program, Path::new("/"), &[]));
+    let other = other.expect("it starts").id;
+    let switched = client.switch(&id, true).expect("it goes on");
+    assert!(switched.conversation && !switched.stopped);
+    client.attach(&id);
+    client.say(&id, "Go on");
+    let words = client.words_until(&id, "Heard: Go on");
+    assert_eq!(words, ["InTerminal", "> Go on", "Heard: Go on"]);
+
+    let switched = client.switch(&id, false).expect("it goes back");
+    assert!(!switched.conversation);
+    let screen = client.screen(&id, |screen| screen.text().contains("--resume bd1928a8"));
+    assert!(!screen.text().contains("--print"));
+
+    // Nothing was said in the other one: there is nothing to go on with,
+    // and it starts at once all the same.
+    client.switch(&other, false).expect("it goes on");
+    let screen = client.screen(&other, |screen| screen.text().contains("args: "));
+    assert!(!screen.text().contains("--resume"));
+}
+
+#[test]
+fn a_conversation_asks_whether_the_files_can_be_trusted_once_for_a_repository() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let program = directory.fake_talker();
+    let repository = directory.repository("app");
+    let mut client = directory.client();
+    client
+        .add_repository(&repository, "app")
+        .expect("it is added");
+    let untrusted = |worktree: Option<&str>| CreateSession {
+        trusted: false,
+        worktree: worktree.map(|name| branch("app", name)),
+        ..to_talk(&program, &repository, &[])
+    };
+    let refused = client.try_create(untrusted(None));
+    let refused = refused.expect_err("nobody said so");
+    assert_eq!(refused.code, ErrorCode::NotTrusted);
+    assert!(client.list().is_empty());
+    // Nor is a worktree made for nothing.
+    let refused = client.try_create(untrusted(Some("fix")));
+    assert_eq!(
+        refused.expect_err("nobody said so").code,
+        ErrorCode::NotTrusted
+    );
+    assert_eq!(client.worktrees("app").len(), 1);
+
+    let trusted = to_talk(&program, &repository, &[]);
+    client.try_create(trusted).expect("it starts");
+    let in_worktree = client.try_create(untrusted(Some("fix")));
+    assert_eq!(in_worktree.expect("it starts").worktree, "fix");
+
+    // Only an agent that can be talked to without its terminal is.
+    let codex = directory.fake_agent_named("codex");
+    let refused = client.try_create(to_talk(&codex, &repository, &[]));
+    assert_eq!(refused.expect_err("it cannot").code, ErrorCode::Invalid);
 }

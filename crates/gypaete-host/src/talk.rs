@@ -97,7 +97,9 @@ impl Talk {
         } else if went_on {
             talk.conversation.note(NoticeKind::StartedAgain, "");
         }
-        if !conversing.first.is_empty() {
+        // Once: what was asked already is not asked again in a conversation
+        // that the agent cannot take up.
+        if !conversing.first.is_empty() && !went_on {
             talk.conversation.asked(&ConversationRequest::Say(Say {
                 key: format!("first-{}", now_unix_ms()),
                 text: conversing.first.clone(),
