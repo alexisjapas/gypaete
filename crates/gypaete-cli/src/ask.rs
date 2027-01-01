@@ -17,7 +17,7 @@ Why it is asked, in a sentence or two.
 * Yes, only when several are merged together
 - No, find another way
 
-? A second question, only if it is needed with the first
+? A second question, only if it is worth asking by itself
 * What you recommend
 - Another way
 END
@@ -45,10 +45,18 @@ The user can always answer in their own words: no choice is needed for that.
                             answered, when it no longer needs to be: the
                             user reads why where it was
 
-Ask what is theirs to decide: what neither their request nor the repository
-settles, and without which the work would go another way. Decide the rest,
-and say so at the end. The command returns at once: end your turn then, or go
-on with what does not depend on the answer.
+Ask only what neither their request nor the repository settles, and that is
+  new           a feature or a behavior nobody asked for, a whole new screen,
+                another overall look
+  structuring   expensive to reverse, or others build on it
+  important     data, privacy, money, what they lose or can no longer do
+or what the repository says is theirs, such as accepting a decision record.
+The rest is yours to decide, in keeping with what is there: placement,
+wording, colors, order, names, defaults. Do not add it to a question that is
+worth asking: say at the end of your work the few that matter.
+
+The command returns at once: end your turn then, or go on with what does not
+depend on the answer.
 ";
 
 /// Reads what is asked, as [`HELP`] says it is written. The error says what

@@ -90,9 +90,8 @@ read (see CONTRIBUTING.md).
 - Few decisions need an ADR in `docs/adr/`: those that are expensive to
   reverse and are about security or privacy, a protocol or a data format, how
   the processes are put together, or a dependency that is hard to replace.
-  When in doubt, write none. How the window looks and behaves needs none: the
-  owner chooses on a drawing or in a sentence, `docs/guide.md` says what it
-  does, and the commit message says why.
+  When in doubt, write none. How the window looks and behaves needs none:
+  `docs/guide.md` says what it does, and the commit message says why.
 - A decision of that kind that contradicts an accepted ADR needs a new ADR
   that supersedes it. When what is replaced would need none today, write no
   new one: mark the old one `Deprecated`, with the date and what replaced it
@@ -102,6 +101,10 @@ read (see CONTRIBUTING.md).
   lines what it changes for them, what you recommend and what happens if they
   refuse, so that they can decide without reading the document. Without that
   command, put the same in your answer.
+- The details of how the window looks and behaves are yours to decide, in
+  keeping with what is there. The owner chooses, on a drawing or in a sentence,
+  a whole new screen, a change of the overall look, and a behavior nobody asked
+  for.
 - Do not state a measurement, a compatibility claim or a feature in the docs
   unless it exists and you verified it. Mark planned things as planned.
 - `README.md` is the first screen for someone who does not know Gypaete: keep it

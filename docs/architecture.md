@@ -1743,9 +1743,10 @@ command line, and from the window for what is said at the end:
   held again by the next. A session has five open at most. Any program of a
   session can ask; only Claude Code is told of the command as its conversation
   starts, and only it can be given an answer. In three tries on a throwaway
-  repository, Claude Code asked nothing for a plain task. For one that needed
-  a decision it asked once by itself, and once only after the user said that
-  the decision was theirs. It was then given the answer, and went on with it.
+  repository, with what it was told before 2027, Claude Code asked nothing for
+  a plain task. For one that needed a decision it asked once by itself, and
+  once only after the user said that the decision was theirs. It was then given
+  the answer, and went on with it.
 - **What agents explain**
   ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   `gypaete tell "<title>"`, typed by an agent in its session, reads an
