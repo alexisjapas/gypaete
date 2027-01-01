@@ -2,7 +2,7 @@
 //! inside the test. What matters is that only who read the code is asked
 //! about, and that a phone lets nobody in.
 
-use gypaete_client::{LinkStatus, Pairing, PairingNews, ask_link};
+use gypaete_client::{ClientError, LinkStatus, Pairing, PairingNews, ask_link};
 use gypaete_link::PhoneLink;
 
 use super::*;
@@ -296,17 +296,21 @@ fn a_phone_that_goes_to_the_computer_at_once_is_let_in() {
     let desktop = Computer::new("phone-at-once", "desktop");
     let phone = Phone::new("phone-at-once", "127.0.0.1");
     let name = name_of(&desktop);
-    let socket = phone.root.join("run/computers").join(&name);
+    let runtime = phone.runtime();
     thread::scope(|scope| {
         let reached = scope.spawn(|| {
             let since = Instant::now();
-            while since.elapsed() < PATIENCE {
-                if socket.exists() {
-                    return phone.connect_to(&name).map(drop);
+            loop {
+                let program = Path::new("");
+                match Client::connect_to_computer(&runtime, &name, program, "a phone", |_| {}) {
+                    // Its socket is not there yet. Any other refusal is one
+                    // of the computer.
+                    Err(ClientError::NoSuchComputer(_)) if since.elapsed() < PATIENCE => {
+                        thread::yield_now();
+                    }
+                    reached => return reached.map(drop).map_err(|error| report(&error)),
                 }
-                thread::yield_now();
             }
-            Err("the computer never came in the list".to_owned())
         });
         pair_phone(&desktop, &phone);
         reached.join().expect("no panic").expect("let in at once");
