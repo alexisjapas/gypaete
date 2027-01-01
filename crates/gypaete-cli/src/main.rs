@@ -1307,8 +1307,8 @@ fn place(session: &SessionInfo, home: &str) -> String {
 }
 
 /// The worktrees, one per line, with the sessions that were started in
-/// each. The last column, what is ready to be merged, is only there when
-/// something is or was.
+/// each. The last column, what is ready to be merged or was left there, is
+/// only there when it says something.
 fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &str) -> String {
     let or_dash = |text: &str| {
         if text.is_empty() {
@@ -1360,13 +1360,7 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
                 .unwrap_or_default(),
         ]
     }));
-    if worktrees.iter().any(|worktree| {
-        worktree.readiness.is_some()
-            || worktree.remains.is_some()
-            || worktree.update.is_some()
-            || worktree.together.is_some()
-            || parted_in_words(&worktree.mains).is_some()
-    }) {
+    if rows[1..].iter().any(|[.., state]| !state.is_empty()) {
         columns(&rows)
     } else {
         let rows: Vec<[String; 5]> = rows
