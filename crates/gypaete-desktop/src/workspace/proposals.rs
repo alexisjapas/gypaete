@@ -55,6 +55,13 @@ impl Reason {
     }
 }
 
+/// Who is on the topic of a proposal already, for the user to know before they
+/// start a second agent on it.
+fn on_its_topic(proposal: &Proposal) -> Option<String> {
+    let (topic, who) = (&proposal.topic, &proposal.taken_by);
+    (!who.is_empty()).then(|| format!("On the topic {topic} already: {who}"))
+}
+
 /// The beginning of a message, on one line. `None` when that would be all
 /// of it.
 fn beginning(message: &str) -> Option<String> {
@@ -230,7 +237,12 @@ impl Workspace {
                                     .truncate()
                                     .font_weight(FontWeight::BOLD)
                                     .child(SharedString::from(proposal.summary.clone())),
-                            ),
+                            )
+                            .children(on_its_topic(proposal).map(|who| {
+                                small(who)
+                                    .text_color(colors.dim)
+                                    .named(&self.drawn, || "proposal-beside".to_owned())
+                            })),
                     )
                     .child(answers.max_w_full().ml_auto()),
             )

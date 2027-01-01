@@ -408,11 +408,39 @@ fn agents_are_seen_at_work_on_their_topics() {
     assert!(program.ends_with("claude") && dashes == "--");
     assert!(request.contains("What is next") && request.contains(".gypaete/topics/next.md"));
     show(&mut harness, "topics-start", WIDE_AND_NARROW);
-    harness.press("enter");
+    // It is on that topic whatever the user calls its worktree.
+    harness.press("p l a n enter");
     harness.wait_for_window("it is started in its worktree", |window| {
         let mut tabs = window.sessions.iter();
-        tabs.any(|tab| tab.worktree == "next" && tab.args.iter().any(|arg| arg == "--"))
+        tabs.any(|tab| tab.worktree == "plan" && tab.args.iter().any(|arg| arg == "--"))
     });
+    open_the_page(&mut harness, "app");
+    let there = harness.act_for(|window| {
+        let mut tabs = window.sessions.iter();
+        let tab = tabs.find(|tab| tab.worktree == "plan");
+        tab.expect("it is there").id.clone()
+    });
+    turn(&mut harness, &there, None);
+    wait_until_it_says(&mut harness, "next", "An agent is on it");
+
+    // A second one on that topic is proposed on purpose only, and says so.
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect");
+    let proposal = |beside| Proposal {
+        name: "ahead".to_owned(),
+        summary: "Say what comes after".to_owned(),
+        message: "Only what comes after.".to_owned(),
+        topic: "next".to_owned(),
+        beside,
+        ..Proposal::default()
+    };
+    client.propose(&agent, proposal(false)).expect_err("taken");
+    client.propose(&agent, proposal(true)).expect("proposed");
+    harness.act(|window, w, cx| window.select(agent.clone(), w, cx));
+    harness.wait_for_window("the user sees who is on it", |window| {
+        window.drawn.at("proposal-beside").is_some()
+    });
+    show(&mut harness, "proposal-beside", WIDE_AND_NARROW);
 }
 
 /// The whole page, as high as it is.

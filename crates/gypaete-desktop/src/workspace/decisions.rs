@@ -998,7 +998,9 @@ impl Workspace {
         };
         let branch = self.branch_for(&repository, &decision);
         let request = replies::request(&decision, choice, &words);
-        let prompt = WorktreePrompt::new(repository.clone(), runs, &branch).asking(request.clone());
+        let prompt = WorktreePrompt::new(repository.clone(), runs, &branch)
+            .asking(request.clone())
+            .on_topic(decision.topic.clone());
         self.prompt = None;
         self.renaming = None;
         self.said = None;

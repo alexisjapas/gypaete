@@ -140,6 +140,8 @@ pub(crate) struct WorktreePrompt {
     pub(crate) runs: Runs,
     /// What its agent is asked as it starts; empty for nothing.
     pub(crate) request: String,
+    /// The topic that agent is for, by its name; empty for none.
+    pub(crate) topic: String,
     shown: Shown,
     line: Line,
     /// The line is the name that was proposed, as it was.
@@ -170,6 +172,7 @@ impl WorktreePrompt {
             repository,
             runs,
             request: String::new(),
+            topic: String::new(),
             shown: Shown::default(),
             line: Line::holding(proposed),
             untouched: !proposed.is_empty(),
@@ -179,6 +182,11 @@ impl WorktreePrompt {
     /// The same, for an agent that is asked something as it starts.
     pub(crate) fn asking(self, request: String) -> Self {
         Self { request, ..self }
+    }
+
+    /// The same, for an agent that is started on a topic.
+    pub(crate) fn on_topic(self, topic: String) -> Self {
+        Self { topic, ..self }
     }
 
     /// Where the request is scrolled to.
