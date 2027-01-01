@@ -420,7 +420,8 @@ impl Workspace {
 
     /// How many questions of a project wait for an answer.
     pub(super) fn asked_in(&self, repository: &str) -> usize {
-        self.open_questions_where(|question| question.repository == repository)
+        let shown = self.others.shown_as(repository);
+        self.open_questions_where(|question| self.others.shown_as(&question.repository) == shown)
     }
 
     /// The questions that wait for an answer in a place, the oldest first.

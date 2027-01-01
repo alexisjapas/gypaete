@@ -9,6 +9,9 @@
 //! the place is elsewhere it folds, but not while the pointer is over the
 //! list: no line moves from under it.
 //!
+//! A repository that several computers have is one here, under the name it is
+//! shown by: it is active when it is on any of them, and folds whole.
+//!
 //! None of this is the list folded to its marks, nor is it kept: each window
 //! starts with what is active.
 
@@ -21,6 +24,7 @@ use gypaete_client::SessionInfo;
 use super::look::{Look, Tip, small, touched};
 use super::project::name_shown;
 use super::{End, Workspace};
+use crate::computers::bare;
 use crate::drawn::Named as _;
 use crate::marks::{self, MARK};
 use crate::places::{self, Place};
@@ -117,10 +121,13 @@ impl Workspace {
     /// Whether a session runs in a repository, in its main working tree or
     /// in a worktree, or something there waits for the user: a question, or
     /// a worktree that is ready to be merged. Those that are only stopped do
-    /// not count.
+    /// not count. It is asked of every computer that has the repository.
     pub(super) fn is_active(&self, repository: &str) -> bool {
+        let shown = self.others.shown_as(repository);
         let runs = self.sessions.iter().any(|session| {
-            session.repository == repository && !session.stopped && session.exit.is_none()
+            self.others.shown_as(&session.repository) == shown
+                && !session.stopped
+                && session.exit.is_none()
         });
         runs || self.asked_in(repository) > 0
             || self
@@ -130,7 +137,12 @@ impl Workspace {
     }
 
     pub(crate) fn is_folded(&self, repository: &str) -> bool {
-        !repository.is_empty() && self.folds.is_folded(repository, self.is_active(repository))
+        // What is in no repository has no name that folds it.
+        if bare(repository).is_empty() {
+            return false;
+        }
+        let shown = self.others.shown_as(repository);
+        self.folds.is_folded(shown, self.is_active(shown))
     }
 
     /// Done before the window is drawn: it follows the events it draws.
@@ -138,19 +150,20 @@ impl Workspace {
         let mut active: HashMap<String, bool> = HashMap::new();
         for repository in places::repositories(&self.worktrees)
             .into_iter()
-            .map(str::to_owned)
             .chain(
                 self.sessions
                     .iter()
-                    .map(|session| session.repository.clone()),
+                    .map(|session| session.repository.as_str()),
             )
+            .map(|repository| self.others.shown_as(repository).to_owned())
         {
             if let Entry::Vacant(vacant) = active.entry(repository) {
                 let is = self.is_active(vacant.key());
                 vacant.insert(is);
             }
         }
-        let shown = self.place.clone();
+        let repository = self.others.shown_as(&self.place.repository);
+        let shown = Place::new(repository, &self.place.worktree);
         self.folds.look(&shown, |repository| {
             active.get(repository).copied().unwrap_or(false)
         });
@@ -158,8 +171,9 @@ impl Workspace {
 
     /// Folds a repository, or unfolds it.
     pub(crate) fn fold(&mut self, repository: &str, cx: &mut Context<Self>) {
-        let active = self.is_active(repository);
-        self.folds.toggle(repository, active);
+        let shown = self.others.shown_as(repository);
+        let active = self.is_active(shown);
+        self.folds.toggle(shown, active);
         cx.notify();
     }
 
@@ -178,18 +192,19 @@ impl Workspace {
         }))
     }
 
-    /// The places of a repository: its working trees, and those only a
-    /// session tells of.
+    /// The places of a repository on every computer that has it: its working
+    /// trees, and those only a session tells of.
     fn places_of(&self, repository: &str) -> Vec<Place> {
+        let shown = self.others.shown_as(repository);
         let mut places: Vec<Place> = self
             .worktrees
             .iter()
-            .filter(|worktree| worktree.repository == repository)
+            .filter(|worktree| self.others.shown_as(&worktree.repository) == shown)
             .map(Place::of_worktree)
             .collect();
         for session in &self.sessions {
             let place = Place::of(session);
-            if session.repository == repository && !places.contains(&place) {
+            if self.others.shown_as(&session.repository) == shown && !places.contains(&place) {
                 places.push(place);
             }
         }

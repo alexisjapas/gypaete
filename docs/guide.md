@@ -208,7 +208,8 @@ by side.
   It is told by Claude Code only: another agent is shown as at work.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
-  be merged. Beside its name are how many working trees it hides and, if you
+  be merged. One that two computers have is active when it is on either, and
+  folds whole. Beside its name are how many working trees it hides and, if you
   folded it while an agent works or waits there, that agent's mark. Its `+`
   stays. A click on the small arrow before its name folds or unfolds it. What
   you choose lasts until

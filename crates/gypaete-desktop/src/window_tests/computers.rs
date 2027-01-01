@@ -1684,12 +1684,29 @@ fn the_main_working_tree_of_the_other_computer_is_there_once_it_answers() {
         };
         client.create_session(create).expect("it starts");
     };
-    work_on(&here, "search");
     desktop.say(true, 1, true);
     harness.wait_for_window("the other computer answers", |window| {
         window.answers("desktop/app")
     });
     let main = Place::new("desktop/app", "");
+    let its_line = "place:desktop/app/";
+    let is_drawn = |harness: &mut Harness, part: &str| {
+        harness.act_for(|window| window.drawn.at(part).is_some())
+    };
+
+    // Nothing is active on either: the repository is folded with both, and
+    // its sign shows both, then folds them again.
+    harness.draw();
+    assert!(!is_drawn(&mut harness, "place:app/") && !is_drawn(&mut harness, its_line));
+    harness.click_on("fold:app");
+    harness.part("place:app/");
+    harness.part(its_line);
+    harness.click_on("fold:app");
+    harness.draw();
+    assert!(!is_drawn(&mut harness, "place:app/") && !is_drawn(&mut harness, its_line));
+
+    // Something is active here only: that shows both too.
+    work_on(&here, "search");
     let places = |harness: &mut Harness| crate::places::places(&harness.rows());
     harness.wait_for_window("the worktree here is listed", |window| {
         window.worktrees.iter().any(|known| known.name == "search")
@@ -1703,6 +1720,7 @@ fn the_main_working_tree_of_the_other_computer_is_there_once_it_answers() {
             main.clone(),
         ]
     );
+    harness.part(its_line);
 
     // Its worktrees are under it.
     work_on(&desktop.client, "invoices");
