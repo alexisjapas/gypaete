@@ -3128,6 +3128,7 @@ dependencies = [
  "gypaete-client",
  "gypaete-daemon",
  "gypaete-eye",
+ "gypaete-link",
  "gypaete-marble",
  "gypaete-proto",
  "gypaete-term",

@@ -1,7 +1,7 @@
 # A client for the phone
 
 - Kind: feature
-- Stage: design
+- Stage: trial
 - Meant to last: yes
 - Theme: Away from the desk
 - Needs: all-projects, other-computers
@@ -11,10 +11,12 @@ that is fast and fluid. The computer stays the main cockpit.
 
 ## Steps
 
-- [ ] A client that shares its core with the others (ADR-0008)
-- [ ] Pairing by QR code
-- [ ] The status of the agents, and their terminals
-- [ ] Answer an agent that waits
+- [x] A client that shares its core with the others (ADR-0008)
+- [x] Pairing by QR code
+- [x] The status of the agents, and their terminals
+- [x] Answer an agent that waits
+- [ ] A build that Nix reproduces (ADR-0008)
+- [ ] Used on a real phone, away from home
 
 ## What is decided
 
@@ -28,7 +30,12 @@ By the owner, on 2026-12-31:
   own over the same core (ADR-0008).
 - It works away from home, simply.
 
-## What it waits for
+## Where it stands
 
-The page of a project, the topics and the home of all projects come before it,
-and so does the connection away from home. Nothing of the client is built.
+The application is there, tried on an emulator with Android 16. It is paired by a
+code it reads (ADR-0070, proposed). Permissions are answered in the terminal of
+the agent, where the command is shown whole. A merge is offered for what was
+reviewed with nothing left open, and pushes nothing.
+
+Notifications while the application is not on the screen are not there: they
+need the push service of Google, and come after this milestone.

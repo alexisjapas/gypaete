@@ -32,7 +32,8 @@ confidence-threshold = 0.9
 
 # MPL-2.0 is copyleft per file: using these crates unmodified puts no
 # obligation on our own code. Each one is named so that a new MPL dependency
-# is a decision, not an accident. All three come with GPUI.
+# is a decision, not an accident. The first three come with GPUI, the others
+# are UniFFI, which the client for the phone is built on (ADR 0008).
 [[licenses.exceptions]]
 crate = "cbindgen" # build-time tool of GPUI's Apple backend
 allow = ["MPL-2.0"]
@@ -43,6 +44,30 @@ allow = ["MPL-2.0"]
 
 [[licenses.exceptions]]
 crate = "option-ext" # via `dirs`
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_core"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_internal_macros"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_macros"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_meta"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "uniffi_pipeline"
 allow = ["MPL-2.0"]
 
 # The Unlicense gives a work to the public domain, and asks nothing of who

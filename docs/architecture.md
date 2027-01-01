@@ -293,9 +293,14 @@ the program.
   what moves in the window stops the blink too: the icon reads it when it is
   about to blink, and once it finds it off it waits for the next thing that
   happens to it rather than for another time.
-- **Android**, planned: a Kotlin and Jetpack Compose application on top of the
-  shared Rust client core
-  ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
+- **Android** (`phone/`, **exists today**): a Kotlin and Jetpack Compose
+  application on top of the shared Rust client core
+  ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)). Kotlin draws
+  and passes on what is pressed. The crate `gypaete-phone`, which it loads as a
+  library, follows the computers, says what waits, and holds the emulation of
+  the terminal that is shown, of which it gives the rows that changed. The
+  link runs in the same process, and only while the application is seen
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 - **CLI** (`gypaete`, **exists today**): `list`, `new`, `attach` and `close`
   for sessions, `repo` and `worktree` for repositories and their worktrees,
   `ready` for an agent to say that its worktree can be merged.
@@ -452,8 +457,9 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   and each merges into its own main branch, the two following each other
   over the link
   ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
-  [Main branches of two computers](#main-branches-of-two-computers)). The
-  phone is planned.
+  [Main branches of two computers](#main-branches-of-two-computers)). A phone
+  does the same with a link inside its application
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that
@@ -2554,11 +2560,15 @@ repository, and nothing under a `.git` is one.
   direct connection cannot be established, relay servers forward the encrypted
   traffic without being able to read it. No Gypaete-operated service is
   involved.
-- **Pairing.** The desktop shows a QR code that contains the daemon's public
-  identity and a single-use secret with a short lifetime. The phone scans it,
-  connects, and presents the secret together with its own public key, which the
-  daemon records. Later connections are authorized by that key alone. Paired
-  devices can be listed and revoked.
+- **Pairing a phone** (**exists today**). The computer shows a QR code that
+  contains its public key, its addresses, its relay if it uses one, and a secret
+  that serves once and lasts two minutes. The phone scans it, connects, and
+  presents the secret. Both show six digits, and the user says on the computer
+  that they are the same. Later connections are authorized by the key of the
+  phone alone. While the code is shown, an unknown key that comes through the
+  relay is heard for a pairing, with the secret only. Phones are listed and
+  forgotten as computers are
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 - **What a paired device can do.** It can type into terminals, so it is
   equivalent to shell access as the user on that machine. A pairing code must
   be treated like a private SSH key until it expires.
@@ -2576,7 +2586,8 @@ repository, and nothing under a `.git` is one.
 | `gypaete-proto` | Wire protocol: messages, framing, handshake, frames of a screen, and where a daemon keeps its files. | Exists today |
 | `gypaete-host` | The session host, as a library. | Exists today |
 | `gypaete-daemon` | The daemon, as a library. | Exists today (session registry, repositories and worktrees) |
-| `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
+| `gypaete-client` | Shared client core: connection, protocol, state sync. The phone uses it through `gypaete-phone`. | Exists today |
+| `gypaete-phone` | What the application for the phone is built on: the link and the client core behind a few calls, exported to Kotlin through UniFFI. | Exists today, for Android |
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |

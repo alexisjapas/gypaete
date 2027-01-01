@@ -217,6 +217,28 @@ What to know:
 It is called "dev" to keep it apart from an installed version, which does
 not exist yet.
 
+### The application for Android
+
+It is in `phone/`, in Kotlin, over the crate `gypaete-phone`. Its tools are in a
+shell of their own, which downloads the SDK and the NDK of Android, several GB,
+the first time. Using them is accepting the terms of Google for its SDK.
+
+```sh
+nix develop path:.#android
+build-phone              # for phones; the last line is where the .apk is
+build-phone --debug --here   # quicker, for an emulator of this computer
+run-phone                # puts it on the phone that is plugged in, and opens it
+```
+
+The phone needs "USB debugging", in its developer options. The application is
+signed with a key that Gradle makes on your computer: one built on another
+computer does not replace it, and has to be uninstalled first, which loses the
+pairings.
+
+Gradle downloads the libraries of the application: this build is not part of
+`nix flake check`. That one builds and tests `gypaete-phone`, which has all that
+is not drawing. After a change to what it exports, build the application too.
+
 ## Conventions
 
 ### Commits

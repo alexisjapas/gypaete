@@ -1703,6 +1703,11 @@ fn a_phone_is_paired_from_the_page_and_listed_apart() {
         assert!(window.is_a_phone("Pixel-9"));
     });
     harness.click_on("pairing-cancel");
+    // The link opens its port again, for the relay it is to use from now on.
+    harness.wait_for_window("it lets the phone in", |window| {
+        let link = window.others.link.as_ref();
+        link.is_some_and(|link| link.accepting && link.trouble.is_none())
+    });
     harness.picture("computers-phone");
     drop(phone);
 }
