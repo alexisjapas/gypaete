@@ -16,7 +16,7 @@ use super::beside::SideEdge;
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::tabs::TAB_WIDTH;
-use super::{ListEdge, Said, Workspace};
+use super::{ListEdge, ROUND, Said, TURN, Workspace};
 use crate::gaze::Gaze;
 use crate::marble::{LIST, marble};
 use crate::marks::{self, MARK};
@@ -76,6 +76,8 @@ pub(super) struct Look {
     pub(super) folded: bool,
     /// How far what turns is, from 0 to 1.
     pub(super) turn: f32,
+    /// How far round a card its light is, from 0 to 1.
+    pub(super) round: f32,
 }
 
 /// What is said of something while the pointer rests on it.
@@ -498,6 +500,13 @@ impl Workspace {
     pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
         let theme = theme::current(cx);
         let settings = settings::current(cx);
+        let part_of = |round| {
+            if settings.animations {
+                self.part_of(round, cx)
+            } else {
+                0.
+            }
+        };
         Look {
             theme,
             colors: theme.colors(),
@@ -505,11 +514,8 @@ impl Workspace {
             folded: self.panel.is_folded(),
             around: Around::of(window, settings.frame, cx),
             moves: settings.animations,
-            turn: if settings.animations {
-                self.turn(cx)
-            } else {
-                0.
-            },
+            turn: part_of(TURN),
+            round: part_of(ROUND),
         }
     }
 }

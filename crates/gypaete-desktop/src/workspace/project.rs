@@ -21,6 +21,7 @@
 
 mod graph;
 mod home;
+mod light;
 mod setup;
 mod several;
 mod topics;

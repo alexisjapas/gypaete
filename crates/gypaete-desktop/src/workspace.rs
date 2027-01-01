@@ -127,6 +127,10 @@ pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 const TURN: Duration = Duration::from_millis(1900);
 const TURN_STEP: Duration = Duration::from_millis(50);
 
+/// How long the light takes to go round the card of a topic an agent works on:
+/// slow, as several of them can be side by side for hours.
+const ROUND: Duration = Duration::from_secs(6);
+
 /// How long after it changed how the window is is written for the next one.
 const WRITTEN_AFTER: Duration = Duration::from_millis(500);
 
@@ -1040,10 +1044,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// How far what turns is, from 0 to 1.
-    fn turn(&self, cx: &App) -> f32 {
+    /// How far something is that starts again every `round`, from 0 to 1.
+    fn part_of(&self, round: Duration, cx: &App) -> f32 {
         let since = cx.background_executor().now().duration_since(self.opened);
-        let turns = since.as_secs_f64() / TURN.as_secs_f64();
+        let turns = since.as_secs_f64() / round.as_secs_f64();
         turns.fract() as f32
     }
 
