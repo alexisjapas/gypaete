@@ -86,6 +86,7 @@ let
     task=assembleRelease
     if [ $kind = debug ]; then task=assembleDebug; fi
     gradle --project-dir phone --project-cache-dir "$GYPAETE_PHONE_BUILD/cache" \
+      "-Pkotlin.project.persistent.dir=$GYPAETE_PHONE_BUILD/kotlin" \
       --quiet --console plain "$task"
     echo "$GYPAETE_PHONE_BUILD/gradle/app/outputs/apk/$kind/app-$kind.apk"
   '';

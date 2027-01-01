@@ -300,12 +300,7 @@ impl Workspace {
         );
     }
 
-    fn start_pairing(
-        &mut self,
-        begins: Begins,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_pairing(&mut self, begins: Begins, window: &mut Window, cx: &mut Context<Self>) {
         let (sender, news) = async_channel::unbounded();
         let directory = self.connector.runtime_dir.clone();
         let step = match &begins {
@@ -818,11 +813,16 @@ impl Workspace {
         let name = name.to_owned();
         let connect = disconnected.then(|| {
             let name = name.clone();
-            button(ElementId::from((ElementId::from(id), "connect")), "Connect", false, look)
-                .named(&self.drawn, || format!("connect-computer:{name}"))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.disconnect_other_computer(name.clone(), false, window, cx);
-                }))
+            button(
+                ElementId::from((ElementId::from(id), "connect")),
+                "Connect",
+                false,
+                look,
+            )
+            .named(&self.drawn, || format!("connect-computer:{name}"))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.disconnect_other_computer(name.clone(), false, window, cx);
+            }))
         });
         let dot = div()
             .flex_shrink_0()
@@ -942,7 +942,11 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let how = match (phone.disconnected, phone.is_connected(), phone.through_relay) {
+        let how = match (
+            phone.disconnected,
+            phone.is_connected(),
+            phone.through_relay,
+        ) {
             (true, ..) => "Disconnected here",
             (_, true, Some(true)) => "Connected through a relay",
             (_, true, Some(false)) => "Connected directly",
@@ -1361,7 +1365,9 @@ fn phone_code(code: QrCode) -> impl IntoElement {
                 let at = bounds.size.width.as_f32() * scale * units as f32 / all as f32;
                 gpui::px(at.round() / scale)
             };
-            let origin = bounds.origin.map(|at| gpui::px((at.as_f32() * scale).round() / scale));
+            let origin = bounds
+                .origin
+                .map(|at| gpui::px((at.as_f32() * scale).round() / scale));
             for y in 0..code.side() {
                 for x in (0..code.side()).filter(|x| code.is_dark(*x, y)) {
                     let (left, top) = (x + QrCode::MARGIN, y + QrCode::MARGIN);

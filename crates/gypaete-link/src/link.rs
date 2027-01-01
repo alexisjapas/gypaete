@@ -1129,9 +1129,7 @@ impl Link {
         self.bump();
         // The address that worked is kept, first, when this computer dialed:
         // one the other dialed from says nothing of where it accepts.
-        let worked = (way == Way::Out)
-            .then(|| address_of(&connection))
-            .flatten();
+        let worked = (way == Way::Out).then(|| address_of(&connection)).flatten();
         tokio::spawn(async move {
             let files = link.files.clone();
             // One that connects again and again is written down once.
