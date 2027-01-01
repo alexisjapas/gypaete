@@ -1392,7 +1392,7 @@ fn computer_in_words(other: &Other, offline: bool) -> String {
     if offline {
         return "Offline".to_owned();
     }
-    if other.status.is_connected() {
+    if other.status.is_connected() && !other.hung_up() {
         return match other.status.through_relay {
             Some(true) => "Connected through a relay",
             Some(false) => "Connected directly",

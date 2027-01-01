@@ -1009,7 +1009,10 @@ Once they are paired, the window of each shows the other too:
   repository only the other has is shown with its name beside.
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
-  its own computer, into the main branch there.
+  its own computer, into the main branch there, whichever window asks: when its
+  tests have to run first, they run there, and this window shows them, what
+  comes of them, and "Merge", "Cancel" or "Ask an agent to fix it" as for its
+  own. Several are merged at once from the window of their computer only.
 - The main branches of a repository that both have follow each other while
   the two are connected: what is merged on one is there on the other a moment
   later, and nothing goes through a forge. When both merged while they were
@@ -1033,7 +1036,9 @@ Once they are paired, the window of each shows the other too:
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
   in italics. It is asked again when the link hears of it or starts again,
-  when it connects to this one, or when you click on something of it.
+  when it connects to this one, or when you click on something of it. When it
+  hangs up as it is asked what it has, the window says so: the Gypaete of the
+  two are then most likely too far apart, and both need the same.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of

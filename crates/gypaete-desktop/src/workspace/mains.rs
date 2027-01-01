@@ -204,7 +204,8 @@ impl Workspace {
                 }
                 // The daemon says that its worktrees changed: asked without
                 // waiting to be told.
-                this.list_worktrees(window, cx);
+                let computer = this.computer_of(&place.repository);
+                this.list_worktrees_of(computer, window, cx);
             });
         })
         .detach();

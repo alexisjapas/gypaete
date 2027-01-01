@@ -57,6 +57,10 @@ pub(crate) struct Other {
     events: Option<Task<()>>,
     /// How its daemon named itself when it last answered.
     pub(crate) software: Option<String>,
+    /// Its daemon did not tell its worktrees the last time it answered: when
+    /// the connection is lost with that, the two most likely do not
+    /// understand each other.
+    unlisted: bool,
 }
 
 impl Other {
@@ -79,7 +83,14 @@ impl Other {
             listing_agents: Listing::default(),
             events: None,
             software: None,
+            unlisted: false,
         }
+    }
+
+    /// Whether it hung up when it was asked what it has, rather than not
+    /// being there.
+    pub(crate) fn hung_up(&self) -> bool {
+        self.unlisted && !self.answers()
     }
 
     /// The version of Gypaete its daemon had when it last answered.
@@ -210,8 +221,8 @@ pub(super) struct Reached {
     client: Client,
     events: async_channel::Receiver<ClientEvent>,
     sessions: Vec<SessionInfo>,
-    worktrees: Vec<WorktreeInfo>,
-    repositories: Vec<RepositoryInfo>,
+    /// Its worktrees and its repositories, unless it did not tell them.
+    listed: Option<(Vec<WorktreeInfo>, Vec<RepositoryInfo>)>,
     questions: QuestionList,
     agents: Vec<AgentInfo>,
 }
@@ -232,7 +243,10 @@ fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, Cl
         on_event,
     )?;
     let daemons = Daemons::new(None, vec![(computer.clone(), Some(client.clone()))]);
-    let (worktrees, repositories) = daemons.list(&computer).unwrap_or_default();
+    let listed = daemons.list(&computer).map_err(|error| {
+        let name = computer.name().unwrap_or_default();
+        log::warn!("{name} did not tell its worktrees: {}", describe(&error));
+    });
     let questions = daemons.list_questions(&computer).unwrap_or_default();
     let agents = daemons.list_agents(&computer, "").unwrap_or_default();
     Ok(Reached {
@@ -240,8 +254,7 @@ fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, Cl
         client,
         events,
         sessions,
-        worktrees,
-        repositories,
+        listed: listed.ok(),
         questions,
         agents,
     })
@@ -502,8 +515,7 @@ impl Workspace {
             client,
             events,
             sessions,
-            worktrees,
-            repositories,
+            listed,
             questions,
             agents,
         } = reached;
@@ -517,6 +529,7 @@ impl Workspace {
             other.dropped = false;
             other.reached = true;
             other.trouble = None;
+            other.unlisted = listed.is_none();
             other.agents = agents;
             other.questions = questions;
         }
@@ -535,7 +548,14 @@ impl Workspace {
         self.sessions
             .retain(|known| computer_of(known.id.as_str()) != Some(&name));
         self.sessions.extend(sessions);
-        self.take_worktrees(&computer, worktrees, repositories, window, cx);
+        // Each has its tab from here on, whether anything happens in it or not.
+        places::arrange(&mut self.sessions, &self.worktrees);
+        self.tidy_pages();
+        // What it listed before is still the best that is known, when it does
+        // not tell.
+        if let Some((worktrees, repositories)) = listed {
+            self.take_worktrees(&computer, worktrees, repositories, window, cx);
+        }
         self.refresh_home_of(computer.name(), window, cx);
         self.read_decisions_on(computer.name(), window, cx);
         self.reconnect_views(&computer, window, cx);
@@ -599,10 +619,12 @@ impl Workspace {
             other.listing = Listing::default();
             other.listing_questions = Listing::default();
             other.listing_agents = Listing::default();
-            other.trouble = Some(format!(
-                "{} does not answer",
-                computer.name().unwrap_or_default()
-            ));
+            let name = computer.name().unwrap_or_default();
+            other.trouble = Some(if other.hung_up() {
+                format!("{name} hung up when it was asked what it has")
+            } else {
+                format!("{name} does not answer")
+            });
         }
         if again {
             self.reach(computer.clone(), window, cx);
@@ -681,7 +703,7 @@ impl Workspace {
     }
 
     /// Asks another computer again for its worktrees and repositories.
-    pub(super) fn list_worktrees_of(
+    pub(crate) fn list_worktrees_of(
         &mut self,
         computer: Computer,
         window: &mut Window,
@@ -709,6 +731,9 @@ impl Workspace {
                     .is_some_and(|other| other.listing.ends());
                 match listed {
                     Ok((worktrees, repositories)) => {
+                        if let Some(other) = this.others.of_mut(&name) {
+                            other.unlisted = false;
+                        }
                         this.take_worktrees(&computer, worktrees, repositories, window, cx);
                     }
                     Err(error) => {

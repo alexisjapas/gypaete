@@ -639,7 +639,14 @@ impl Workspace {
         {
             return false;
         }
+        // That of another computer may have no line: this one's stands for it.
         let main = Place::new(&self.place.repository, "");
+        let has_a_line = places::places(&self.rows()).contains(&main);
+        let main = if has_a_line {
+            main
+        } else {
+            Place::new(self.others.shown_as(&main.repository), "")
+        };
         self.place = if self.worktree(&main).is_some() {
             main
         } else {
@@ -712,10 +719,9 @@ impl Workspace {
             ClientEvent::UsageChanged => {}
             // Followed by the daemons, and never asked for here.
             ClientEvent::MainsChanged(_) => {}
-            ClientEvent::MergedTogether(merged) => {
-                if here {
-                    self.were_merged(&merged, cx);
-                }
+            ClientEvent::MergedTogether(mut merged) => {
+                merged.repository = computer.named(&merged.repository);
+                self.were_merged(&merged, cx);
                 self.list_worktrees_of(computer.clone(), window, cx);
             }
             ClientEvent::SessionAdded(mut info) | ClientEvent::SessionChanged(mut info) => {
@@ -1134,7 +1140,8 @@ impl Workspace {
                     cx.quit();
                 }
                 // It may be that its directory is gone.
-                self.list_worktrees(window, cx);
+                let computer = self.computer_of(&self.place.repository);
+                self.list_worktrees_of(computer, window, cx);
             }
             ViewEvent::BenchDone => {
                 self.report_metrics();

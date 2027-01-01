@@ -10,12 +10,12 @@
 pub(crate) use gypaete_client::names::{Computer, bare, computer_of, number_in};
 use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
-    AgentInfo, AnswerDecision, ChangedLines, CheckLog, Client, ClientError, CommitChanges,
-    Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain, Leaks, LookForLeaks,
-    OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer, QuestionChange,
-    QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
-    VersionPlan, WorktreeChanges, WorktreeInfo,
+    AgentInfo, AnswerDecision, Candidate, ChangedLines, CheckLog, Client, ClientError, Combination,
+    CommitChanges, Comparison, CreateSession, DecisionList, Discussion, Document, JoinedMain,
+    Leaks, LookForLeaks, OpenPullRequest, Overview, PullRequest, PullRequestDraft, QueryAnswer,
+    QuestionChange, QuestionList, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent,
+    RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession,
+    TogetherRequest, VersionMade, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -24,6 +24,34 @@ fn away(computer: &Computer) -> ClientError {
         None => ClientError::Disconnected,
         Some(name) => ClientError::Away(name.to_owned()),
     }
+}
+
+/// What is asked about merges, as the daemon of `computer` takes it: with the
+/// names it gives, and nothing of this computer if it is another one.
+fn for_its_daemon(mut asked: TogetherRequest, computer: &Computer) -> TogetherRequest {
+    let start = match &mut asked {
+        TogetherRequest::Merge(merge) => {
+            for id in &mut merge.close {
+                *id = SessionId::new(bare(id.as_str()));
+            }
+            for id in &mut merge.unanswered {
+                *id = number_in(*id);
+            }
+            Some(&mut merge.start)
+        }
+        TogetherRequest::Repair(start)
+        | TogetherRequest::WriteCheck(start)
+        | TogetherRequest::OnceReviewed { start, .. } => Some(start),
+        TogetherRequest::Try(_)
+        | TogetherRequest::Cancel
+        | TogetherRequest::Agree { .. }
+        | TogetherRequest::NotOnceReviewed(_)
+        | TogetherRequest::Unknown => None,
+    };
+    if let Some(start) = start.filter(|_| !computer.is_here()) {
+        start.env.clear();
+    }
+    asked
 }
 
 /// The daemons of the computers of the window, as they are connected at
@@ -509,6 +537,32 @@ impl Daemons {
         client.merge_worktree(repository, name, head, &close, delete_branch)
     }
 
+    /// Which of these worktrees of a repository can be merged at once.
+    pub(crate) fn try_together(
+        &self,
+        repository: &str,
+        candidates: &[Candidate],
+    ) -> Result<Combination, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.try_together(repository, candidates)
+    }
+
+    /// Asks for something about the merges of a repository, on its computer.
+    /// Returns the session that was started for it, if one was.
+    pub(crate) fn together(
+        &self,
+        repository: &str,
+        asked: TogetherRequest,
+    ) -> Result<Option<SessionInfo>, ClientError> {
+        let computer = self.computer(computer_of(repository));
+        let (client, repository) = self.of_name(repository)?;
+        let mut started = client.together(repository, for_its_daemon(asked, &computer))?;
+        if let Some(session) = &mut started {
+            computer.name_session(session);
+        }
+        Ok(started)
+    }
+
     pub(crate) fn update_worktree(&self, repository: &str, name: &str) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.update_worktree(repository, name)
@@ -647,7 +701,48 @@ impl Daemons {
 
 #[cfg(test)]
 mod tests {
+    use gypaete_client::{MergeTogether, StartSession};
+
     use super::*;
+
+    #[test]
+    fn a_merge_on_another_computer_is_asked_with_its_names_and_nothing_of_this_one() {
+        let desktop = Computer::paired("desktop", 7);
+        let start = || StartSession {
+            env: vec![("TOKEN".to_owned(), "secret".to_owned())],
+            ..StartSession::default()
+        };
+        let asked = |computer: &Computer| {
+            let merge = MergeTogether {
+                close: vec![computer.session(&SessionId::new("4"))],
+                unanswered: vec![computer.number(3)],
+                start: start(),
+                ..MergeTogether::default()
+            };
+            match for_its_daemon(TogetherRequest::Merge(merge), computer) {
+                TogetherRequest::Merge(merge) => merge,
+                other => panic!("it became {other:?}"),
+            }
+        };
+        for (computer, env) in [(&desktop, Vec::new()), (&Computer::here(), start().env)] {
+            let merge = asked(computer);
+            assert_eq!(merge.close, [SessionId::new("4")]);
+            assert_eq!(merge.unanswered, [3]);
+            assert_eq!(merge.start.env, env);
+        }
+        let worktree = Candidate::default();
+        for asked in [
+            TogetherRequest::Repair(start()),
+            TogetherRequest::WriteCheck(start()),
+            TogetherRequest::OnceReviewed {
+                worktree,
+                start: start(),
+            },
+        ] {
+            let sent = format!("{:?}", for_its_daemon(asked, &desktop));
+            assert!(!sent.contains("secret"), "{sent}");
+        }
+    }
 
     #[test]
     fn a_request_goes_to_the_computer_its_names_are_of() {

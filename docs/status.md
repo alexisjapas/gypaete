@@ -148,7 +148,12 @@ The X11 backend is compiled in but has not been tried.
   had kept, as it was, once it stopped, and the computer
   reached again once the link said it heard it. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
-  window with the real link, nor between two computers.
+  window with the real link, nor between two computers. A worktree there that
+  main had moved on from was merged by clicks: its tests ran there, in view of
+  this window, which told that it was merged. An agent that repairs such a merge
+  there, and a worktree there merged once reviewed, are not tried. A computer
+  that hangs up when it is asked for its worktrees keeps its sessions and their
+  tabs, and the window says what may be wrong.
 - **The icon for every computer** was tried on 2026-12-26 in tests of the
   real icon on a session bus of its own, with a second daemon where the link
   gives its socket and a stand-in for `link.sock`: what it counts, the line
