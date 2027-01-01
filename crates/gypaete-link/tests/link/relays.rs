@@ -17,6 +17,9 @@ use tokio::runtime::Runtime;
 
 use super::*;
 
+#[path = "phones.rs"]
+mod phones;
+
 /// How long something that has to be tried several times may take.
 const LONG: Duration = Duration::from_secs(60);
 

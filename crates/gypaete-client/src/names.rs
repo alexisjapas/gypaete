@@ -134,6 +134,9 @@ impl Computer {
         if let Some(together) = &mut worktree.together {
             session(&mut together.tests);
             session(&mut together.agent);
+            if let Some(review) = &mut together.review {
+                session(&mut review.session);
+            }
         }
         for program in worktree
             .remains

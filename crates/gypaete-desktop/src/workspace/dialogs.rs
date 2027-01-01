@@ -8,6 +8,7 @@ use gpui::{
 use gypaete_client::{Comparison, Leaks, PullRequestState, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
+use super::project::Several;
 use super::questions::left_open;
 use super::remains::{Clearing, IGNORED, UNSEEN};
 use super::repositories::Removing;
@@ -64,6 +65,9 @@ pub(crate) enum Said {
     /// Worktrees that are finished are about to be removed: Enter does it,
     /// any other key does not.
     Clearing(Box<Clearing>),
+    /// Agents are about to be started on several topics: Enter does it, any
+    /// other key does not.
+    Several(Box<Several>),
     /// Such a merge is about to be given up, with what an agent did for it:
     /// Enter does it, any other key does not.
     GivingUp { repository: String },
@@ -146,6 +150,7 @@ impl Workspace {
             }
             Some(Said::Clearing(clearing)) if agreed => self.clear(&clearing, window, cx),
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
+            Some(Said::Several(several)) if agreed => self.start_several(&several, window, cx),
             Some(Said::Pushing { place, leaks }) if agreed => {
                 self.push_anyway(place, &leaks, window, cx);
             }
@@ -172,6 +177,7 @@ impl Workspace {
             }
             Some(Said::Together(picks)) => self.can_merge_together(picks),
             Some(Said::Clearing(clearing)) => self.can_clear(clearing),
+            Some(Said::Several(several)) => several.can_start(),
             _ => true,
         }
     }
@@ -186,6 +192,10 @@ impl Workspace {
         }
         if matches!(self.said, Some(Said::Clearing(_))) {
             self.toggle_leaving(None, cx);
+            return true;
+        }
+        if matches!(self.said, Some(Said::Several(_))) {
+            self.toggle_topic_shown(cx);
             return true;
         }
         if let Some(Said::Ending {
@@ -412,6 +422,17 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
+            Said::ForgettingComputer(name) if self.is_a_phone(name) => Question {
+                title: format!("Forget {name}?"),
+                first: None,
+                text: "This phone gets in no more from now on, and its connections end. Only a \
+                       new pairing, in front of this computer, brings it back."
+                    .to_owned(),
+                agree: Some("Forget phone"),
+                takes_away: true,
+                refuse: "Keep it",
+                tick: None,
+            },
             Said::ForgettingComputer(name) => Question {
                 title: format!("Forget {name}?"),
                 first: None,
@@ -426,8 +447,8 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
-            // It has a dialog of its own.
-            Said::Together(_) => Question {
+            // They have a dialog of their own.
+            Said::Together(_) | Said::Several(_) => Question {
                 title: String::new(),
                 first: None,
                 text: String::new(),

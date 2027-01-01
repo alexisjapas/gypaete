@@ -1,4 +1,4 @@
-//! The thread of a conversation (ADR 0070): what was said and done, what is
+//! The thread of a conversation (ADR 0072): what was said and done, what is
 //! so at the moment, and what of it a client does not have.
 //!
 //! Each change has a number. A client tells the last one it has, and is

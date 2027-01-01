@@ -293,9 +293,14 @@ the program.
   what moves in the window stops the blink too: the icon reads it when it is
   about to blink, and once it finds it off it waits for the next thing that
   happens to it rather than for another time.
-- **Android**, planned: a Kotlin and Jetpack Compose application on top of the
-  shared Rust client core
-  ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
+- **Android** (`phone/`, **exists today**): a Kotlin and Jetpack Compose
+  application on top of the shared Rust client core
+  ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)). Kotlin draws
+  and passes on what is pressed. The crate `gypaete-phone`, which it loads as a
+  library, follows the computers, says what waits, and holds the emulation of
+  the terminal that is shown, of which it gives the rows that changed. The
+  link runs in the same process, and only while the application is seen
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 - **CLI** (`gypaete`, **exists today**): `list`, `new`, `attach` and `close`
   for sessions, `repo` and `worktree` for repositories and their worktrees,
   `ready` for an agent to say that its worktree can be merged.
@@ -392,6 +397,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there; `setup` and `teardown` go together, from one place or the other. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
 | `projects/<repository>/own.json` | The first commits of the project those files are for. They are not used for a repository that has none of these commits: it took the name or the place of the other. |
 | `projects-forgotten/<repository>/` | What was in `projects/` for a repository that was forgotten, so that another one of that name does not run its scripts. |
+| `sessions/<runtime directory>/auto.json` | The auto-mode of each repository ([ADR-0070](adr/0070-auto-mode-starts-topics-in-batches-and-merges-them.md)): the topics that were ticked and are left, what their agents run with, the batch and its step, each topic that was started with its worktree, its session and why it is held, and the most topics of a batch where the user chose. The environment its sessions are started with is not kept: another daemon uses its own. |
 | `pull-requests.json` | The pull requests that were opened from here ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)): the path of each worktree, the number of its pull request, and the commits whose failure its agent was told of, by the daemon or by the user. Written beside itself and renamed. A file that cannot be read is left as it is: no agent is told of a failure by itself until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
@@ -452,8 +458,9 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   and each merges into its own main branch, the two following each other
   over the link
   ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
-  [Main branches of two computers](#main-branches-of-two-computers)). The
-  phone is planned.
+  [Main branches of two computers](#main-branches-of-two-computers)). A phone
+  does the same with a link inside its application
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that
@@ -1750,9 +1757,10 @@ command line, and from the window for what is said at the end:
   held again by the next. A session has five open at most. Any program of a
   session can ask; only Claude Code is told of the command as its conversation
   starts, and only it can be given an answer. In three tries on a throwaway
-  repository, Claude Code asked nothing for a plain task. For one that needed
-  a decision it asked once by itself, and once only after the user said that
-  the decision was theirs. It was then given the answer, and went on with it.
+  repository, with what it was told before 2027, Claude Code asked nothing for
+  a plain task. For one that needed a decision it asked once by itself, and
+  once only after the user said that the decision was theirs. It was then given
+  the answer, and went on with it.
 - **What agents explain**
   ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   `gypaete tell "<title>"`, typed by an agent in its session, reads an
@@ -1763,6 +1771,48 @@ command line, and from the window for what is said at the end:
   one before. The window reads its text as that of a document, and says when
   it was on the screen of the active window. Only Claude Code is told of the
   command as its conversation starts, in two sentences.
+
+### Auto-mode
+
+Topics that were ticked go through in batches
+([ADR-0070](adr/0070-auto-mode-starts-topics-in-batches-and-merges-them.md)).
+It is the daemon of one computer that leads, without an agent above the others.
+
+- `registry/auto.rs` decides what is next, after each event but those that only
+  show a terminal. Where a topic is comes each time from its session, its
+  review, what its agent asked and the last listing of the worktrees, and not
+  from what was last thought of it. A listing begun before a turn ended is not
+  believed: it would miss what was just said to be ready.
+- `auto/look.rs` is what takes git, on a thread: which topics can go, which
+  files work under way changed by 20 lines or more, and what keeps a worktree
+  from being merged: a file that guards the merges, a record still proposed,
+  something to decide, or a topic that was not brought up to date. This last one
+  is written to its agent, once.
+- `gypaete-agents/src/foresee.rs` is the Claude Code that says which files each
+  topic would change. It has the tools of a reviewer, which write nothing, and
+  ends with `gypaete foreseen`. It is not asked for one topic alone.
+- `auto/batch.rs` takes the most topics where no two share such a file, those in
+  Markdown left out. One that cannot be told goes alone. When work under way
+  takes what each of them needs, the first goes all the same.
+- What is ready goes through the merge together of ADR-0044, with its check.
+  What conflicted is late then, and its agent takes the main branch in as after any
+  merge. A check that fails is repaired once; the repair goes without the
+  user only when its review ends well and it touches no file that guards.
+- What its agent changed once the task had its three reviews was read by nobody:
+  `ready.json` keeps that (`unread`), and it is left to the user. So is a repair
+  that proposes a record or asks something, even while it is being reviewed.
+- An agent that has not begun when another of its batch is done holds nobody
+  back, nor does one that ended. A program of the user in a worktree holds that
+  worktree, which would be closed with it.
+- "Stop now" while worktrees are put together gives the merge up as soon as
+  nothing is being done there, before its tests and before the main branch moves.
+- The reviewer of such a worktree is told its topic, and that its steps, the
+  roadmap and the guide have to follow.
+- A limit of the subscription used at 90% holds the next batch: a thread waits
+  once, until the time at which that limit starts again.
+
+It is asked for with `AutoRequest`, and `auto.proto` has what is told of it. Only
+the computer that leads has its agents: starting some on the others is planned.
 
 ### In the window
 
@@ -2195,6 +2245,15 @@ agents or the width changed. An agent is on a topic when its branch has the name
 topic, or when the file names its branch. Nothing on the page is
 done without the user: starting an agent opens the prompt for a new worktree,
 which shows the first request that will be sent.
+"Start several" (`workspace/project/several.rs`) asks for topics instead, nine at
+most, and makes a session for each, one after the other and away from the UI
+thread. What to run them with goes as the `choice` of `CreateSession`, without a
+proposal: the daemon then starts that agent on the message that is its only
+argument. A daemon from before that starts it with its usual model. A topic whose
+worktree has an agent is not offered, be it one that has not said anything yet.
+"Auto-mode" (`workspace/project/auto.rs`) uses the same dialog, and the strip
+above the topics shows `WorktreeInfo.auto` of the main working tree, which is
+all the window knows of it.
 
 **What is set up in a project** is worked out by the daemon, in `setup/`, and
 the window only draws it (`workspace/project/setup.rs`, `version.rs`). `facts.rs`
@@ -2331,6 +2390,14 @@ worktree takes more than 0.4 s to be made. It is drawn twenty times a second
 while such a mark is on the screen, each step asking for the next one, and
 nothing wakes up otherwise. It stands still when animations are off. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
+
+On the page of a project, a light goes round the card of each topic an agent is
+at work on, in six seconds (`workspace/project/light.rs`). It is drawn at the
+steps of that mark, which is on the same card, so it wakes nothing up by itself
+and ends with it: when the page or the window is not shown, or when animations
+are off, where the border of the card is in one color. It is the border drawn
+again in short pieces, more or less lit, each a quad and not a path. What it
+costs is in [performance.md](performance.md#the-cards-of-topics-at-work).
 
 When a worktree is merged or removed from the window, its line falls to the
 bottom of the list and breaks into small bones, and a bearded vulture, the
@@ -2567,11 +2634,15 @@ repository, and nothing under a `.git` is one.
   direct connection cannot be established, relay servers forward the encrypted
   traffic without being able to read it. No Gypaete-operated service is
   involved.
-- **Pairing.** The desktop shows a QR code that contains the daemon's public
-  identity and a single-use secret with a short lifetime. The phone scans it,
-  connects, and presents the secret together with its own public key, which the
-  daemon records. Later connections are authorized by that key alone. Paired
-  devices can be listed and revoked.
+- **Pairing a phone** (**exists today**). The computer shows a QR code that
+  contains its public key, its addresses, its relay if it uses one, and a secret
+  that serves once and lasts two minutes. The phone scans it, connects, and
+  presents the secret. Both show six digits, and the user says on the computer
+  that they are the same. Later connections are authorized by the key of the
+  phone alone. While the code is shown, an unknown key that comes through the
+  relay is heard for a pairing, with the secret only. Phones are listed and
+  forgotten as computers are
+  ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
 - **What a paired device can do.** It can type into terminals, so it is
   equivalent to shell access as the user on that machine. A pairing code must
   be treated like a private SSH key until it expires.
@@ -2589,7 +2660,8 @@ repository, and nothing under a `.git` is one.
 | `gypaete-proto` | Wire protocol: messages, framing, handshake, frames of a screen, and where a daemon keeps its files. | Exists today |
 | `gypaete-host` | The session host, as a library. | Exists today |
 | `gypaete-daemon` | The daemon, as a library. | Exists today (session registry, repositories and worktrees) |
-| `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
+| `gypaete-client` | Shared client core: connection, protocol, state sync. The phone uses it through `gypaete-phone`. | Exists today |
+| `gypaete-phone` | What the application for the phone is built on: the link and the client core behind a few calls, exported to Kotlin through UniFFI. | Exists today, for Android |
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
@@ -2740,6 +2812,11 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   Only Claude Code resolves there, repairs what fails in the folder apart, and
   writes the script that runs the tests.
 - The button "Merge 2 together" is not in the folded list.
+- In a folder Claude Code was never started in, it first asks whether to trust
+  it, and no hook says so: auto-mode stays at the step where it foresees until
+  that is answered in the tab "Foresees".
+- "Start several" does not tick first what should merge without a conflict, as
+  ADR-0070 has it: nothing is foreseen there.
 - Worktrees merged together were tried with the real Claude Code on a
   throwaway repository only, not by clicks in a window. The folder apart is
   built from nothing each time.

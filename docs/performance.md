@@ -370,12 +370,42 @@ eye since then, drawn as often. A release build took 350 to 400 ms per 10 s
 with them the same day, in a window that was also being used meanwhile: this
 says that the cost is of the same order, and not by how much it changed.
 
+## The cards of topics at work
+
+A light goes round the card of each topic an agent is at work on. Measured on
+2027-01-01, not on the reference machine but on one with an AMD Ryzen 7 7800X3D,
+while it was busy with other work, with a release build of the tests of the
+window: the window is drawn off screen, at 1440 × 1100, on the page of a project
+with nine agents at work. Two runs, each with the animations off and on twice,
+200 frames each time.
+
+| Drawing the whole window, p50 | Animations off | Animations on |
+|---|---|---|
+| The graph | 1.24 to 1.27 ms | 1.33 to 1.35 ms |
+| The board | 1.09 to 1.10 ms | 1.17 ms |
+
+The first 200 frames of the first run, with the animations off, are left out:
+they took 1.84 ms. The p99 is between 1.1 and 2.1 ms in both columns, without a
+difference that can be told from the noise.
+
+Nine lights, with the eyes that move, thus take about 0.08 ms more for each
+frame. The window is drawn twenty times a second for these eyes already, so
+this is under 2 ms of each second, where drawing the whole page takes about
+27 ms. It is within the budget of a frame, and the light needs no lower pace of
+its own. What the graphics adapter and the compositor do for it was not
+measured.
+
+```sh
+cargo test --release -p gypaete-desktop -- \
+  --ignored --nocapture what_nine_agents_at_work_cost
+```
+
 ## A line that falls
 
 The line of a worktree that is merged or removed falls, and a bird eats what
 is left of it: the window is drawn again twenty times a second meanwhile,
 which is about half a minute for one worktree. Measured on 2026-12-23 on the
-same machine, with a release build, the window at its default size on one
+reference machine, with a release build, the window at its default size on one
 session that runs `sleep`, over ten seconds, twice. The scene was started
 over and over by a change made for the measurement.
 

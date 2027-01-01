@@ -91,6 +91,7 @@ impl Registry {
             _ => None,
         };
         self.review_heard(session, &event);
+        self.auto_heard(session, &event);
         let to_tell = self.activities.heard(session, &event);
         self.tell_activity(to_tell);
         // What its user typed is not the host's to know, nor what is only

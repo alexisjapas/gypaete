@@ -89,9 +89,10 @@ account, no path of a home directory, no private note. Do not write who works
 on it now, nor that it is reviewed, ready or merged: Gypaete knows it.
 
 A decision that is the owner's goes in its topic with `decide`, unless a
-`gypaete ask` is open for it: they are to find it once. Take it out in the
-commit that writes the answer down. A decision record that is still proposed
-is found by itself, and needs no line.
+`gypaete ask` is open for it: they are to find it once. `gypaete ask --help`
+says which are theirs: the details are yours, and need no line. Take it out in
+the commit that writes the answer down. A decision record that is still
+proposed is found by itself, and needs no line.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

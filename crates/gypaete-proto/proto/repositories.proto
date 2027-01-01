@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "auto.proto";
 import "forge.proto";
 import "merging.proto";
 import "proposals.proto";
@@ -86,6 +87,9 @@ message Worktree {
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.
   Together together = 80;
+  // For the main working tree: its auto-mode (ADR 0070). Absent for the
+  // others.
+  Auto auto = 81;
 }
 
 // What is left in a worktree, as found when it was listed.

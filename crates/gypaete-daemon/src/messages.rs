@@ -9,7 +9,7 @@
 //! when something happened, and the screen is followed as a client follows
 //! it, only while a message is held for an agent at rest.
 //!
-//! An agent that runs without its terminal (ADR 0070) has no such line: it is
+//! An agent that runs without its terminal (ADR 0072) has no such line: it is
 //! given the message as one, once it is at rest.
 //!
 //! This knows nothing of what a message is about: whoever [`Messages::post`]s
@@ -46,6 +46,8 @@ pub(crate) enum Topic {
     /// The tests of worktrees that are merged at once failed again, and it is
     /// to repair (ADR 0044).
     Repair,
+    /// The work of a topic that auto-mode started lacks something (ADR 0070).
+    Auto,
     /// The user dismissed sessions the agent proposed: all of those that
     /// were not told yet, in one message.
     Dismissed,
@@ -64,7 +66,7 @@ impl Topic {
     /// them can be a server, which never ends.
     fn waits_for_the_end(self) -> bool {
         match self {
-            Topic::Update | Topic::Repair | Topic::Review => true,
+            Topic::Update | Topic::Repair | Topic::Auto | Topic::Review => true,
             Topic::Handover(_)
             | Topic::Answer(_)
             | Topic::Decision(_)
@@ -173,7 +175,7 @@ enum Line {
     Sent,
 }
 
-/// What has an agent that runs without its terminal (ADR 0070) told
+/// What has an agent that runs without its terminal (ADR 0072) told
 /// something, as a message of its user. Nobody waits for an answer.
 pub(crate) fn told_by_gypaete(words: &str, besides: &str) -> HostRequest {
     static SAID: AtomicU64 = AtomicU64::new(1);

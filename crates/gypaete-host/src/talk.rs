@@ -1,4 +1,4 @@
-//! The program of an agent that runs without its terminal (ADR 0070), and
+//! The program of an agent that runs without its terminal (ADR 0072), and
 //! the conversation with it.
 //!
 //! The program reads and writes lines through pipes. What it says goes to a

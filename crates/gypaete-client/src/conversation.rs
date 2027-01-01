@@ -1,5 +1,5 @@
 //! The conversation of a session whose agent runs without its terminal
-//! (ADR 0070), as a client knows it, and what it is shown as.
+//! (ADR 0072), as a client knows it, and what it is shown as.
 
 use std::fmt;
 use std::sync::{Arc, Weak};

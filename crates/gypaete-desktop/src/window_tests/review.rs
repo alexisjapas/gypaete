@@ -585,7 +585,7 @@ fn what_a_large_change_costs_is_printed() {
     );
 }
 
-fn print_draws(harness: &mut Harness, what: &str, before: impl Fn(&mut Harness)) {
+pub(super) fn print_draws(harness: &mut Harness, what: &str, before: impl Fn(&mut Harness)) {
     let mut times: Vec<_> = (0..200)
         .map(|_| {
             before(harness);

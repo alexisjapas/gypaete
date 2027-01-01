@@ -56,7 +56,7 @@ pub(crate) struct Settings {
     /// they have.
     pub(crate) fetches: bool,
     /// Whether the agents that can are started without their terminal, as
-    /// conversations that the window draws (ADR 0070).
+    /// conversations that the window draws (ADR 0072).
     pub(crate) conversations: bool,
     /// The computers where the user was told that nothing looks for what
     /// should not leave them: it is only said once for each. This one has an

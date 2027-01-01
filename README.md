@@ -41,8 +41,8 @@ and tell the agent what to do.
 
 Early, and changing every day. Claude Code is supported best, Codex shows its
 status, and anything else runs as a plain terminal. It is developed on NixOS and
-Wayland, and was not tried elsewhere yet. Planned next: several computers in one
-window, then your phone.
+Wayland, and was not tried elsewhere yet. Being tried now: several computers in
+one window, and an application for your phone.
 
 [User guide](docs/guide.md) ·
 [What works today](docs/status.md) ·

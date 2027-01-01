@@ -17,10 +17,11 @@ dependency that is hard to swap, a process boundary, a protocol or data format,
 a data model, a security property, a licensing choice. A decision that can be
 changed in an afternoon does not need one. When in doubt, write none.
 
-How the window looks and behaves does not need one: the drawing or the
-sentence the owner chose on is enough, [the guide](../guide.md) says what it
-does, and the commit message says why. The records written before 2027 were
-less strict about this, and stay as they are.
+How the window looks and behaves does not need one: [the guide](../guide.md)
+says what it does, and the commit message says why. The owner chooses a whole
+new screen or a change of the overall look, on a drawing or in a sentence; the
+details are for whoever does the work. The records written before 2027 were less
+strict about this, and stay as they are.
 
 ## How to add one
 

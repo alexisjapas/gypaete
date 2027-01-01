@@ -1,4 +1,4 @@
-//! A conversation with an agent that runs without its terminal (ADR 0070):
+//! A conversation with an agent that runs without its terminal (ADR 0072):
 //! the thread of what was said and done, and what is so at the moment.
 //! Nothing here is of one agent.
 

@@ -110,7 +110,8 @@ impl Workspace {
         }
         // What was committed there since the last listing is noticed, and
         // takes the question back.
-        self.list_worktrees(window, cx);
+        let computer = self.computer_of(&place.repository);
+        self.list_worktrees_of(computer, window, cx);
     }
 
     /// The commit a worktree has checked out, as far as the daemon said.

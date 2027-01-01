@@ -16,6 +16,7 @@ for it on 2026-12-31 and chose among four drawings.
 - [x] The theme of a topic, and what it needs (ADR-0066)
 - [x] The graph and the board on the page of a project
 - [x] What each agent is doing, in a few words (ADR-0067)
+- [x] A light goes round the card of a topic an agent is at work on
 - [ ] Used every day on several projects
 
 ## What is left

@@ -1,4 +1,4 @@
-//! The conversation of an agent that runs without its terminal (ADR 0070).
+//! The conversation of an agent that runs without its terminal (ADR 0072).
 //! The agent is a script that says what Claude Code says: it answers the
 //! first request, then plays one file for each thing it is told.
 

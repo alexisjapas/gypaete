@@ -14,8 +14,10 @@
 use std::fmt;
 use std::net::SocketAddr;
 
-use iroh::PublicKey;
+use iroh::{PublicKey, RelayUrl};
 use sha2::{Digest as _, Sha256};
+
+use crate::relay;
 
 /// A random number of one end, used once.
 pub(crate) type Nonce = [u8; 32];
@@ -95,12 +97,18 @@ pub(crate) fn same_secret(one: &Secret, other: &Secret) -> bool {
 pub(crate) struct Line {
     pub(crate) key: PublicKey,
     pub(crate) addresses: Vec<SocketAddr>,
+    /// The relays it is at, in the code a phone reads, which may be on
+    /// another network (ADR 0070). They are written among the addresses, and
+    /// a version that does not know them leaves them out.
+    pub(crate) relays: Vec<RelayUrl>,
     pub(crate) secret: Secret,
 }
 
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let addresses: Vec<String> = self.addresses.iter().map(ToString::to_string).collect();
+        let addresses = self.addresses.iter().map(ToString::to_string);
+        let relays = self.relays.iter().map(ToString::to_string);
+        let addresses: Vec<String> = addresses.chain(relays).collect();
         write!(
             f,
             "{LINE_PREFIX}{}@{}#{}",
@@ -120,6 +128,12 @@ impl std::str::FromStr for Line {
         let (rest, secret) = rest.rsplit_once('#').ok_or_else(not)?;
         let (key, addresses) = rest.split_once('@').ok_or_else(not)?;
         let key = PublicKey::from_z32(key).map_err(|_| not())?;
+        let relays = addresses
+            .split(',')
+            .filter(|relay| relay.contains("://"))
+            .filter_map(|relay| relay::parse(relay).ok())
+            .take(relay::MOST)
+            .collect();
         let addresses = addresses
             .split(',')
             .filter(|address| !address.is_empty())
@@ -132,6 +146,7 @@ impl std::str::FromStr for Line {
         Ok(Self {
             key,
             addresses,
+            relays,
             secret,
         })
     }
@@ -197,6 +212,7 @@ mod tests {
                 "192.168.1.20:7393".parse().expect("an address"),
                 "[fe80::1]:7393".parse().expect("an address"),
             ],
+            relays: Vec::new(),
             secret: secret().expect("a secret"),
         };
         let shown = line.to_string();

@@ -16,7 +16,7 @@ use super::beside::SideEdge;
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::tabs::TAB_WIDTH;
-use super::{ListEdge, Said, Workspace};
+use super::{ListEdge, ROUND, Said, TURN, Workspace};
 use crate::gaze::Gaze;
 use crate::marble::{LIST, marble};
 use crate::marks::{self, MARK};
@@ -76,6 +76,8 @@ pub(super) struct Look {
     pub(super) folded: bool,
     /// How far what turns is, from 0 to 1.
     pub(super) turn: f32,
+    /// How far round a card its light is, from 0 to 1.
+    pub(super) round: f32,
 }
 
 /// What is said of something while the pointer rests on it.
@@ -182,6 +184,7 @@ impl Look {
             around: Around::of(window, settings.frame, cx),
             moves: settings.animations,
             turn,
+            round: 0.,
         }
     }
 
@@ -512,11 +515,18 @@ impl Workspace {
 impl Workspace {
     /// The colors and the room there is, for the window as it is now.
     pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
-        let moves = settings::current(cx).animations;
-        let turn = if moves { self.turn(cx) } else { 0. };
+        let animations = settings::current(cx).animations;
+        let part_of = |round| {
+            if animations {
+                self.part_of(round, cx)
+            } else {
+                0.
+            }
+        };
         Look {
             folded: self.panel.is_folded(),
-            ..Look::of(window, turn, cx)
+            round: part_of(ROUND),
+            ..Look::of(window, part_of(TURN), cx)
         }
     }
 }
@@ -679,6 +689,7 @@ impl Render for Workspace {
             Some(match said {
                 Said::Together(picks) => self.together_dialog(picks, look, cx),
                 Said::Clearing(clearing) => self.clearing_dialog(clearing, look, cx),
+                Said::Several(several) => self.several_dialog(several, look, cx),
                 said => self.said_dialog(said, look, cx),
             })
         } else if let Some(prompt) = &self.prompt {

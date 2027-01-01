@@ -1,4 +1,4 @@
-//! An agent that runs without its terminal (ADR 0070): it is told and it
+//! An agent that runs without its terminal (ADR 0072): it is told and it
 //! tells by lines, and what they say becomes a [`Thread`] that is the same
 //! whatever the agent.
 //!

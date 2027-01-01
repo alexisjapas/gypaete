@@ -182,9 +182,11 @@ message CreateSession {
   // gone once the session is there. 0 for none.
   uint64 proposal = 12;
   // What the user chose to start it with, in the place of what was proposed.
-  // Absent: what was proposed.
+  // Absent: what was proposed. Without a proposal, the agent to start on the
+  // message that `args` holds alone; `agent` is then not read. A daemon from
+  // before that starts it with its usual model and effort.
   AgentChoice choice = 13;
-  // Run the agent without its terminal (ADR 0070). Refused for an agent that
+  // Run the agent without its terminal (ADR 0072). Refused for an agent that
   // is not known to take it.
   bool conversation = 14;
   // The user said that they trust what is in the directory the session starts

@@ -1,4 +1,4 @@
-//! The directories whose files the user trusts (ADR 0070).
+//! The directories whose files the user trusts (ADR 0072).
 //!
 //! An agent that is started in its terminal asks its user whether they trust
 //! a directory before it takes the settings and the hooks that are in it.

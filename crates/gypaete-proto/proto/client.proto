@@ -5,6 +5,7 @@ syntax = "proto3";
 package gypaete;
 
 import "agents.proto";
+import "auto.proto";
 import "changes.proto";
 import "conversation.proto";
 import "forge.proto";
@@ -188,7 +189,11 @@ message ClientMessage {
     // Reply: `Ok`. Refused, with what to do, when the forge cannot be asked
     // or has no such repository.
     SetPullRequests set_pull_requests = 111;
-    // Only when attached, to a session that is a conversation (ADR 0070).
+    // The auto-mode of a repository (ADR 0070).
+    AutoRequest auto = 112;
+    // What the agent of the session this is about foresees. Reply: `Note`.
+    Foreseen foreseen = 113;
+    // Only when attached, to a session that is a conversation (ADR 0072).
     // Reply: `ConversationReply`.
     ConversationRequest conversation = 120;
     // Have the conversation of an agent go on in its terminal, or without

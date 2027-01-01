@@ -318,6 +318,9 @@ pub struct LinkStatus {
     /// The relay this computer is at, by its name; `None` while it is at
     /// none.
     pub relay: Option<String>,
+    /// The paired phones (ADR 0070), which reach this computer and are not
+    /// reached. `None` for a link that is too old to know of them.
+    pub phones: Option<Vec<ComputerStatus>>,
 }
 
 /// Whether this computer reaches the paired ones, and is reached, from other
@@ -374,6 +377,24 @@ impl ComputerStatus {
     /// Whether it is connected now, in either direction.
     pub fn is_connected(&self) -> bool {
         self.connections_in + self.connections_out > 0
+    }
+
+    fn list(said: &[serde_json::Value]) -> Vec<Self> {
+        said.iter().filter_map(Self::from_json).collect()
+    }
+
+    fn from_json(said: &serde_json::Value) -> Option<Self> {
+        let number = |key: &str| said.get(key).and_then(serde_json::Value::as_u64);
+        let yes = |key: &str| said.get(key).and_then(serde_json::Value::as_bool);
+        Some(Self {
+            name: text(said, "name")?,
+            connections_in: number("in").unwrap_or_default(),
+            connections_out: number("out").unwrap_or_default(),
+            nearby: yes("nearby") == Some(true),
+            refused: text(said, "refused"),
+            disconnected: yes("disconnected") == Some(true),
+            through_relay: yes("through_relay"),
+        })
     }
 }
 
@@ -436,34 +457,10 @@ impl LinkStatus {
     /// What is understood of a line of the link. `None` for one that is not
     /// a status, such as the refusal of a link of another version.
     pub fn from_json(line: &serde_json::Value) -> Option<Self> {
-        let computers = line.get("computers")?.as_array()?;
-        let number = |computer: &serde_json::Value, key: &str| {
-            computer.get(key).and_then(serde_json::Value::as_u64)
-        };
-        let computers = computers
-            .iter()
-            .filter_map(|computer| {
-                Some(ComputerStatus {
-                    name: computer.get("name")?.as_str()?.to_owned(),
-                    connections_in: number(computer, "in").unwrap_or_default(),
-                    connections_out: number(computer, "out").unwrap_or_default(),
-                    nearby: computer.get("nearby").and_then(serde_json::Value::as_bool)
-                        == Some(true),
-                    refused: computer
-                        .get("refused")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned),
-                    disconnected: computer
-                        .get("disconnected")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true),
-                    through_relay: computer
-                        .get("through_relay")
-                        .and_then(serde_json::Value::as_bool),
-                })
-            })
-            .collect();
+        let computers = ComputerStatus::list(line.get("computers")?.as_array()?);
+        let phones = line.get("phones").and_then(serde_json::Value::as_array);
         Some(Self {
+            phones: phones.map(|phones| ComputerStatus::list(phones)),
             accepting: line.get("accepting").and_then(serde_json::Value::as_bool) == Some(true),
             computers,
             build: line
@@ -538,6 +535,17 @@ impl Pairing {
         told: impl FnMut(PairingNews) + Send + 'static,
     ) -> Result<Self, ClientError> {
         Self::start(directory, program, serde_json::json!({"ask": "pair"}), told)
+    }
+
+    /// The same, for a phone, which reads the line it waits with as a code
+    /// (ADR 0070): see [`crate::QrCode`].
+    pub fn ask_a_phone(
+        directory: &RuntimeDir,
+        program: &Path,
+        told: impl FnMut(PairingNews) + Send + 'static,
+    ) -> Result<Self, ClientError> {
+        let request = serde_json::json!({"ask": "pair", "phone": true});
+        Self::start(directory, program, request, told)
     }
 
     /// Pairs this computer with the one that shows `line`.

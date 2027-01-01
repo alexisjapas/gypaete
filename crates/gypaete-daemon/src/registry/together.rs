@@ -25,6 +25,7 @@ use gypaete_proto::{
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
+use super::auto::is_in;
 use super::requests::{Work, close_and_wait, what_runs};
 use super::reviews::ForASet;
 use super::starting::{Starting, emulator, environ};
@@ -110,6 +111,9 @@ struct Reading {
     to_its_agent: bool,
 }
 
+/// Why a merge that auto-mode began goes no further.
+const STOPPED: &str = "you stopped auto-mode";
+
 /// What a thread did for a merge.
 pub(crate) enum Done {
     Begun {
@@ -194,6 +198,14 @@ impl Merges {
     fn of(&mut self, repository: &str) -> Option<&mut UnderWay> {
         let mut all = self.under_way.iter_mut();
         all.find(|one| one.merge.repository == repository)
+    }
+
+    /// The one that is under way in a repository, and whether something is
+    /// being done for it.
+    pub(super) fn under_way_in(&self, repository: &str) -> Option<(&Merge, bool)> {
+        let mut all = self.under_way.iter();
+        let one = all.find(|one| one.merge.repository == repository)?;
+        Some((&one.merge, one.busy || one.reading.is_some()))
     }
 
     /// Whether one is under way in a repository, or being put together.
@@ -374,7 +386,7 @@ impl Registry {
     }
 
     /// Puts worktrees together for a merge, with what goes on after it.
-    fn put_together(
+    pub(super) fn put_together(
         &mut self,
         request: Request,
         repository: &str,
@@ -454,7 +466,7 @@ impl Registry {
         Ok(())
     }
 
-    fn give_up(&mut self, request: Request, repository: &str) {
+    pub(super) fn give_up(&mut self, request: Request, repository: &str) {
         let begun = self.merges.has(repository);
         let Some(one) = self.merges.of(repository) else {
             if begun {
@@ -498,7 +510,7 @@ impl Registry {
         });
     }
 
-    fn agree(&mut self, request: Request, repository: &str, head: &str) {
+    pub(super) fn agree(&mut self, request: Request, repository: &str, head: &str) {
         // What was asked until now stops it no more.
         let next_question = self.questions.next_number();
         let unanswered = self.unanswered_in_the_merge(repository);
@@ -531,7 +543,7 @@ impl Registry {
         self.bring_forward(repository, true);
     }
 
-    fn repair(&mut self, request: Request, repository: &str, start: StartSession) {
+    pub(super) fn repair(&mut self, request: Request, repository: &str, start: StartSession) {
         let subscription = self.next_subscription;
         let known = self.merges.of(repository);
         let Some(one) = known.filter(|one| !one.busy && one.merge.step == Step::Failed) else {
@@ -749,10 +761,12 @@ impl Registry {
                 }
                 self.merges.keep();
             }
+            let why = merge.as_ref().err().map(|error| error.message.clone());
+            let by_auto = self.put_together_for_auto(repository, request, why.as_deref());
             match merge {
                 Ok(merge) => {
                     self.merges.under_way.push(UnderWay {
-                        merge: *merge,
+                        merge: Merge { by_auto, ..*merge },
                         busy: false,
                         start,
                         reading: None,
@@ -831,6 +845,7 @@ impl Registry {
                 });
                 let start = one.start.clone();
                 self.forget_merge(repository);
+                self.merged_for_auto(repository, &merged.names);
                 self.announce(&ServerEvent::MergedTogether(merged), Vec::new());
                 if let Some(carried) = carried {
                     let names = carried.carry.then.iter().map(|agreed| agreed.name.clone());
@@ -849,12 +864,14 @@ impl Registry {
                 }
                 // Those that were left out are late now, and it is once for
                 // all that was merged.
+                self.listed_next_for_auto(repository);
                 self.list_to_update(repository.to_owned(), Listing::MergedTogether);
             }
             Done::Checked(_) => {}
             Done::GivenUp { request, done } => match done {
                 Ok(()) => {
                     self.forget_merge(repository);
+                    self.merge_given_up(repository);
                     self.reply(request, ServerReply::Ok);
                 }
                 Err(error) => {
@@ -1027,8 +1044,18 @@ impl Registry {
     }
 
     fn bring_forward(&mut self, repository: &str, agreed: bool) {
+        let is_dropped = !agreed && self.autos.drops(repository);
         let known = self.merges.of(repository);
+        if is_dropped {
+            if let Some(one) = known {
+                one.merge.step = Step::Stopped;
+                STOPPED.clone_into(&mut one.merge.failure);
+            }
+            self.tell_merges();
+            return;
+        }
         let env = known.map_or_else(Vec::new, |one| one.start.env.clone());
+        let dropped = self.autos.dropped();
         self.go_on(repository, move |all, _, merge| {
             // Nothing moves that the user did not have in front of them, nor
             // what they would perhaps not have leave this computer.
@@ -1037,6 +1064,14 @@ impl Registry {
             } else {
                 all.leaks_of_merge(merge, &env)
             };
+            // Auto-mode may have been stopped while they were looked for.
+            if !agreed && is_in(&dropped, &merge.repository) {
+                return Done::Forward {
+                    outcome: Outcome::Over(STOPPED.to_owned()),
+                    agreed,
+                    leaks,
+                };
+            }
             let is_to_ask = merge.repairs > 0 || !merge.ask.is_empty() || !leaks.found.is_empty();
             Done::Forward {
                 outcome: all.bring_forward(merge, !agreed && is_to_ask),
@@ -1082,7 +1117,7 @@ impl Registry {
     /// Why the user is asked before a merge moves the main branch: something
     /// was asked from one of its worktrees since they agreed, and its agent
     /// has not had the answer. Once it has, nothing stops (ADR 0068).
-    fn asked_meanwhile(&self, repository: &str) -> Option<String> {
+    pub(super) fn asked_meanwhile(&self, repository: &str) -> Option<String> {
         let (merge, names) = self.worktrees_of_the_merge(repository)?;
         names.into_iter().find_map(|name| {
             let known = &merge.carry.unanswered;
@@ -1132,9 +1167,16 @@ impl Registry {
     /// just made if it is to be `set_up`.
     fn run_the_tests(&mut self, repository: &str, set_up: bool) {
         let request = self.merges.own_request();
+        let is_dropped = self.autos.drops(repository);
         let Some(one) = self.merges.of(repository) else {
             return;
         };
+        if is_dropped {
+            one.merge.step = Step::Stopped;
+            STOPPED.clone_into(&mut one.merge.failure);
+            self.tell_merges();
+            return;
+        }
         one.merge.step = Step::Testing;
         one.merge.failure.clear();
         one.merge.forget_leaks();
@@ -1713,7 +1755,7 @@ impl Registry {
 
     /// Whether the answer to a question is held for an agent that runs, or
     /// was just written to it.
-    fn is_being_given(&self, question: &Question) -> bool {
+    pub(super) fn is_being_given(&self, question: &Question) -> bool {
         !question.is_open()
             && !question.step.is_over()
             && (question.to.as_ref())
@@ -1722,7 +1764,7 @@ impl Registry {
     }
 
     /// Whether an agent works in a worktree, or waits for the user there.
-    fn is_at_work(&self, repository: &str, name: &str) -> bool {
+    pub(super) fn is_at_work(&self, repository: &str, name: &str) -> bool {
         self.listed().iter().any(|session| {
             session.repository == repository
                 && session.worktree == name

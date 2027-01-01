@@ -400,7 +400,7 @@ say '{"hook_event_name":"SessionStart","source":"startup","session_id":"conversa
 echo "started with: $*"
 while read -r word; do
     case $word in
-    prompt) say '{"hook_event_name":"UserPromptSubmit","prompt":"Run the tests."}' ;;
+    prompt) say '{"hook_event_name":"UserPromptSubmit","session_id":"conversation-7","prompt":"Run the tests."}' ;;
     tool) say '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"}}' ;;
     ask) say '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cargo test","description":"Run the tests"}}' ;;
     batch) say '{"hook_event_name":"PostToolBatch","tool_calls":[]}' ;;
@@ -1406,7 +1406,8 @@ fn an_agent_that_was_stopped_goes_on_with_its_conversation() {
     ]);
     assert_eq!(created, Run::ok("1\n", ""));
     {
-        // Its first hook tells which conversation it is in.
+        // What is said to it tells which conversation it is in: before that,
+        // there is none to go on with.
         let (client, events) = sandbox.client();
         client.subscribe().expect("subscribe");
         wait_for_status(&client, &events, "1", Status::Idle);
@@ -1416,6 +1417,8 @@ fn an_agent_that_was_stopped_goes_on_with_its_conversation() {
                 .text()
                 .contains("started with: --model opus Fix the parser")
         });
+        watched.terminal.send_input(b"prompt\r".to_vec());
+        wait_for_status(&client, &events, "1", Status::Working);
     }
 
     sandbox.stop_everything();

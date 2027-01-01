@@ -157,11 +157,42 @@ by side.
   to finish first, in order, what it opens the way to, its steps and its text.
   "Start an agent" is there for a topic that lacks nothing: it proposes a
   worktree of the same name and shows you what the agent is asked first.
-  "Go to its agent", or Enter, goes to the one that is on it. A topic belongs
-  to an agent when the branch it is on has the name of the topic, or when the
-  file of the topic names that branch. What is finished is folded, unless
+  "Start several", at the top, lists all the topics that lack nothing and have no
+  agent. What is still an idea is not ticked: you choose. You tick up to nine, say
+  which model and which effort they all run with, and each gets an agent in a
+  worktree of its own, while you stay on the page. On an idea, the agent is asked
+  to put to you what there is to decide before it builds anything.
+- **Auto-mode**, beside it, goes through topics without you. You tick them,
+  those that need another one included, choose one batch or to keep going, and
+  how many topics a batch has at most, from one to nine: that number is kept for
+  the project. An agent that can write nothing first says which files each topic
+  would change, and those that share none start together. Once each is
+  reviewed, and the tests pass on all of them together, they are merged into the
+  main branch of that computer and their worktrees are removed. Nothing is
+  pushed. An agent repairs once what makes the tests fail. A topic whose file
+  was not brought up to date goes back to its agent.
+  What is left to you: a question of an agent, something to decide, a decision
+  record that is still proposed, a review that leaves a point open, what should
+  perhaps not leave the computer, and any change to `AGENTS.md`, `CLAUDE.md`,
+  `.claude` or `.gypaete` besides its topics. Such a topic holds no other back.
+  The page says where each topic is, and a click goes to its worktree. "Stop
+  after this batch" and "Stop now" end it; the agents at work finish what they
+  are on. It ends by itself when nothing can start or when a batch merged
+  nothing, or when the tests still fail after a repair, and a notification says
+  what is left. A program you left running in a worktree keeps it from being
+  merged until you end it. Close to a limit of your
+  subscription, the next batch waits until that limit starts again.
+  It needs `.gypaete/check` and the review of the work, and is not for a
+  project that merges by pull request.
+- **The agent of a topic.** "Go to its agent", or Enter, goes to the one that
+  is on it. A topic belongs to an agent when the branch it is on has the name of
+  the topic, or when the file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
   A topic with something to decide is gold, and its card says what.
+  While an agent is at work on a topic, a light goes slowly round the border of its
+  card, on the graph and on the board. It stops when the agent waits for you or is
+  done. With the animations off in the settings, the border is a stronger blue
+  instead, and still.
 - **What is set up in a project.** "Setup", at the top right of its page, has a
   line for each thing a project can have to be worked on with agents: a copy
   online, instructions for the agents, a check before a merge, versions. None
@@ -645,6 +676,13 @@ document to accept. On another agent the question is not there, and what you
 chose and did not send stays for when you come back. Once the agent has your
 answer, the question goes.
 
+Claude Code is told to ask only what is new, such as a behavior nobody asked for
+or a whole screen, what is expensive to reverse or that other work rests on, and
+what touches your data, your privacy, your money or what you would lose. It is
+told to decide the details itself, such as where a button goes, its words or its
+color, and to say at the end the few that matter. An agent can still judge
+otherwise.
+
 - **Closed** with its cross, Escape or Ctrl+Shift+Q, a question is not answered:
   a gold "Question" button stays above the terminal. It opens again with that
   button, the next time you go to that agent, or when it asks something new.
@@ -730,9 +768,9 @@ it takes longer, the decision is back until it says otherwise.
 `gypaete topic decide <topic> "<question>"` adds a line, with `--read` for a
 document of the repository, and `--changes`, `--recommended` and `--refused` for
 what helps you decide; `--undo` takes it out once it is answered. Agents that
-start in a repository with topics are told of it. A line on a branch is seen
-when that branch is on the topic, or once it is merged; the command says so when
-it is not seen yet.
+start in a repository with topics are told of it, for what is important enough
+to ask you. A line on a branch is seen when that branch is on the topic, or once
+it is merged; the command says so when it is not seen yet.
 
 ## What agents explain to you
 
@@ -1026,7 +1064,10 @@ Once they are paired, the window of each shows the other too:
   repository only the other has is shown with its name beside.
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
-  its own computer, into the main branch there.
+  its own computer, into the main branch there, whichever window asks: when its
+  tests have to run first, they run there, and this window shows them, what
+  comes of them, and "Merge", "Cancel" or "Ask an agent to fix it" as for its
+  own. Several are merged at once from the window of their computer only.
 - The main branches of a repository that both have follow each other while
   the two are connected: what is merged on one is there on the other a moment
   later, and nothing goes through a forge. When both merged while they were
@@ -1050,7 +1091,9 @@ Once they are paired, the window of each shows the other too:
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
   in italics. It is asked again when the link hears of it or starts again,
-  when it connects to this one, or when you click on something of it.
+  when it connects to this one, or when you click on something of it. When it
+  hangs up as it is asked what it has, the window says so: the Gypaete of the
+  two are then most likely too far apart, and both need the same.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
@@ -1060,7 +1103,7 @@ Once they are paired, the window of each shows the other too:
   no connection either way and nothing sent on the network, until you choose
   another, also when the computer starts again. Below are the computers
   paired with it. The menu of each has "Disconnect", which refuses it both
-  ways until "Connect", without pairing again, and "Forget computer", which
+  ways until "Connect", without pairing again, and "Forget", which
   asks first and is for good: only a new pairing, in front of both, brings
   it back. The other computer says which it was, disconnected, forgotten or
   offline, unless it was away when you forgot it and comes through a relay.
@@ -1077,6 +1120,44 @@ Once they are paired, the window of each shows the other too:
   program, with the commit it was built from.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
+
+## From your phone
+
+An application for Android shows what waits for you on your computers, and lets
+you answer. It is built from this repository: see
+[CONTRIBUTING.md](../CONTRIBUTING.md#the-application-for-android). The computer
+stays where you work: nothing is started from the phone.
+
+- **To pair it**, open the page "Computers" on the computer and choose "Pair a
+  phone", or type `gypaete pair --phone`. On the phone, choose "Pair a computer"
+  and point it at the code. Both show six digits: say on the computer that they
+  are the same. The code serves once and lasts two minutes. Without a camera,
+  "Copy the line" on the computer gives what to paste on the phone. A phone can
+  be paired with several computers.
+- **Away from home**, it reaches the computers that
+  [are reached from anywhere](#from-anywhere), through the same relays.
+- It opens on **what waits for you**, on all your computers: the agents that ask
+  for a permission, their questions, and the work that is ready. Below are the
+  projects, with the state of each agent, and the terminals.
+- **A permission** is answered in the terminal of the agent, where all of the
+  command is shown: the keys a phone lacks are under it, the numbers, the arrows,
+  Enter, Escape. While an agent waits for such an answer, the box to write in is
+  closed, so that what you write is not taken for a yes.
+- **A question** has its choices, room for your own words, and the document to
+  read first, as in the window.
+- **Work that is ready** has its card and what the reviewer found. "Merge" is
+  there when it was reviewed, no point is left open, its agent asks nothing and
+  it has all of the main branch. Otherwise it says why, and it is merged on the
+  computer. Nothing is pushed from the phone. Projects that merge by pull request
+  are merged on the computer.
+- A terminal takes the size of the phone while you use it there, and that of the
+  window when you come back to it.
+- **The phone is connected only while the application is on its screen**, and
+  nobody can connect to it. So it does not tell you of anything while it is in
+  your pocket: there are no notifications yet.
+- **A paired phone can do what you can at the keyboard.** If you lose it, forget
+  it on each of your computers, on the page "Computers" or with `gypaete computer
+  forget <name>`: it gets in no more. "Disconnect" refuses it for a while.
 
 ## Settings and environment
 

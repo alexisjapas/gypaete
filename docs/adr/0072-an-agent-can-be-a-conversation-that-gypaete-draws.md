@@ -1,4 +1,4 @@
-# ADR-0070: An agent can be a conversation that Gypaete draws, and its terminal stays
+# ADR-0072: An agent can be a conversation that Gypaete draws, and its terminal stays
 
 - Status: Accepted
 - Date: 2027-01-01

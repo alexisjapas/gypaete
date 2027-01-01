@@ -16,7 +16,7 @@
 //! a file for it (ADR 0023): the host writes it there when it is told to
 //! end, and the host that runs the session next starts from it.
 //!
-//! An agent that runs without its terminal (ADR 0070) is talked with by
+//! An agent that runs without its terminal (ADR 0072) is talked with by
 //! lines instead: the host keeps its conversation, sends each client what it
 //! misses of it, and its terminal only shows what the program prints besides.
 //!

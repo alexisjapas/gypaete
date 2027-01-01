@@ -33,7 +33,7 @@ message ToHost {
     Palette set_palette = 17;
     // Answered with `FromHost.lines`, each in its turn.
     ReadLines read_lines = 18;
-    // Only for a session that is a conversation (ADR 0070). Answered with
+    // Only for a session that is a conversation (ADR 0072). Answered with
     // `FromHost.conversation`.
     ConversationAsked conversation = 19;
   }

@@ -65,7 +65,7 @@ pub(crate) struct Record {
     pub(crate) agent: String,
     /// The conversation the agent last said it is in, in its own words.
     pub(crate) conversation: String,
-    /// It runs without its terminal (ADR 0070).
+    /// It runs without its terminal (ADR 0072).
     pub(crate) converses: bool,
     /// Where the session runs: the directory of its worktree, if it was
     /// started in one.

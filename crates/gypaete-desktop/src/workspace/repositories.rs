@@ -84,6 +84,9 @@ impl Workspace {
             self.set_repositories(computer, repositories);
         }
         self.follow_merges(&before, window, cx);
+        if computer.is_here() {
+            self.tell_of_autos(&before, cx);
+        }
         self.forget_reviews();
         self.refresh_what_changed(computer.name(), &before, window, cx);
         places::arrange(&mut self.sessions, &self.worktrees);
@@ -194,7 +197,8 @@ impl Workspace {
                         };
                         this.say(refusal, window, cx);
                         // Its directory may be what is gone.
-                        this.list_worktrees(window, cx);
+                        let computer = this.computer_of(&repository);
+                        this.list_worktrees_of(computer, window, cx);
                         return;
                     }
                 };

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="stone">#1b1116</color>
+    <style name="Gypaete" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/stone</item>
+    </style>
+</resources>

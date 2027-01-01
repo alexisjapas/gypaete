@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::gallery::{Size, WIDE_AND_NARROW, path_of, show, show_zoomed, turn};
 use super::project::{agent_in, is_drawn, open_the_page};
+use super::review::print_draws;
 use super::*;
 
 /// A project like this one, half a year from now: its topics by name, with
@@ -339,6 +340,20 @@ fn agents_are_seen_at_work_on_their_topics() {
     });
     assert!(harness.act_for(|window| window.is_turning()));
 
+    // A light goes round its card, and round no other, on the graph as on the
+    // board. Without animations there is none, and nothing turns.
+    for shown in ["topics-board", "topics-graph"] {
+        harness.click_on(shown);
+        assert!(is_drawn(&mut harness, "light:fix") && !is_drawn(&mut harness, "light:next"));
+    }
+    harness.act(|window, w, cx| window.set(|settings| settings.animations = false, w, cx));
+    harness.draw();
+    assert!(!is_drawn(&mut harness, "light:fix"));
+    assert!(!harness.act_for(|window| window.is_turning()));
+    harness.act(|window, w, cx| window.set(|settings| settings.animations = true, w, cx));
+    harness.draw();
+    assert!(is_drawn(&mut harness, "light:fix"));
+
     // Nothing is asked of the daemon once no page shows it.
     harness.click_on(&line);
     let wanted = agent.clone();
@@ -361,6 +376,7 @@ fn agents_are_seen_at_work_on_their_topics() {
         Some((AgentEventKind::Blocked, "Bash: ls")),
     );
     wait_until_it_says(&mut harness, "fix", "Waits for you");
+    assert!(!is_drawn(&mut harness, "light:fix"));
     turn(
         &mut harness,
         &agent,
@@ -535,4 +551,231 @@ fn a_tour_of_the_zoom_of_the_page_of_a_project() {
     show_zoomed(&mut harness, "topics-graph");
     harness.click_on("topics-board");
     show_zoomed(&mut harness, "topics-board");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn several_topics_are_started_at_once() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "maybe", "# Perhaps\n\n- Stage: idea\n");
+    write_topic(&app, "later", "# Later\n\n- Stage: design\n- Needs: fix\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+
+    // What lacks something is not there, and an idea is not ticked.
+    harness.click_on("topics-several");
+    assert!(is_drawn(&mut harness, "start:maybe") && !is_drawn(&mut harness, "start:later"));
+    show(&mut harness, "topics-several", WIDE_AND_NARROW);
+    harness.click_on("start:look");
+    harness.click_on("start:maybe");
+    harness.click_on("start-with-Model:Sonnet");
+    harness.click_on("start-with-Effort:low");
+    harness.press("enter");
+    harness.wait_for_window("two are started, in worktrees of their own", |window| {
+        let started = |name: &str| window.sessions.iter().any(|tab| tab.worktree == name);
+        started("fix") && started("maybe") && !started("look")
+    });
+    // The page stays, and each was asked with what was chosen.
+    assert!(harness.act_for(|window| window.project_shown().is_some()));
+    let asked = harness.act_for(|window| {
+        let mut tabs = window.sessions.iter();
+        let tab = tabs.find(|tab| tab.worktree == "maybe").expect("there");
+        tab.args.clone()
+    });
+    let has = |one: &str, other: &str| {
+        asked
+            .windows(2)
+            .any(|pair| pair[0] == one && pair[1] == other)
+    };
+    assert!(
+        has("--model", "sonnet") && has("--effort", "low"),
+        "{asked:?}"
+    );
+    let request = asked.last().expect("a request");
+    assert!(request.contains("maybe.md") && request.contains("what there is to decide"));
+
+    // One that has an agent is not offered again: one topic is left.
+    harness.wait_for_window("nothing is left to start at once", |window| {
+        window.drawn.at("topics-several").is_none() && window.drawn.at("topics-starting").is_none()
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn auto_mode_is_asked_for_followed_and_stopped_on_the_page() {
+    use gypaete_client::{AutoRun, AutoState, AutoStep, AutoTopic};
+
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "maybe", "# Perhaps\n\n- Stage: idea\n");
+    write_topic(&app, "later", "# Later\n\n- Stage: design\n- Needs: fix\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+    let run = |window: &Workspace| {
+        let mut worktrees = window.worktrees.iter();
+        let main = worktrees.find(|one| one.repository == "app" && one.name.is_empty());
+        main.and_then(|main| main.auto.clone()?.run)
+    };
+
+    // What needs another one is offered too: it comes in a later batch.
+    harness.click_on("topics-auto");
+    assert!(is_drawn(&mut harness, "start:later") && is_drawn(&mut harness, "start:maybe"));
+    harness.click_on("auto-how:Keep going");
+    harness.click_on("auto-most:3");
+    show(&mut harness, "topics-auto", WIDE_AND_NARROW);
+    // Nothing says how this project is tested: it is refused.
+    harness.press("enter");
+    harness.wait_for_window("why it cannot run is said", |window| {
+        matches!(&window.said, Some(Said::Refusal { why, .. }) if why.contains("is missing"))
+    });
+    harness.press("escape");
+
+    let check = app.join(".gypaete/check");
+    std::fs::write(&check, "#!/bin/sh\n").expect("write the check");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    harness.click_on("topics-auto");
+    harness.click_on("auto-how:Keep going");
+    harness.press("enter");
+    harness.wait_for_window("an agent foresees what each would change", |window| {
+        run(window).is_some_and(|run| run.keep_going && run.step == AutoStep::Foreseeing)
+            && window.sessions.iter().any(|tab| tab.name == "Foresees")
+    });
+    harness.wait_for_window("the page says so", |window| {
+        window.drawn.at("auto-strip").is_some() && window.drawn.at("topics-auto").is_none()
+    });
+
+    // How it looks at work, which the daemon says.
+    let at_work = harness.act_for(run).expect("it runs");
+    let topic = |name: &str, title: &str, state, words: &str| AutoTopic {
+        name: name.to_owned(),
+        title: title.to_owned(),
+        worktree: name.to_owned(),
+        state,
+        words: words.to_owned(),
+    };
+    let shown = AutoRun {
+        step: AutoStep::Working,
+        batch: 2,
+        topics: vec![
+            topic("a", "The wheel scrolls", AutoState::Merged, ""),
+            topic("fix", "Fix it", AutoState::Working, ""),
+            topic("b", "A key for it", AutoState::Ready, ""),
+            topic(
+                "look",
+                "A look",
+                AutoState::NeedsYou,
+                "it asks you: Which of these two?",
+            ),
+            topic(
+                "c",
+                "What agents are told",
+                AutoState::LeftOut,
+                "it changes AGENTS.md, which guards what is merged without you",
+            ),
+            topic("later", "", AutoState::Later, ""),
+        ],
+        ..at_work
+    };
+    harness.act(|window, _, cx| {
+        for worktree in &mut window.worktrees {
+            if let Some(auto) = &mut worktree.auto
+                && worktree.repository == "app"
+            {
+                auto.run = Some(shown.clone());
+            }
+        }
+        cx.notify();
+    });
+    show(&mut harness, "topics-auto-runs", WIDE_AND_NARROW);
+
+    harness.click_on("auto-stop");
+    harness.wait_for_window("it is over", |window| {
+        run(window).is_some_and(|run| run.words.contains("you stopped it"))
+    });
+    harness.click_on("auto-dismiss");
+    harness.wait_for_window("nothing is left of it", |window| {
+        run(window).is_none() && window.drawn.at("auto-strip").is_none()
+    });
+}
+
+/// Nine agents at work at once, each on a topic of its own, on the page of
+/// the project.
+fn nine_at_work(harness: &mut Harness) {
+    let app = start(harness);
+    write_all_topics(&app);
+    harness.install_agent("claude");
+    let topics = [
+        "topics",
+        "project-page",
+        "roadmap",
+        "home",
+        "second-review",
+        "in-words",
+        "small-changes",
+        "alone",
+        "bots",
+    ];
+    let agents = topics.map(|topic| agent_in(harness, topic, topic));
+    open_the_page(harness, "app");
+    wait_for_topics(harness, "phone");
+    for agent in &agents {
+        turn(harness, agent, None);
+        uses(harness, agent, "Runs cargo test");
+    }
+    for topic in topics {
+        wait_until_it_says(harness, topic, "Runs cargo test");
+    }
+    harness.act(|window, _, cx| window.choose_topic("phone", cx));
+}
+
+/// The light goes round the cards, and with the animations off it does not.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_nine_agents_at_work() {
+    let mut harness = Harness::start("printf one; cat");
+    nine_at_work(&mut harness);
+    let size = [("whole", 1440., 1100.)];
+    for shown in ["topics-graph", "topics-board"] {
+        harness.click_on(shown);
+        for part in ["a", "b"] {
+            show_whole(&mut harness, &format!("at-work-{shown}-{part}"), &size);
+            harness.cx.advance_clock(Duration::from_millis(2100));
+        }
+        harness.act(|window, w, cx| window.set(|settings| settings.animations = false, w, cx));
+        show_whole(&mut harness, &format!("at-work-{shown}-still"), &size);
+        harness.act(|window, w, cx| window.set(|settings| settings.animations = true, w, cx));
+    }
+}
+
+/// Prints what the light costs, for `docs/performance.md`: run it alone, in a
+/// release build, with `--nocapture`.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_nine_agents_at_work_cost_is_printed() {
+    let mut harness = Harness::start("printf one; cat");
+    nine_at_work(&mut harness);
+    harness.resize(1440., 1100.);
+    for shown in ["topics-graph", "topics-board"] {
+        harness.click_on(shown);
+        for moves in [false, true, false, true] {
+            harness.act(move |window, w, cx| {
+                window.set(|settings| settings.animations = moves, w, cx);
+            });
+            print_draws(
+                &mut harness,
+                &format!("{shown}, animations {moves}"),
+                |harness| harness.cx.advance_clock(Duration::from_millis(50)),
+            );
+        }
+    }
 }

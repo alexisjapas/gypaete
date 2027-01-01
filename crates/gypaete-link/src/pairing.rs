@@ -12,10 +12,16 @@
 //! without a line and with nothing asked for there first (ADR 0067, see
 //! `page`): the rest is the same, less the secret.
 //!
+//! A phone reads the line as a code, with its camera (ADR 0070). What it
+//! read says which computer it has to reach, so that its user has nothing to
+//! compare there: it says yes by itself, and the user says it on the
+//! computer.
+//!
 //! What the two ends say to each other, as lines of JSON on one stream:
 //!
 //! - the end that joins: its name, the hash of its number, the secret of
-//!   the line if it was given one, and where it accepts connections;
+//!   the line if it was given one, where it accepts connections, and
+//!   whether it is a phone;
 //! - the end that was asked: `refused` and why, or its name, its number,
 //!   and where it accepts connections;
 //! - the end that joins: its number;
@@ -29,13 +35,13 @@ use std::time::Duration;
 
 use gypaete_proto::local::is_computer_name;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{EndpointAddr, PublicKey, RelayUrl, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, TransportAddr};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::book::{Computer, now};
+use crate::book::{Book, Computer, now};
 use crate::code::{self, Code, Line, Nonce, Secret};
 use crate::lines::{self, text};
 use crate::link::{Link, PAGE_ALPN, PAIR_ALPN, close, code as close_code, relays_said};
@@ -81,6 +87,14 @@ pub(crate) struct Window {
     events: Option<mpsc::Sender<Event>>,
     /// What the user wants to call the other computer.
     name: Option<String>,
+    /// The line is shown as a code for a phone.
+    for_phone: bool,
+}
+
+impl Window {
+    pub(crate) fn is_for_phone(&self) -> bool {
+        self.for_phone
+    }
 }
 
 /// What the end that was asked hears of an attempt.
@@ -163,6 +177,7 @@ fn bytes<const N: usize>(message: &Value, field: &str) -> Option<[u8; N]> {
 struct Found {
     addresses: Vec<SocketAddr>,
     relays: Vec<RelayUrl>,
+    phone: bool,
 }
 
 impl Found {
@@ -170,6 +185,7 @@ impl Found {
         Self {
             addresses: addresses(message),
             relays: relays_said(message),
+            phone: message.get("phone").and_then(Value::as_bool) == Some(true),
         }
     }
 }
@@ -179,6 +195,9 @@ pub(crate) struct Peer {
     send: SendStream,
     recv: BufReader<RecvStream>,
     connection: Connection,
+    /// What the other one was reached from: a connection ends with its
+    /// endpoint, and the one a phone is paired from can be for that alone.
+    from: Option<Endpoint>,
 }
 
 impl Peer {
@@ -187,6 +206,7 @@ impl Peer {
             send,
             recv: BufReader::new(recv),
             connection,
+            from: None,
         }
     }
 
@@ -229,6 +249,8 @@ impl Peer {
         };
         let _ = tokio::time::timeout(KEPT_PATIENCE, drained).await;
         self.connection.close(close_code(close::DONE), b"done");
+        // Told to the other end before the endpoint goes, if it goes.
+        drop(self.from.take());
     }
 }
 
@@ -238,6 +260,7 @@ async fn agree(peer: &mut Peer, user: impl Future<Output = bool>) -> Result<(), 
         send,
         recv,
         connection,
+        from: _,
     } = peer;
     let theirs = lines::read(recv);
     tokio::pin!(theirs);
@@ -283,27 +306,16 @@ async fn keep(
 ) -> Result<Paired, String> {
     let key = peer.connection.remote_id();
     let files = link.files.clone();
+    let (is_phone, here_is_phone) = (found.phone, link.is_phone());
+    // A phone goes to the computer as soon as it keeps it, and would be
+    // refused there as long as it is not kept itself: the computer is first.
+    let mut confirmed = here_is_phone && says_kept(peer).await;
     let name = tokio::task::spawn_blocking(move || {
         files.change(|book| {
-            if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
-                // Paired again: it keeps the name it had.
-                known.addresses = found.addresses;
-                known.relays = found.relays;
-                known.paired = now();
-                // Paired again on purpose: it is let in again.
-                known.disconnected = false;
-                return Ok(known.name.clone());
+            let name = keep_in(book, key, &offered, wanted, found);
+            if here_is_phone {
+                book.follow_relays_of_computers();
             }
-            let name = book.free_name(wanted.as_deref().unwrap_or(&offered));
-            book.computers.push(Computer {
-                name: name.clone(),
-                key,
-                paired: now(),
-                connected: now(),
-                addresses: found.addresses,
-                disconnected: false,
-                relays: found.relays,
-            });
             Ok(name)
         })
     })
@@ -317,15 +329,58 @@ async fn keep(
     link.reload();
     // What it said when it refused this one is over.
     link.is_let_in_by(&key);
-    link.wait_until_reachable(&name).await;
+    if !is_phone {
+        link.wait_until_reachable(&name).await;
+    }
     log::info!("paired with {name}");
-    let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
+    if !here_is_phone {
+        let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
+    }
     peer.say(&json!({"kept": true})).await?;
-    let confirmed = matches!(
+    if !here_is_phone {
+        confirmed = says_kept(peer).await;
+    }
+    Ok(Paired { name, confirmed })
+}
+
+/// Waits for the other end to say that it kept this one.
+async fn says_kept(peer: &mut Peer) -> bool {
+    matches!(
         tokio::time::timeout(KEPT_PATIENCE, peer.hear()).await,
         Ok(Ok(message)) if message.get("kept").and_then(Value::as_bool) == Some(true)
-    );
-    Ok(Paired { name, confirmed })
+    )
+}
+
+/// Puts the other end in the book, and returns what it is called there.
+fn keep_in(
+    book: &mut Book,
+    key: PublicKey,
+    offered: &str,
+    wanted: Option<String>,
+    found: Found,
+) -> String {
+    if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
+        // Paired again: it keeps the name it had.
+        known.addresses = found.addresses;
+        known.relays = found.relays;
+        known.phone = found.phone;
+        known.paired = now();
+        // Paired again on purpose: it is let in again.
+        known.disconnected = false;
+        return known.name.clone();
+    }
+    let name = book.free_name(wanted.as_deref().unwrap_or(offered));
+    book.computers.push(Computer {
+        name: name.clone(),
+        key,
+        paired: now(),
+        connected: now(),
+        addresses: found.addresses,
+        disconnected: false,
+        relays: found.relays,
+        phone: found.phone,
+    });
+    name
 }
 
 /// Closes the window, and lets the endpoint be bound again, whatever ends
@@ -356,12 +411,14 @@ async fn user_says<R: AsyncBufRead + Unpin>(user: &mut R) -> bool {
 }
 
 /// Pairing asked for on this computer: shows the line, waits for another
-/// computer, and asks the user to compare the codes.
+/// computer, and asks the user to compare the codes. With `for_phone`, the
+/// line is for a phone to read as a code.
 pub(crate) async fn ask<R, W>(
     link: Arc<Link>,
     mut from_user: R,
     mut to_user: W,
     name: Option<String>,
+    for_phone: bool,
 ) where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -378,6 +435,7 @@ pub(crate) async fn ask<R, W>(
             deadline,
             events: Some(events),
             name,
+            for_phone,
         });
         Ok(())
     })();
@@ -397,13 +455,21 @@ pub(crate) async fn ask<R, W>(
     let line = Line {
         key: link.public(),
         addresses: link.accepting_addresses(&endpoint),
+        relays: if for_phone {
+            link.relay_to_be_found_at().await.into_iter().collect()
+        } else {
+            Vec::new()
+        },
         secret,
     };
-    // Those on the local network see it in their list (ADR 0062).
-    link.announce(Some(crate::nearby::waiting_to_be_paired(
-        &secret,
-        &link.host_name,
-    )));
+    // Those on the local network see it in their list (ADR 0062). Not the
+    // one for a phone: who has its secret is taken for who read the code.
+    if !for_phone {
+        link.announce(Some(crate::nearby::waiting_to_be_paired(
+            &secret,
+            &link.host_name,
+        )));
+    }
     tell(
         &mut to_user,
         json!({"line": line.to_string(), "name": link.host_name, "seconds": patience().as_secs()}),
@@ -512,7 +578,7 @@ pub(crate) async fn as_asked<W: AsyncWrite + Unpin>(
 
 /// Another computer that comes to be paired with this one, which asked for
 /// it.
-pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
+pub(crate) async fn asked(link: Arc<Link>, connection: Connection, relayed: bool) {
     let window = crate::link::lock(&link.window).as_ref().map(|window| {
         (
             window.secret,
@@ -534,7 +600,16 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
         _ => return,
     };
     let with_secret = bytes::<16>(&hello, "secret");
-    if !with_secret.is_some_and(|theirs| code::same_secret(&theirs, &secret)) {
+    let has_it = with_secret.is_some_and(|theirs| code::same_secret(&theirs, &secret));
+    if !has_it && relayed {
+        // Anyone who knows the key of this computer can come through a
+        // relay, and would end every pairing: the phone that is waited for
+        // is still. The secret is not to be guessed in two minutes.
+        peer.connection
+            .close(close_code(close::NOT_PAIRING), b"not pairing");
+        return;
+    }
+    if !has_it {
         // A line that is wrong ends the pairing: whoever has the right one
         // can ask for another, and nobody gets a second try at guessing.
         let taken = crate::link::lock(&link.window)
@@ -629,10 +704,13 @@ async fn reach(
     link: &Arc<Link>,
     key: PublicKey,
     addresses: Vec<SocketAddr>,
+    relays: Vec<RelayUrl>,
     secret: Option<&Secret>,
 ) -> Result<(Peer, Value, Nonce), NotPaired> {
-    let endpoint = link.endpoint().await?;
-    let target = EndpointAddr::from_parts(key, addresses.into_iter().map(TransportAddr::Ip));
+    let endpoint = link.endpoint_to_pair(!relays.is_empty()).await?;
+    let addresses = addresses.into_iter().map(TransportAddr::Ip);
+    let relays = relays.into_iter().map(TransportAddr::Relay);
+    let target = EndpointAddr::from_parts(key, addresses.chain(relays));
     let protocol = if secret.is_some() {
         PAIR_ALPN
     } else {
@@ -648,6 +726,7 @@ async fn reach(
     };
     let (send, recv) = connection.open_bi().await.map_err(|_| lost(&connection))?;
     let mut peer = Peer::new(send, recv, connection);
+    peer.from = Some(endpoint.clone());
     let nonce: Nonce = code::nonce()?;
     let ours = link.accepting_addresses(&endpoint);
     let mut hello = json!({
@@ -658,6 +737,9 @@ async fn reach(
     });
     if let Some(secret) = secret {
         hello["secret"] = json!(code::hex(secret));
+    }
+    if link.is_phone() {
+        hello["phone"] = json!(true);
     }
     peer.say(&hello).await?;
     let answer = tokio::time::timeout(NUMBER_PATIENCE, peer.hear())
@@ -691,6 +773,12 @@ async fn as_joining<W: AsyncWrite + Unpin>(
         if found.addresses.is_empty() {
             found.addresses = known;
         }
+        // Where it was reached is known to work from here, whatever it says
+        // of itself.
+        if let Some(address) = crate::link::address_of(&peer.connection) {
+            found.addresses.retain(|told| *told != address);
+            found.addresses.insert(0, address);
+        }
         keep(link, &mut peer, from, wanted, found).await
     }
     .await;
@@ -718,8 +806,12 @@ pub(crate) async fn join<R, W>(
             return Err(NotPaired::from("this is the line of this computer itself"));
         }
         let known = line.addresses.clone();
-        let reached = reach(&link, line.key, known.clone(), Some(&line.secret)).await?;
-        let user = user_says(&mut from_user);
+        let (relays, secret) = (line.relays, Some(&line.secret));
+        let reached = reach(&link, line.key, known.clone(), relays, secret).await?;
+        // The code that a phone read is of the computer it reached, whose
+        // user says yes there.
+        let has_read_it = link.is_phone();
+        let user = async { has_read_it || user_says(&mut from_user).await };
         as_joining(&link, reached, known, name, user, &mut to_user).await
     })
     .await
@@ -782,7 +874,7 @@ pub(crate) async fn request<R, W>(
     *crate::link::lock(&link.asking) = Some((key, sender));
     let asking = Asked(&link);
     let met = {
-        let ours = reach(&link, key, addresses.clone(), None);
+        let ours = reach(&link, key, addresses.clone(), Vec::new(), None);
         tokio::pin!(ours);
         tokio::select! {
             reached = &mut ours => reached.map(Met::Ours),

@@ -11,6 +11,7 @@ mod computers;
 mod conversation;
 pub mod names;
 mod notices;
+mod qr;
 mod report;
 mod settings;
 mod sizing;
@@ -47,23 +48,24 @@ pub use gypaete_proto::software;
 pub use gypaete_proto::{
     Activity, AgentChoice, AgentCommand, AgentEvent, AgentEventKind, AgentInfo, AgentModel,
     AgentRequest, AnswerDecision, AnswerStep, Apart, Approval, Ask, Asked, AskedChoice,
-    AskedQuestion, AskedStep, Audience, BackgroundTask, BranchOverview, Candidate, Card,
-    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Check, CheckLog, CheckOutcome,
-    ChosenAnswer, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
-    ConversationAbilities, ConversationState, CreateSession, Decision, DecisionAnswer,
-    DecisionChoice, DecisionList, Discussion, DiscussionWords, Document, Entry, EntryKind,
-    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, Leak,
-    LeakSettings, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether,
-    MergedTogether, Mode, NamedTest, NoticeKind, OpenPullRequest, OtherMain, Outcome, Overview,
-    Pictures, PicturesStep, Point, PointAnswer, ProgramThere, Proposal, PullRequest,
-    PullRequestDraft, PullRequestState, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme, Remains,
-    RemoteBranch, RepositoryInfo, RequestAnswer, RequestKind, Review, ReviewNews, ReviewStep,
-    ReviewedTests, SaidByUser, SaidPicture, Say, SessionId, SessionInfo, SessionReview, Setup,
-    SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession,
-    Status, Step, StepChange, StepKind, StepState, SwitchSession, Tell, Together, TogetherMember,
-    TogetherRequest, TogetherStep, TopicFile, TopicFiles, TurnEnd, Update, UpdateStep, Usage,
-    UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
+    AskedQuestion, AskedStep, Audience, Auto, AutoRequest, AutoRun, AutoState, AutoStep, AutoTopic,
+    BackgroundTask, BeginAuto, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
+    ChangedLines, ChangedScene, Check, CheckLog, CheckOutcome, ChosenAnswer, Combination,
+    CombinedMember, CommitChanges, Comparison, Conflict, ConversationAbilities, ConversationState,
+    CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Discussion,
+    DiscussionWords, Document, Entry, EntryKind, ErrorCode, Exit, FileChange, FileExtent, FollowUp,
+    ForeseenTopic, Handover, HandoverStep, InWorktree, Leak, LeakSettings, Leaks, LineChange,
+    LookForLeaks, Looked, MOST_OF_A_BATCH, MainBranch, MergeTogether, MergedTogether, Mode,
+    NamedTest, NoticeKind, OpenPullRequest, OtherMain, Outcome, Overview, Pictures, PicturesStep,
+    Point, PointAnswer, ProgramThere, Proposal, PullRequest, PullRequestDraft, PullRequestState,
+    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
+    ReadDecisionDocument, ReadPicture, Readiness, Readme, Remains, RemoteBranch, RepositoryInfo,
+    RequestAnswer, RequestKind, Review, ReviewNews, ReviewStep, ReviewedTests, SaidByUser,
+    SaidPicture, Say, SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect,
+    SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession, Status, Step, StepChange,
+    StepKind, StepState, SwitchSession, Tell, Together, TogetherMember, TogetherRequest,
+    TogetherStep, TopicFile, TopicFiles, TurnEnd, Update, UpdateStep, Usage, UsageLimit, Verdict,
+    VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -76,6 +78,7 @@ pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     waits_for_an_answer, worktree_label,
 };
+pub use crate::qr::QrCode;
 pub use crate::report::{report, report_usage, report_with_note};
 pub use crate::settings::{animations_in, settings_file};
 pub use crate::sizing::Holding;
@@ -553,7 +556,7 @@ impl Client {
     }
 
     /// Has the conversation of an agent go on in its terminal, or without it
-    /// (ADR 0070). Its program is stopped, and started again: whoever is
+    /// (ADR 0072). Its program is stopped, and started again: whoever is
     /// attached to the session hears that it is stopped, and attaches again.
     /// Refused while the agent is at work.
     pub fn switch_session(
@@ -722,6 +725,36 @@ impl Client {
         let tell = PullRequestRequest::TellDiscussions { ids };
         match self.about_pull_request(repository, name, tell)? {
             ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Asks for something about the auto-mode of a repository (ADR 0070):
+    /// what comes of it is in [`WorktreeInfo::auto`].
+    pub fn auto(&self, repository: &str, asked: AutoRequest) -> Result<(), ClientError> {
+        let request = ClientRequest::Auto {
+            repository: repository.to_owned(),
+            request: asked,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Says which files the topics of a batch would change, as the agent in
+    /// `session` foresees it. Returns what it is to read.
+    pub fn foreseen(
+        &self,
+        session: &SessionId,
+        topics: Vec<ForeseenTopic>,
+    ) -> Result<String, ClientError> {
+        let request = ClientRequest::Foreseen {
+            session: session.clone(),
+            topics,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Note(note) => Ok(note),
             other => Err(unexpected(other)),
         }
     }

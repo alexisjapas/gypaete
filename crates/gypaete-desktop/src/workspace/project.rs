@@ -19,14 +19,18 @@
 //! The page is that of the repository of the place that is shown, which is
 //! its main working tree meanwhile: the tabs above it are those of that one.
 
+mod auto;
 mod graph;
 mod home;
+mod light;
 mod setup;
+mod several;
 mod topics;
 mod version;
 mod view;
 
 pub(super) use home::HOME_CELL;
+pub(crate) use several::Several;
 pub(super) use view::{AROUND, NAME_PADDING, WIDE, name_shown};
 
 use std::collections::HashMap;
@@ -192,6 +196,8 @@ pub(super) struct Projects {
     pub(super) board: bool,
     /// What is set up is shown in the place of the rest of the page.
     setup: bool,
+    /// Agents are being started on several topics.
+    starting: bool,
     /// The place it was opened from, which is shown again once it is closed.
     from: Option<Place>,
     /// By the name the window gives the repository.

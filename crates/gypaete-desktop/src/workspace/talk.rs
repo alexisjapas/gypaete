@@ -1,4 +1,4 @@
-//! The conversation of an agent that runs without its terminal (ADR 0070),
+//! The conversation of an agent that runs without its terminal (ADR 0072),
 //! in the place of its terminal: what was said and done, what it waits for,
 //! and the box the user writes in.
 //!

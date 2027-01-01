@@ -9,15 +9,16 @@
 //! first relay is not the one that is used.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::dns::{DnsResolver, FallbackMode};
+use iroh::dns::{BoxIter, DnsError, DnsResolver, FallbackMode, Resolver, TxtRecordData};
 use iroh::endpoint::{NetReportConfig, presets};
 use iroh::{
     Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher as _,
 };
+use n0_future::boxed::BoxFuture;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -188,6 +189,61 @@ pub(crate) fn names() -> DnsResolver {
         .with_system_defaults()
         .with_fallback_mode(FallbackMode::Never)
         .build()
+}
+
+/// The same on a phone: asked of the system itself, which does not say to a
+/// library which servers it uses.
+pub(crate) fn names_of_the_system() -> DnsResolver {
+    DnsResolver::custom(System)
+}
+
+#[derive(Debug)]
+struct System;
+
+impl System {
+    async fn addresses(host: String) -> Result<Vec<IpAddr>, DnsError> {
+        let found = tokio::net::lookup_host((host.as_str(), 0)).await;
+        let found = found.map_err(|error| {
+            log::debug!("the system does not find a relay: {error}");
+            n0_error::e!(DnsError::NoResponse)
+        })?;
+        Ok(found.map(|address| address.ip()).collect())
+    }
+}
+
+impl Resolver for System {
+    fn lookup_ipv4(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv4Addr>, DnsError>> {
+        Box::pin(async move {
+            let found = Self::addresses(host).await?.into_iter();
+            let of_it = found.filter_map(|ip| match ip {
+                IpAddr::V4(ip) => Some(ip),
+                IpAddr::V6(_) => None,
+            });
+            Ok(Box::new(of_it) as BoxIter<Ipv4Addr>)
+        })
+    }
+
+    fn lookup_ipv6(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv6Addr>, DnsError>> {
+        Box::pin(async move {
+            let found = Self::addresses(host).await?.into_iter();
+            let of_it = found.filter_map(|ip| match ip {
+                IpAddr::V6(ip) => Some(ip),
+                IpAddr::V4(_) => None,
+            });
+            Ok(Box::new(of_it) as BoxIter<Ipv6Addr>)
+        })
+    }
+
+    /// Nothing that the link uses is there.
+    fn lookup_txt(&self, _host: String) -> BoxFuture<Result<BoxIter<TxtRecordData>, DnsError>> {
+        Box::pin(async { Err(n0_error::e!(DnsError::NoResponse)) })
+    }
+
+    fn clear_cache(&self) {}
+
+    fn reset(&self) -> Box<dyn Resolver> {
+        Box::new(System)
+    }
 }
 
 /// The name of a relay, for the user.
@@ -615,6 +671,15 @@ mod tests {
             let theirs = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
             assert!(!here.contains(public) || theirs.contains(public), "{here}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_phone_asks_the_system_for_names() {
+        let names = names_of_the_system();
+        let wait = Duration::from_secs(5);
+        let found = names.lookup_ipv4("localhost", wait).await;
+        let found: Vec<IpAddr> = found.expect("its own name").collect();
+        assert_eq!(found, [IpAddr::from([127, 0, 0, 1])]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,0 +1,118 @@
+// Auto-mode: topics of a project started in batches, and merged (ADR 0070).
+
+syntax = "proto3";
+
+package gypaete;
+
+import "agents.proto";
+import "sessions.proto";
+
+// About the auto-mode of a repository. Reply: `Ok`.
+message AutoRequest {
+  // The name of the repository.
+  string repository = 1;
+  oneof body {
+    // Refused, with what to do, when the repository has no script that runs
+    // its tests, when its work is not reviewed or is merged by pull request,
+    // and while another one runs there.
+    BeginAuto begin = 2;
+    StopAuto stop = 3;
+    // The most topics of a batch from now on, from 1 to 9.
+    uint32 most = 4;
+    // What one that is over came to was read.
+    DismissAuto dismiss = 5;
+  }
+}
+
+message BeginAuto {
+  // The topics that may be taken, by name, those that matter most first.
+  repeated string topics = 1;
+  // What their agents run with.
+  AgentChoice choice = 2;
+  // Batch after batch, until nothing can start. Otherwise one batch.
+  bool keep_going = 3;
+  // What the sessions are given.
+  StartSession start = 4;
+}
+
+message StopAuto {
+  // Nothing more is started nor merged. Otherwise the batch under way is
+  // brought to its end first.
+  bool now = 1;
+}
+
+message DismissAuto {}
+
+// What the agent of the session this is from foresees of the topics it was
+// asked about. Reply: `Note`.
+message Foreseen {
+  message Topic {
+    string name = 1;
+    // The files it would change, from the top of the repository.
+    repeated string files = 2;
+    // They cannot be told.
+    bool unknown = 3;
+  }
+  repeated Topic topics = 1;
+}
+
+// The auto-mode of a repository, with its main working tree.
+message Auto {
+  // The most topics of a batch.
+  uint32 most = 1;
+  // Absent when none runs, and once what it came to was read.
+  AutoRun run = 2;
+}
+
+message AutoRun {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // What the next batch is made of is being looked for.
+    STEP_FORESEEING = 1;
+    // Agents work on the topics of the batch.
+    STEP_WORKING = 2;
+    // What is ready is put together, tested and merged.
+    STEP_MERGING = 3;
+    // The next batch waits for a limit of the account to start again.
+    STEP_LIMITED = 4;
+    // It is over, and `words` says why.
+    STEP_OVER = 5;
+  }
+  Step step = 1;
+  // What there is to say of the step.
+  string words = 2;
+  bool keep_going = 3;
+  // It ends with the batch under way.
+  bool stopping = 4;
+  // The number of the batch, from 1.
+  uint32 batch = 5;
+  repeated AutoTopic topics = 6;
+  // When the limit that is waited for starts again, in seconds since the
+  // Unix epoch; 0 when none is.
+  int64 until = 7;
+}
+
+message AutoTopic {
+  enum State {
+    // Never sent. From a newer daemon.
+    STATE_UNSPECIFIED = 0;
+    // For a later batch.
+    STATE_LATER = 1;
+    // Its agent works, or its reviewer.
+    STATE_WORKING = 2;
+    // It cannot go on without the user.
+    STATE_NEEDS_YOU = 3;
+    STATE_READY = 4;
+    STATE_MERGED = 5;
+    // It is not merged by itself.
+    STATE_LEFT_OUT = 6;
+  }
+  string name = 1;
+  string title = 2;
+  // Empty until it has one.
+  string worktree = 3;
+  State state = 4;
+  // Why, when there is a reason to give.
+  string words = 5;
+}

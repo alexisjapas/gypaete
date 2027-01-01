@@ -183,7 +183,7 @@ impl Registry {
     }
 
     /// Has the conversation of an agent go on in its terminal, or without it
-    /// (ADR 0070): its program ends, and is started again the other way.
+    /// (ADR 0072): its program ends, and is started again the other way.
     pub(super) fn switch(&mut self, request: Request, id: &SessionId, switch: SwitchSession) {
         let Some(record) = self.records.get(id) else {
             self.no_such_session(request, id);
@@ -529,7 +529,7 @@ pub(super) struct Starting {
     pub(super) program: PathBuf,
 }
 
-/// What it takes to start an agent without its terminal (ADR 0070).
+/// What it takes to start an agent without its terminal (ADR 0072).
 pub(super) struct Talking {
     trust: Arc<Trust>,
     /// The user says now that they trust what is where it starts.

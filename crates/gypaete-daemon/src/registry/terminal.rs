@@ -94,7 +94,7 @@ impl Registry {
     }
 
     /// Passes on to the host what a client that is attached to a session asks
-    /// of its conversation (ADR 0070).
+    /// of its conversation (ADR 0072).
     pub(super) fn converse(
         &mut self,
         request: Request,

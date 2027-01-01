@@ -23,6 +23,9 @@
 // - a field number is never reused and never changes meaning; a removed field
 //   is marked `reserved`, and is removed only in a version of Gypaete whose
 //   minor number changes: `scripts/compatibility` fails until then;
+// - when a merge finds one number taken on both sides, what `main` has keeps
+//   it, and the branch takes the next free one: builds of `main` are in use.
+//   `cargo test --workspace a_number_means` compares with `main`;
 // - within a protocol version, only add: fields, messages, enum values;
 // - a receiver ignores what it does not know, and answers a request it does
 //   not know with `Error.UNSUPPORTED`;

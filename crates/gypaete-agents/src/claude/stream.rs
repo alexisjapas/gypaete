@@ -4,7 +4,7 @@
 //! (<https://code.claude.com/docs/en/headless>). The requests it makes and
 //! takes besides, as the one to be allowed something, are those its own SDK
 //! uses, and are documented nowhere: what is relied on here was observed with
-//! Claude Code 2.1.358 (ADR 0070). So whatever is not known is passed over,
+//! Claude Code 2.1.358 (ADR 0072). So whatever is not known is passed over,
 //! and a request that is not known is answered that it is not.
 
 use std::collections::{HashMap, HashSet};

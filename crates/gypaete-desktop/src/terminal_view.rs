@@ -83,7 +83,7 @@ pub(crate) enum Open {
     /// the size of the view, which then shows it.
     Start(SessionId),
     /// A session whose agent is to go on in its terminal, or without it
-    /// (ADR 0070): `conversation` is which, and `trusted` whether the user
+    /// (ADR 0072): `conversation` is which, and `trusted` whether the user
     /// said that the files of the project can be trusted.
     Switch {
         session: SessionId,

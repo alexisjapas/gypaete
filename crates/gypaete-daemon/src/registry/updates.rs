@@ -70,6 +70,11 @@ impl Registry {
             .is_ok_and(|worktrees| self.updates.has_main_moved(ticket, worktrees));
         if let Ok(worktrees) = &worktrees {
             self.follow_the_set(repository, ticket, worktrees);
+            let merged = match &about {
+                Listing::Merged(name) => Some(name.as_str()),
+                _ => None,
+            };
+            self.listed_for_auto(repository, ticket, worktrees, merged);
         }
         match (worktrees, about) {
             (Ok(worktrees), Listing::Changed | Listing::Merged(_)) if moved => {
@@ -97,6 +102,7 @@ impl Registry {
             (Err(error), _) if error.code == ErrorCode::NotFound => {
                 self.updates.forget(repository);
                 self.end_the_set(repository);
+                self.forget_auto(repository);
             }
             (Err(error), _) => log::warn!("{repository}: {}", error.message),
         }
@@ -143,7 +149,7 @@ impl Registry {
                 Some(Topic::Review) => {}
                 Some(topic @ Topic::PullRequest(_)) => self.told_of_pull_request(&id, topic),
                 Some(Topic::Update) => self.updates.written(&id),
-                Some(Topic::Repair) => {}
+                Some(Topic::Repair | Topic::Auto) => {}
                 Some(Topic::Dismissed) => self.proposals.told(&id),
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
                 Some(Topic::Answer(number)) => {

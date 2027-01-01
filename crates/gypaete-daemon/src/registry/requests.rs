@@ -92,6 +92,9 @@ impl Registry {
             ClientRequest::CreateSession(create) if create.proposal != 0 => {
                 self.create_proposed(request, create);
             }
+            ClientRequest::CreateSession(create) if create.choice.is_some() => {
+                self.create_chosen(request, create);
+            }
             ClientRequest::CreateSession(create) => {
                 self.create(request, create, false);
             }
@@ -416,6 +419,13 @@ impl Registry {
                 self.work(request, Work::Reads, move |all| {
                     all.read_picture(&read).map(ServerReply::Picture)
                 });
+            }
+            ClientRequest::Auto {
+                repository,
+                request: asked,
+            } => self.auto(request, repository, asked),
+            ClientRequest::Foreseen { session, topics } => {
+                self.foreseen(request, &session, topics);
             }
             ClientRequest::LookForLeaks(look) => {
                 self.work(request, Work::Reads, move |all| {

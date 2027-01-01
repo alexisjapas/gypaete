@@ -190,11 +190,12 @@ impl Workspace {
     /// directory is still where it was, which nothing else tells: the
     /// daemon is asked again.
     pub(crate) fn visit(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let computer = self.computer_of(&place.repository);
         match self.to_read(&place) {
             Some(session) => self.select(session, window, cx),
             None => self.select_place(place, window, cx),
         }
-        self.list_worktrees(window, cx);
+        self.list_worktrees_of(computer, window, cx);
     }
 
     /// Shows a place: the tab that was last looked at there, or else the

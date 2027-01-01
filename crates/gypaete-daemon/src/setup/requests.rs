@@ -25,7 +25,8 @@ pub(super) const BRANCHES: [(&str, &str); 4] = [
 
 /// What each of them ends with.
 const ALWAYS: &str = "Look at what is there before you write anything, keep it short, and commit \
-                      it on this branch. Ask the user what you cannot find out.";
+                      it on this branch. Decide the details yourself: ask the user only what \
+                      matters and that you cannot find out.";
 
 /// The agent that settles a line in this state, or nothing where none can,
 /// or has to.
@@ -113,7 +114,8 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
                  Claude Code reads only the second one. Bring them together in AGENTS.md without \
                  losing a rule, and have the other one only hold the line `@AGENTS.md`, which \
                  leads there, and what is for Claude Code alone. Where they contradict each \
-                 other, ask the user which one is right.",
+                 other and nothing in the repository settles it, ask the user which one is \
+                 right.",
                 facts.claude_at
             ),
         ),
@@ -136,10 +138,10 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
             format!(
                 "Write down what this project works on, one topic for each thing that is worked \
                  on or planned, with `gypaete topic new`: `gypaete topic --help` says how. {} Ask \
-                 the user what the project is after and what matters the most, and show them the \
-                 list before you commit it. Say what each topic needs of the others, as it is \
-                 what the page of the project draws. Write nothing private: no name of a person \
-                 or of a computer.",
+                 the user what the project is after and what matters the most only if nothing \
+                 there says it, and give them the list at the end. Say what each topic \
+                 needs of the others, as it is what the page of the project draws. Write nothing \
+                 private: no name of a person or of a computer.",
                 match &facts.plan {
                     // One of a few fixed names, whatever its capitals.
                     Some(plan) => format!("Begin with {plan}, which says where it is going."),
@@ -179,8 +181,8 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
                  reads the work of another before the user does. It says what to look at the \
                  most here: what must never break, the mistakes that came back, the rules that \
                  nothing checks. Find them in the instructions and in the history of the \
-                 corrections, ask the user what worries them, and leave out what holds for any \
-                 project."
+                 corrections, and leave out what holds for any project. Say at the end that the \
+                 user can add what worries them."
             ),
         ),
         "areas" => (
@@ -190,7 +192,8 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
                  start of its path and then its name in the words of the user, such as \
                  `src/payments/ the payments`. A review says with them what a change touches, to \
                  someone who does not read code. The longest start wins, and a line that starts \
-                 with `#` is a remark. Ask the user what they call the parts."
+                 with `#` is a remark. Take the names from what the project shows and from its \
+                 documentation, and say at the end which ones you were not sure of."
             ),
         ),
         "history" => (

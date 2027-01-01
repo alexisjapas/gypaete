@@ -17,6 +17,8 @@ gypaete-term.workspace = true
 
 log.workspace = true
 parking_lot.workspace = true
+# The code a phone reads to be paired. No dependency of its own.
+qrcodegen = "1.8"
 # Waiting for the link to start, as the icon waits for a daemon.
 rustix = { workspace = true, features = ["fs"] }
 # What the link says of itself, in lines of JSON.

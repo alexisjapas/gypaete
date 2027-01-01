@@ -264,6 +264,9 @@ pub(crate) struct Computer {
     /// The relays it said it can be found at: the one it was at first, then
     /// those of its list. None when it uses none, or never said.
     pub(crate) relays: Vec<RelayUrl>,
+    /// Whether it is a phone (ADR 0070): it reaches this computer, and is
+    /// not reached. Nothing dials it.
+    pub(crate) phone: bool,
 }
 
 impl Book {
@@ -275,11 +278,35 @@ impl Book {
     /// Whether a relay is used: when the user said so, and only for as long
     /// as the paired computers are let in (ADR 0068).
     pub(crate) fn uses_relays(&self) -> bool {
+        self.would_use_relays() && !self.computers.is_empty()
+    }
+
+    /// Whether one is once a computer is paired: and while a phone is waited
+    /// for, which may be on another network (ADR 0070).
+    pub(crate) fn would_use_relays(&self) -> bool {
         self.anywhere == Some(true)
             && self.accepting
             && !self.offline
-            && !self.computers.is_empty()
             && self.own_relays.as_ref().is_none_or(|own| !own.is_empty())
+    }
+
+    /// The same on a phone, which lets nobody in and only reaches the
+    /// computers (ADR 0070).
+    pub(crate) fn reaches_through_relays(&self) -> bool {
+        self.anywhere == Some(true) && !self.offline && !self.computers.is_empty()
+    }
+
+    /// On a phone: uses the relays of its computers and no other, whose
+    /// users said there whether any is (ADR 0070).
+    pub(crate) fn follow_relays_of_computers(&mut self) {
+        let mut relays: Vec<RelayUrl> = Vec::new();
+        for relay in self.computers.iter().flat_map(|computer| &computer.relays) {
+            if !relays.contains(relay) && relays.len() < relay::MOST {
+                relays.push(relay.clone());
+            }
+        }
+        self.anywhere = Some(!relays.is_empty());
+        self.own_relays = Some(relays);
     }
 
     pub(crate) fn computer(&self, key: &PublicKey) -> Option<&Computer> {
@@ -456,6 +483,7 @@ impl Computer {
             .flatten()
             .filter_map(|relay| relay::parse(relay.as_str()?).ok())
             .collect();
+        let phone = value.get("phone").and_then(Value::as_bool) == Some(true);
         Ok(Self {
             name,
             key,
@@ -464,6 +492,7 @@ impl Computer {
             addresses,
             disconnected,
             relays,
+            phone,
         })
     }
 
@@ -478,6 +507,9 @@ impl Computer {
         });
         if !self.relays.is_empty() {
             value["relays"] = self.relays.iter().map(ToString::to_string).collect();
+        }
+        if self.phone {
+            value["phone"] = Value::Bool(true);
         }
         value
     }
@@ -588,7 +620,32 @@ mod tests {
             addresses: vec!["192.168.1.2:7393".parse().expect("an address")],
             disconnected: false,
             relays: Vec::new(),
+            phone: false,
         }
+    }
+
+    #[test]
+    fn a_phone_uses_the_relays_of_its_computers_and_no_other() {
+        let mut book = Book {
+            accepting: false,
+            computers: vec![computer("desktop"), computer("laptop")],
+            ..Book::default()
+        };
+        book.follow_relays_of_computers();
+        assert!(!book.reaches_through_relays());
+        assert!(book.relays().is_empty());
+
+        let own = relay::list(["https://relay.example.org"]).expect("a list");
+        for computer in &mut book.computers {
+            computer.relays = own.clone();
+        }
+        book.follow_relays_of_computers();
+        assert!(book.reaches_through_relays());
+        assert_eq!(book.relays(), own);
+        // A computer does not wait at a relay while it lets nobody in.
+        assert!(!book.uses_relays());
+        book.computers.clear();
+        assert!(!book.reaches_through_relays());
     }
 
     #[test]
@@ -610,6 +667,10 @@ mod tests {
                     disconnected: true,
                     relays: relay::public(),
                     ..computer("laptop")
+                },
+                Computer {
+                    phone: true,
+                    ..computer("phone")
                 },
             ],
         };

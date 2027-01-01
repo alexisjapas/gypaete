@@ -27,12 +27,12 @@ use std::process::ExitCode;
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
-use gypaete_agents::{Agent, review};
+use gypaete_agents::{Agent, foresee, review};
 use gypaete_client::{
-    AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
-    JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, Remains, SessionId, SessionInfo,
-    StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of,
-    daemon_program, replace_daemon,
+    AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, ForeseenTopic,
+    InWorktree, JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, Remains, SessionId,
+    SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo,
+    build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{
     Daemon, DaemonConfig, DaemonError, GhCli, GitCli, LeakTools, ProcessLauncher, Report,
@@ -277,6 +277,25 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::ReadyHelp => print(card::HELP.trim_end()),
         Command::ReviewedHelp => print(review::VERDICT_HELP.trim_end()),
+        Command::ForeseenHelp => print(foresee::HELP),
+        Command::Foreseen => {
+            let session = std::env::var(SESSION_VARIABLE).ok();
+            let session = session.filter(|id| !id.is_empty()).map(SessionId::new);
+            let Some(session) = session else {
+                return Err(format!(
+                    "{SESSION_VARIABLE} is not set: foreseen is for the agent that auto-mode \
+                     starts in a session"
+                ));
+            };
+            let foreseen = foresee::parse(&read_message()?).map_err(|why| {
+                format!("{why}. Nothing was taken: say it again as foreseen --help says")
+            })?;
+            let topics = (foreseen.into_iter())
+                .map(|(name, files)| ForeseenTopic { name, files })
+                .collect();
+            let client = connect()?;
+            print(&client.foreseen(&session, topics).map_err(explain)?);
+        }
         Command::Reviewed => {
             let session = std::env::var(SESSION_VARIABLE).ok();
             let session = session.filter(|id| !id.is_empty()).map(SessionId::new);

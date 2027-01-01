@@ -120,6 +120,11 @@ impl Workspace {
                 window.activate_window();
                 return;
             }
+            Some(About::Project(repository)) => {
+                self.open_project(&repository, window, cx);
+                window.activate_window();
+                return;
+            }
             None => return,
         };
         let asks = |question: &Question| question.session.as_ref() == Some(&session);

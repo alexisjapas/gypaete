@@ -1,4 +1,4 @@
-// A conversation with an agent that runs without its terminal (ADR 0070).
+// A conversation with an agent that runs without its terminal (ADR 0072).
 //
 // Nothing here is of one agent: what its program says is turned into these
 // messages by the host of the session, and a client draws them as it can.

@@ -274,7 +274,7 @@ impl Action {
                 disconnected: false,
                 ..
             } => "Connect".to_owned(),
-            Self::ForgetComputer(_) => "Forget computer".to_owned(),
+            Self::ForgetComputer(_) => "Forget".to_owned(),
             Self::ShowPullRequest(_) => "Show pull request".to_owned(),
             Self::SetPullRequests { on: true, .. } => "Merge by pull request".to_owned(),
             Self::SetPullRequests { on: false, .. } => "Merge without a pull request".to_owned(),
