@@ -116,6 +116,9 @@ impl Workspace {
                 self.say(Said::Forgetting { repository }, window, cx);
             }
             Action::ForgetComputer(name) => self.say(Said::ForgettingComputer(name), window, cx),
+            Action::RemoveVoice { name, title } => {
+                self.say(Said::RemovingVoice { name, title }, window, cx);
+            }
             Action::DisconnectComputer { name, disconnected } => {
                 self.disconnect_other_computer(name, disconnected, window, cx);
             }

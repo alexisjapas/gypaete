@@ -72,6 +72,7 @@ impl Workspace {
         self.others.shown = false;
         self.list_agents(window, cx);
         self.read_leak_settings(cx);
+        self.list_voice_models(cx);
         // What is typed is not for the terminal that is hidden.
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -208,6 +209,7 @@ impl Workspace {
                     .child("Settings"),
             )
             .child(settings_group("Window", None, window, look))
+            .child(self.voice_settings(look, cx))
             .child(settings_group(
                 "Agents",
                 Some(
@@ -231,6 +233,7 @@ impl Workspace {
             .id("settings-page")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.voice.scroll)
             .flex()
             .flex_col()
             .items_center()

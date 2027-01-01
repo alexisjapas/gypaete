@@ -139,8 +139,13 @@ The X11 backend is compiled in but has not been tried.
   or `crate` were not always, and Qwen3, which was told these words, did best.
   On that processor a sentence of 9 seconds took from 0.2 to 0.5 s with those
   of Cohere and Parakeet, and 1.1 s with Qwen3. On the card the first sentences took up
-  to 5 s, and the next 0.1 to 0.3. Not tried: a real voice, a laptop, a real
-  microphone, `arecord`.
+  to 5 s, and the next 0.1 to 0.3. Not tried: `arecord`.
+  The program the window runs was tried on a laptop (Ryzen 9 5900HS, RTX 3050)
+  with Cohere Transcribe 2 Nano alone, on one such sentence of 5 seconds without a
+  word of code, from a stand-in for `pw-record`: loaded in 1 to 2 s while one
+  speaks, it wrote it in 1 s on the processor, and in 0.1 to 0.3 s on the card, with
+  one wrong word there. The window was tried in window tests, with a stand-in for
+  that program. Not tried: a real voice, a real microphone, the key on a real desktop.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

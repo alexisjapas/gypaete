@@ -53,10 +53,12 @@ const PICTURES: [(&str, &str); 5] = [
 const COMMANDS_SHOWN: usize = 8;
 
 /// What the page tells whoever holds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum TalkEvent {
     /// The user wants to see what changed where the agent works.
     ShowChanges,
+    /// The user wants to dictate in the box, or is done.
+    Dictate(Entity<TextBox>),
 }
 
 /// What the user chooses above the box.
