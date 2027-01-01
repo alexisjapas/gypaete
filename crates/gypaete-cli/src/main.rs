@@ -29,10 +29,10 @@ use std::time::Duration;
 
 use gypaete_agents::{Agent, foresee, review};
 use gypaete_client::{
-    AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, ForeseenTopic,
-    InWorktree, JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, Remains, SessionId,
-    SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo,
-    build_of, daemon_program, replace_daemon,
+    AgentEventKind, Card, Client, ClientError, ClientEvent, Comparison, CreateSession, Document,
+    ErrorCode, ForeseenTopic, InWorktree, JoinedMain, OtherMain, PointAnswer, Proposal, Readiness,
+    Remains, SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update,
+    UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{
     Daemon, DaemonConfig, DaemonError, GhCli, GitCli, LeakTools, ProcessLauncher, Report,
@@ -1167,7 +1167,18 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
             }),
             ..CreateSession::default()
         })
-        .map_err(explain)?;
+        .map_err(|error| {
+            let untrusted = matches!(&error, ClientError::Refused(refusal)
+                if refusal.code == ErrorCode::NotTrusted);
+            let mut why = explain(error);
+            if untrusted {
+                why.push_str(
+                    "; an agent without its terminal does not ask: start one there from the \
+                     window, which does, or without --conversation",
+                );
+            }
+            why
+        })?;
 
     if new.detached {
         print(session.id.as_str());

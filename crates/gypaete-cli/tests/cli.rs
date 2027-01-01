@@ -1450,6 +1450,21 @@ fn an_agent_that_was_stopped_goes_on_with_its_conversation() {
 }
 
 #[test]
+fn a_conversation_where_nothing_is_trusted_says_where_it_is_asked() {
+    let sandbox = Sandbox::new();
+    let agent = sandbox.fake_agent();
+    let refused = sandbox.run(&["new", "-d", "--conversation", "-C", "/", "--", &agent]);
+    assert_eq!((refused.code, refused.stdout.as_str()), (Some(1), ""));
+    for words in [
+        "files of / can be trusted",
+        "start one there from the window",
+    ] {
+        assert!(refused.stderr.contains(words), "{refused:?}");
+    }
+    assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
+}
+
+#[test]
 fn codex_reports_and_goes_on_with_its_conversation() {
     let sandbox = Sandbox::new();
     let codex = write_program(&sandbox.programs().join("codex"), FAKE_CODEX);
