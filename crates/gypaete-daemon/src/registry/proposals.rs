@@ -217,6 +217,30 @@ impl Registry {
         Some(self.accepted.remove(index).1)
     }
 
+    /// Starts an agent with the model and the effort that the user chose, on
+    /// the message that is its only argument.
+    pub(super) fn create_chosen(&mut self, request: Request, mut create: CreateSession) {
+        let choice = create.choice.take().unwrap_or_default();
+        let agent = match checked_choice(&choice) {
+            Ok(agent) => agent,
+            Err(error) => {
+                self.reply(request, ServerReply::Error(error));
+                return;
+            }
+        };
+        let [message] = &create.args[..] else {
+            let why = "an agent that is chosen is started on one message, and nothing else";
+            self.fail(request, ErrorCode::Invalid, why);
+            return;
+        };
+        let create = CreateSession {
+            args: agent.first_request(&choice.model, &choice.effort, message),
+            agent: agent.name().to_owned(),
+            ..create
+        };
+        self.create(request, create, false);
+    }
+
     /// Starts what an agent proposed: the user said so. It is started once,
     /// whatever the number of windows that show it.
     pub(super) fn create_proposed(&mut self, request: Request, mut create: CreateSession) {

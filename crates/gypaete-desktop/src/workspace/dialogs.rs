@@ -8,6 +8,7 @@ use gpui::{
 use gypaete_client::{Comparison, Leaks, PullRequestState, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
+use super::project::Several;
 use super::questions::left_open;
 use super::together::Picks;
 use super::{End, Workspace};
@@ -59,6 +60,9 @@ pub(crate) enum Said {
     /// Worktrees are about to be merged at once: Enter does it, any other
     /// key does not.
     Together(Box<Picks>),
+    /// Agents are about to be started on several topics: Enter does it, any
+    /// other key does not.
+    Several(Box<Several>),
     /// Such a merge is about to be given up, with what an agent did for it:
     /// Enter does it, any other key does not.
     GivingUp { repository: String },
@@ -137,6 +141,7 @@ impl Workspace {
                 }
             }
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
+            Some(Said::Several(several)) if agreed => self.start_several(&several, window, cx),
             Some(Said::Pushing { place, leaks }) if agreed => {
                 self.push_anyway(place, &leaks, window, cx);
             }
@@ -162,6 +167,7 @@ impl Workspace {
                 active.iter().all(|session| ending.contains(session))
             }
             Some(Said::Together(picks)) => self.can_merge_together(picks),
+            Some(Said::Several(several)) => several.can_start(),
             _ => true,
         }
     }
@@ -172,6 +178,10 @@ impl Workspace {
     pub(crate) fn toggle_box(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(self.said, Some(Said::Together(_))) {
             self.toggle_pick_shown(cx);
+            return true;
+        }
+        if matches!(self.said, Some(Said::Several(_))) {
+            self.toggle_topic_shown(cx);
             return true;
         }
         if let Some(Said::Ending {
@@ -416,8 +426,8 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
-            // It has a dialog of its own.
-            Said::Together(_) => Question {
+            // They have a dialog of their own.
+            Said::Together(_) | Said::Several(_) => Question {
                 title: String::new(),
                 first: None,
                 text: String::new(),
