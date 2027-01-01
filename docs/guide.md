@@ -287,12 +287,14 @@ worked in it and however it was merged:
   working tree, nothing is uncommitted, and nobody is seen at work. Two or more
   are one line, such as "12 merged", which a click unfolds. "Remove" asks once
   for all of them, with a box for each: nothing goes before you agree, and each
-  is looked at again as it goes. A worktree where no commit was made yet is new,
+  is looked at again as it goes. The files that git ignores, such as builds or a
+  `.env`, are not looked for, and go with the folder. A worktree where no commit was made yet is new,
   not finished, and is never in that line.
 - **Left unfinished.** The line says how much, such as "2 commits, 1 file left",
   when nobody is seen at work and the worktree has no tab. "Take up" starts your
   preferred agent there, with a request that says what is left. You read it
-  first and can change it. Gypaete never offers to remove such a worktree: that
+  first and can change it, and Gypaete looks once more that nobody came back
+  before it starts. Gypaete never offers to remove such a worktree: that
   is only in the menu of its line.
 
 Somebody is seen at work when a program runs in the folder of the worktree, or

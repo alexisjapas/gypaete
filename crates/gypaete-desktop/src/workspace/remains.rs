@@ -57,6 +57,8 @@ struct TakingUp {
     place: Place,
     runs: Runs,
     text: Entity<TextBox>,
+    /// The user agreed: the daemon looks again whether nobody is there.
+    agreed: bool,
     _subscription: Subscription,
 }
 
@@ -521,7 +523,7 @@ impl Workspace {
         )
     }
 
-    pub(super) fn can_take_up(&self, place: &Place) -> bool {
+    pub(crate) fn can_take_up(&self, place: &Place) -> bool {
         self.is_left_unfinished(place) && self.agent_to_start(&place.repository).is_some()
     }
 
@@ -797,11 +799,11 @@ impl Workspace {
             title,
             asked(look)
                 .child(format!(
-                    "Everything committed there is in {base}, and nothing else is left in them."
+                    "Everything committed there is in {base}, and nothing waits to be committed."
                 ))
                 .child(rows)
                 .child(div().text_color(colors.dim).child(format!(
-                    "Their folders are removed, with what was built for them.{tabs} {UNSEEN}"
+                    "Their folders are removed, with {IGNORED}.{tabs} {UNSEEN}"
                 )))
                 .child(branches),
             if self.takes_a_click() {
@@ -860,8 +862,11 @@ impl Workspace {
             place: place.clone(),
             runs,
             text,
+            agreed: false,
             _subscription: subscription,
         });
+        // Somebody can have come back since the last listing.
+        self.list_worktrees_of(self.computer_of(&place.repository), window, cx);
         cx.notify();
     }
 
@@ -905,32 +910,81 @@ impl Workspace {
         true
     }
 
-    /// Starts the agent, with what the user left in the box.
+    /// Starts the agent with what the user left in the box, once the daemon
+    /// looked again and saw nobody there: who works without Gypaete tells
+    /// nobody that they came back.
     fn take_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(TakingUp {
-            place, runs, text, ..
-        }) = self.remaining.taking_up.take()
-        else {
+        let Some(place) = self.remaining.taking_up.as_ref().map(|it| it.place.clone()) else {
             return;
         };
         if !self.is_left_unfinished(&place) {
-            let refusal = Said::Refusal {
-                what: "No agent was started".to_owned(),
-                why: format!(
-                    "{} is no longer as it was: somebody may be at work there",
-                    self.heading_of(&place)
-                ),
-            };
-            self.say(refusal, window, cx);
             return;
         }
-        let request = text.read(cx).text().trim().to_owned();
-        self.open_tab_asking(&place, &runs, &request, window, cx);
+        let Some(taking_up) = &mut self.remaining.taking_up else {
+            return;
+        };
+        if std::mem::replace(&mut taking_up.agreed, true) {
+            return;
+        }
+        let asked = taking_up.text.entity_id();
+        cx.notify();
+        let computer = self.computer_of(&place.repository);
+        let (daemons, of) = (self.daemons(), computer.clone());
+        let listing = cx.background_spawn(async move { daemons.list(&of) });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = listing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // The user thought better of it meanwhile.
+                let is_asked = |it: &&mut TakingUp| it.text.entity_id() == asked;
+                let Some(taking_up) = this.remaining.taking_up.as_mut().filter(is_asked) else {
+                    return;
+                };
+                taking_up.agreed = false;
+                match listed {
+                    Ok((worktrees, repositories)) => {
+                        this.take_worktrees(&computer, worktrees, repositories, window, cx);
+                    }
+                    Err(error) => {
+                        let refusal = Said::Refusal {
+                            what: "No agent was started".to_owned(),
+                            why: describe(&error),
+                        };
+                        this.say(refusal, window, cx);
+                        return;
+                    }
+                }
+                // The question says why it cannot be.
+                if this.is_left_unfinished(&place)
+                    && let Some(TakingUp { runs, text, .. }) = this.remaining.taking_up.take()
+                {
+                    let request = text.read(cx).text().trim().to_owned();
+                    this.open_tab_asking(&place, &runs, &request, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Why work cannot be taken up any more.
+    fn why_not_taken_up(&self, place: &Place) -> String {
+        let why = match runs_there(&self.strangers_in(place)) {
+            Some(who) => format!("Somebody is at work there: {who}."),
+            None if self.others_may_work_in(place) => {
+                "Something changed there a moment ago: somebody may be at work.".to_owned()
+            }
+            None => "It is no longer as it was.".to_owned(),
+        };
+        format!("{why} No agent is started.")
     }
 
     pub(super) fn taking_up_dialog(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let TakingUp {
-            place, runs, text, ..
+            place,
+            runs,
+            text,
+            agreed,
+            ..
         } = self.remaining.taking_up.as_ref()?;
         let colors = look.colors;
         let remains = self.remains_of(place).cloned().unwrap_or_default();
@@ -940,18 +994,24 @@ impl Workspace {
             Runs::Agent { label, .. } => label.as_str(),
             Runs::Terminal => "it",
         };
+        let is_free = self.is_left_unfinished(place);
+        let can_start = is_free && !agreed;
         let refuse = button("refuse", "Not now", false, look)
             .named(&self.drawn, || "refuse".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
-        let agree = main_button("agree", format!("Start {agent}"), true, false, look)
+        let agree = main_button("agree", format!("Start {agent}"), can_start, false, look)
             .named(&self.drawn, || "agree".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.take_up(window, cx)));
         let content = asked(look)
-            .child(format!(
-                "{} {} Nothing is deleted.",
-                nobody_since(remains.changed_unix_ms, now_unix_ms()),
-                left_in_a_sentence(&remains, &self.base_of(&place.repository)),
-            ))
+            .child(if is_free {
+                format!(
+                    "{} {} Nothing is deleted.",
+                    nobody_since(remains.changed_unix_ms, now_unix_ms()),
+                    left_in_a_sentence(&remains, &self.base_of(&place.repository)),
+                )
+            } else {
+                self.why_not_taken_up(place)
+            })
             .child(
                 div()
                     .flex()
@@ -976,10 +1036,20 @@ impl Workspace {
         Some(Self::dialog_content(
             format!("Take up {}?", self.name_with_computer(place)),
             content,
-            "Enter starts it, Esc cancels",
+            if is_free {
+                "Enter starts it, Esc cancels"
+            } else {
+                "Esc closes this"
+            },
             [Some(refuse), Some(agree)],
             look,
         ))
+    }
+
+    /// Whether the daemon is being asked for the worktrees.
+    #[cfg(test)]
+    pub(crate) fn is_listing(&self) -> bool {
+        self.listing
     }
 
     /// What the agent would be told, as the tests read it.
@@ -993,6 +1063,9 @@ impl Workspace {
 /// What is said of the line that stands for them.
 const NOTHING_LEFT: &str = "nothing left to do there";
 const REMOVE: &str = "Remove";
+
+/// What goes with a folder, and that git says nothing of.
+pub(super) const IGNORED: &str = "all that git ignores there, such as builds or a .env";
 
 /// What the user has to know before worktrees go that nobody said to be
 /// finished.

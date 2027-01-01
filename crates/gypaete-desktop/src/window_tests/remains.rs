@@ -210,7 +210,7 @@ fn a_finished_worktree_where_somebody_works_is_not_proposed_and_is_not_removed()
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn work_that_was_left_is_taken_up_by_an_agent_that_is_told_of_it() {
-    let (mut harness, _app) = left_behind();
+    let (mut harness, app) = left_behind();
     let button = format!("take-up:{}", place("app", "outside-fold-lines"));
     harness.click_on(&button);
     let told = harness.window.update(&mut harness.cx, |window, _, cx| {
@@ -228,10 +228,30 @@ fn work_that_was_left_is_taken_up_by_an_agent_that_is_told_of_it() {
     harness.press("escape");
     assert_eq!(harness.act_for(|window| window.sessions.len()), before);
 
+    // Somebody came back, and nothing told the window: it is looked at again
+    // when the user agrees, and what they wrote stays.
+    harness.click_on(&button);
+    harness.press("ctrl-end space o k");
+    harness.wait_for_window("it was looked at", |window| !window.is_listing());
+    let back = app.with_file_name("outside-fold-lines").join("back");
+    std::fs::write(&back, "at work\n").expect("write a file");
+    harness.press("enter");
+    let there = Place::new("app", "outside-fold-lines");
+    harness.wait_for_window("somebody is seen", |window| !window.can_take_up(&there));
+    harness.draw();
+    assert_eq!(harness.act_for(|window| window.sessions.len()), before);
+    show(&mut harness, "remains-take-up-busy", WIDE);
+    harness.press("enter");
+    harness.draw();
+    assert_eq!(harness.act_for(|window| window.sessions.len()), before);
+    harness.press("escape");
+    std::fs::remove_file(&back).expect("delete it");
+    list_again(&mut harness);
+    harness.wait_for_window("nobody is there", |window| window.can_take_up(&there));
+
     // What they write is what the agent is told.
     harness.click_on(&button);
     harness.press("ctrl-end space o k enter");
-    let there = Place::new("app", "outside-fold-lines");
     harness.wait_for_window("the agent is started there", |window| {
         let tabs = window.sessions.iter();
         let mut tabs = tabs.filter(|tab| there.holds(tab));

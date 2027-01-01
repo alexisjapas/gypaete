@@ -9,7 +9,7 @@ use gypaete_client::{Comparison, Leaks, PullRequestState, ReviewStep, SessionId}
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
-use super::remains::{Clearing, UNSEEN};
+use super::remains::{Clearing, IGNORED, UNSEEN};
 use super::repositories::Removing;
 use super::together::Picks;
 use super::{End, Workspace};
@@ -882,7 +882,7 @@ fn end_question(
         End::Merged => (
             "Well done!",
             format!("{place} is finished: everything committed there is in {base}."),
-            format!("Its folder is removed. {closes}{ends}"),
+            format!("Its folder is removed, with {IGNORED}. {closes}{ends}"),
             "Remove worktree",
         ),
         End::Removed => (
@@ -973,7 +973,10 @@ mod tests {
             asked.first.as_deref(),
             Some("app › fix is finished: everything committed there is in main.")
         );
-        assert_eq!(asked.text, "Its folder is removed. Its tabs close.");
+        assert_eq!(
+            asked.text,
+            format!("Its folder is removed, with {IGNORED}. Its tabs close.")
+        );
         assert!(asked.tick.is_none());
         assert_eq!(
             asked.with_words_to_read().first.as_deref(),
@@ -988,7 +991,10 @@ mod tests {
                 .first
                 .is_some_and(|first| first.contains("the main working tree"))
         );
-        assert_eq!(asked.text, "Its folder is removed.");
+        assert_eq!(
+            asked.text,
+            format!("Its folder is removed, with {IGNORED}.")
+        );
         let asked = end_question(End::Removed, "app › fix", "main", 0, 1, 1, None);
         assert_eq!(
             asked.text,
