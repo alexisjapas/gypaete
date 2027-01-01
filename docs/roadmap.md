@@ -517,6 +517,10 @@ platform modules from the start so that these ports stay cheap.
 - A structured mode through a protocol such as ACP, in addition to the
   pseudo-terminal mode: a unified conversation view, which is also what makes a
   phone screen comfortable.
+  The owner asked for it on 2027-01-01, before the rest of this list: how is
+  proposed in
+  [ADR-0070](adr/0070-an-agent-can-be-a-conversation-that-gypaete-draws.md),
+  which waits for them. Nothing of it is built.
 - A minimal editor for small touch-ups.
 - Plugins.
 
