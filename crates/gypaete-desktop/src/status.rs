@@ -349,6 +349,8 @@ pub(crate) enum About {
     Merge(String),
     /// A branch of a repository that was pushed.
     Push(String),
+    /// What the page of a project shows.
+    Project(String),
 }
 
 /// Something worth telling a user who is not looking at it.
@@ -368,6 +370,7 @@ impl About {
             About::Session(session) => format!("{TAG_PREFIX}{session}"),
             About::Merge(repository) => format!("{MERGE_PREFIX}{repository}"),
             About::Push(repository) => format!("{PUSH_PREFIX}{repository}"),
+            About::Project(repository) => format!("{PROJECT_PREFIX}{repository}"),
         }
     }
 }
@@ -375,6 +378,7 @@ impl About {
 const TAG_PREFIX: &str = "session-";
 const MERGE_PREFIX: &str = "merge-";
 const PUSH_PREFIX: &str = "push-";
+const PROJECT_PREFIX: &str = "project-";
 
 /// What a notification was about, from its tag.
 pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
@@ -382,9 +386,11 @@ pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
     let session = session.map(|session| About::Session(SessionId::new(session)));
     let merge = tag.strip_prefix(MERGE_PREFIX);
     let push = tag.strip_prefix(PUSH_PREFIX);
+    let project = tag.strip_prefix(PROJECT_PREFIX);
     session
         .or_else(|| Some(About::Merge(merge?.to_owned())))
         .or_else(|| Some(About::Push(push?.to_owned())))
+        .or_else(|| Some(About::Project(project?.to_owned())))
 }
 
 /// What a tab calls its session: the name the user chose, else the title

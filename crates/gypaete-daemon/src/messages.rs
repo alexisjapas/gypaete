@@ -37,6 +37,8 @@ pub(crate) enum Topic {
     /// The tests of worktrees that are merged at once failed again, and it is
     /// to repair (ADR 0044).
     Repair,
+    /// The work of a topic that auto-mode started lacks something (ADR 0070).
+    Auto,
     /// The user dismissed sessions the agent proposed: all of those that
     /// were not told yet, in one message.
     Dismissed,
@@ -55,7 +57,7 @@ impl Topic {
     /// them can be a server, which never ends.
     fn waits_for_the_end(self) -> bool {
         match self {
-            Topic::Update | Topic::Repair | Topic::Review => true,
+            Topic::Update | Topic::Repair | Topic::Auto | Topic::Review => true,
             Topic::Handover(_)
             | Topic::Answer(_)
             | Topic::Decision(_)

@@ -397,6 +397,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there; `setup` and `teardown` go together, from one place or the other. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
 | `projects/<repository>/own.json` | The first commits of the project those files are for. They are not used for a repository that has none of these commits: it took the name or the place of the other. |
 | `projects-forgotten/<repository>/` | What was in `projects/` for a repository that was forgotten, so that another one of that name does not run its scripts. |
+| `sessions/<runtime directory>/auto.json` | The auto-mode of each repository ([ADR-0070](adr/0070-auto-mode-starts-topics-in-batches-and-merges-them.md)): the topics that were ticked and are left, what their agents run with, the batch and its step, each topic that was started with its worktree, its session and why it is held, and the most topics of a batch where the user chose. The environment its sessions are started with is not kept: another daemon uses its own. |
 | `pull-requests.json` | The pull requests that were opened from here ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)): the path of each worktree, the number of its pull request, and the commits whose failure its agent was told of, by the daemon or by the user. Written beside itself and renamed. A file that cannot be read is left as it is: no agent is told of a failure by itself until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
@@ -1758,6 +1759,48 @@ command line, and from the window for what is said at the end:
   it was on the screen of the active window. Only Claude Code is told of the
   command as its conversation starts, in two sentences.
 
+### Auto-mode
+
+Topics that were ticked go through in batches
+([ADR-0070](adr/0070-auto-mode-starts-topics-in-batches-and-merges-them.md)).
+It is the daemon of one computer that leads, without an agent above the others.
+
+- `registry/auto.rs` decides what is next, after each event but those that only
+  show a terminal. Where a topic is comes each time from its session, its
+  review, what its agent asked and the last listing of the worktrees, and not
+  from what was last thought of it. A listing begun before a turn ended is not
+  believed: it would miss what was just said to be ready.
+- `auto/look.rs` is what takes git, on a thread: which topics can go, which
+  files work under way changed by 20 lines or more, and what keeps a worktree
+  from being merged: a file that guards the merges, a record still proposed,
+  something to decide, or a topic that was not brought up to date. This last one
+  is written to its agent, once.
+- `gypaete-agents/src/foresee.rs` is the Claude Code that says which files each
+  topic would change. It has the tools of a reviewer, which write nothing, and
+  ends with `gypaete foreseen`. It is not asked for one topic alone.
+- `auto/batch.rs` takes the most topics where no two share such a file, those in
+  Markdown left out. One that cannot be told goes alone. When work under way
+  takes what each of them needs, the first goes all the same.
+- What is ready goes through the merge together of ADR-0044, with its check.
+  What conflicted is late then, and its agent takes the main branch in as after any
+  merge. A check that fails is repaired once; the repair goes without the
+  user only when its review ends well and it touches no file that guards.
+- What its agent changed once the task had its three reviews was read by nobody:
+  `ready.json` keeps that (`unread`), and it is left to the user. So is a repair
+  that proposes a record or asks something, even while it is being reviewed.
+- An agent that has not begun when another of its batch is done holds nobody
+  back, nor does one that ended. A program of the user in a worktree holds that
+  worktree, which would be closed with it.
+- "Stop now" while worktrees are put together gives the merge up as soon as
+  nothing is being done there, before its tests and before the main branch moves.
+- The reviewer of such a worktree is told its topic, and that its steps, the
+  roadmap and the guide have to follow.
+- A limit of the subscription used at 90% holds the next batch: a thread waits
+  once, until the time at which that limit starts again.
+
+It is asked for with `AutoRequest`, and `auto.proto` has what is told of it. Only
+the computer that leads has its agents: starting some on the others is planned.
+
 ### In the window
 
 **Exists today**
@@ -2195,6 +2238,9 @@ thread. What to run them with goes as the `choice` of `CreateSession`, without a
 proposal: the daemon then starts that agent on the message that is its only
 argument. A daemon from before that starts it with its usual model. A topic whose
 worktree has an agent is not offered, be it one that has not said anything yet.
+"Auto-mode" (`workspace/project/auto.rs`) uses the same dialog, and the strip
+above the topics shows `WorktreeInfo.auto` of the main working tree, which is
+all the window knows of it.
 
 **What is set up in a project** is worked out by the daemon, in `setup/`, and
 the window only draws it (`workspace/project/setup.rs`, `version.rs`). `facts.rs`
@@ -2753,6 +2799,11 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   Only Claude Code resolves there, repairs what fails in the folder apart, and
   writes the script that runs the tests.
 - The button "Merge 2 together" is not in the folded list.
+- In a folder Claude Code was never started in, it first asks whether to trust
+  it, and no hook says so: auto-mode stays at the step where it foresees until
+  that is answered in the tab "Foresees".
+- "Start several" does not tick first what should merge without a conflict, as
+  ADR-0070 has it: nothing is foreseen there.
 - Worktrees merged together were tried with the real Claude Code on a
   throwaway repository only, not by clicks in a window. The folder apart is
   built from nothing each time.

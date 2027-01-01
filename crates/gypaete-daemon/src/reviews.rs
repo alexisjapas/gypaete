@@ -37,6 +37,9 @@ pub(crate) struct Kept {
     pub(crate) agreed: Option<Agreed>,
     /// When the last review is only about how conflicts were resolved.
     pub(crate) resolution: Option<Resolution>,
+    /// The author changed more than that once the task had all its reviews:
+    /// no reviewer read it, whatever the last one found.
+    pub(crate) unread: bool,
 }
 
 /// How an author resolved the conflicts of its change with the main branch,
@@ -85,6 +88,8 @@ pub(crate) enum Next {
         since: String,
         earlier: Vec<Point>,
         resolution: Option<Box<Resolution>>,
+        /// See [`Kept::unread`].
+        unread: bool,
     },
     /// What was found holds as it is: nothing of the author's changed, or
     /// the task had all its reviews.
@@ -202,6 +207,7 @@ pub(crate) fn next(
             since: String::new(),
             earlier: Vec::new(),
             resolution: None,
+            unread: false,
         };
     };
     let Since {
@@ -210,6 +216,7 @@ pub(crate) fn next(
         files,
     } = done;
     let round = before.review.round;
+    let unread = before.unread;
     let resolved = !files.is_empty();
     let answered = |point: Point| with_answer(point, answers);
     // The review of a resolution that is not over is taken up where it was,
@@ -225,6 +232,7 @@ pub(crate) fn next(
                 since: resolution.reviewed.clone(),
                 earlier: before.earlier.clone(),
                 resolution: None,
+                unread,
             };
         }
         return Next::Begin {
@@ -254,6 +262,8 @@ pub(crate) fn next(
                 open: Vec::new(),
                 ..resolution.clone()
             })),
+            // Only the resolution is read, be it again.
+            unread: unread || changed,
         };
     }
     match &before.review.step {
@@ -263,6 +273,7 @@ pub(crate) fn next(
             since: before.since.clone(),
             earlier: before.earlier.clone(),
             resolution: None,
+            unread,
         },
         // Only the conflicts are new to a reviewer, or all that it still
         // reads: the task had its reviews.
@@ -279,9 +290,11 @@ pub(crate) fn next(
                 before: before.answered_verdict(answers),
                 open: Vec::new(),
             })),
+            unread: unread || changed,
         },
         ReviewStep::Over if !changed || round >= MOST_ROUNDS => {
             let mut kept = before.clone();
+            kept.unread |= changed;
             if kept.review.verdict.is_some() {
                 kept.review.verdict = Some(before.answered_verdict(answers));
             }
@@ -289,6 +302,7 @@ pub(crate) fn next(
         }
         ReviewStep::Returned if round >= MOST_ROUNDS => {
             let mut kept = before.clone();
+            kept.unread |= changed;
             kept.review.step = ReviewStep::Over;
             Next::Keep(Box::new(kept))
         }
@@ -297,6 +311,7 @@ pub(crate) fn next(
             since: before.review.head.clone(),
             earlier: before.all_points().into_iter().map(answered).collect(),
             resolution: None,
+            unread,
         },
     }
 }
@@ -492,6 +507,7 @@ pub(crate) fn to_json(kept: &Kept) -> Value {
             "before": verdict_to_json(&resolution.before),
             "open": resolution.open,
         })),
+        "unread": kept.unread,
     })
 }
 
@@ -541,6 +557,10 @@ pub(crate) fn from_json(value: &Value) -> Result<Kept, String> {
             .filter(|resolution| resolution.is_object())
             .map(resolution_from_json)
             .transpose()?,
+        unread: value
+            .get("unread")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -731,6 +751,7 @@ mod tests {
             earlier: vec![point(1, true, "")],
             agreed: None,
             resolution: None,
+            unread: false,
         }
     }
 
@@ -756,6 +777,7 @@ mod tests {
             since,
             earlier,
             resolution,
+            unread,
         } = next(Some(before), answers, done, "main")
         else {
             panic!("nothing is read");
@@ -772,6 +794,7 @@ mod tests {
             since,
             earlier,
             resolution: resolution.map(|resolution| *resolution),
+            unread,
             ..before.clone()
         }
     }
@@ -898,6 +921,31 @@ mod tests {
     }
 
     #[test]
+    fn what_was_changed_after_the_last_review_is_known_to_be_unread() {
+        let last = kept(ReviewStep::Over, 3, Vec::new());
+        let again = |before: &Kept, done: Since| match next(Some(before), &[], done, "main") {
+            Next::Keep(kept) => *kept,
+            other => panic!("it is read: {other:?}"),
+        };
+        // It took the main branch in, and no more.
+        assert!(!again(&last, Since::default()).unread);
+        let unread = again(&last, changed());
+        assert!(unread.unread);
+        // It stays so, whatever follows.
+        assert!(again(&unread, Since::default()).unread);
+        assert!(resolving(&unread, &[], resolved()).unread);
+        // Only the resolution is read then.
+        assert!(!resolving(&last, &[], resolved()).unread);
+        let both = Since {
+            changed: true,
+            ..resolved()
+        };
+        assert!(resolving(&last, &[], both.clone()).unread);
+        let running = resolving(&last, &[], resolved());
+        assert!(resolving(&running, &[], both).unread);
+    }
+
+    #[test]
     fn what_is_kept_is_read_again() {
         for step in [
             ReviewStep::Running,
@@ -916,6 +964,7 @@ mod tests {
                 open: vec![2],
             });
             kept.review.once_reviewed = "aaaa".to_owned();
+            kept.unread = true;
             kept.agreed = Some(Agreed {
                 repository: "app".to_owned(),
                 worktree: "fix".to_owned(),
@@ -956,6 +1005,7 @@ mod tests {
                 since: String::new(),
                 earlier: Vec::new(),
                 resolution: None,
+                unread: false,
             }
         );
         let returned = kept(ReviewStep::Returned, 1, vec![point(2, true, "")]);
@@ -970,6 +1020,7 @@ mod tests {
                 since: "aaaa".to_owned(),
                 earlier: vec![point(1, true, ""), point(2, true, "It is on purpose.")],
                 resolution: None,
+                unread: false,
             }
         );
         // Only answers, and nothing changed: the reviewer reads them.
@@ -989,7 +1040,10 @@ mod tests {
         let spent = kept(ReviewStep::Over, 3, Vec::new());
         assert_eq!(
             next(Some(&spent), &[], changed(), "main"),
-            Next::Keep(Box::new(spent))
+            Next::Keep(Box::new(Kept {
+                unread: true,
+                ..spent
+            }))
         );
         let returned = kept(ReviewStep::Returned, 3, vec![point(2, true, "")]);
         let Next::Keep(kept_as_is) = next(Some(&returned), &[], changed(), "main") else {
@@ -1005,6 +1059,7 @@ mod tests {
                 since: "0000".to_owned(),
                 earlier: vec![point(1, true, "")],
                 resolution: None,
+                unread: false,
             }
         );
     }

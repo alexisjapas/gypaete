@@ -12,6 +12,7 @@ use std::fmt;
 
 use gypaete_term::{GridSize, LineText, Palette, Rgb};
 
+use crate::auto::{self, Auto, AutoRequest, ForeseenTopic};
 use crate::changes::{
     ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
     commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
@@ -509,6 +510,9 @@ pub struct WorktreeInfo {
     /// The pull request of its branch, as of the last time the forge was
     /// asked. `None` when it has none, and when the forge was not asked.
     pub pull_request: Option<PullRequest>,
+    /// For the main working tree: its auto-mode (ADR 0070). `None` for the
+    /// others, and from a daemon that has none.
+    pub auto: Option<Auto>,
     /// The work of the worktrees of its repository is merged by pull request,
     /// as its user chose (ADR 0065): [`ClientRequest::MergeWorktree`] has the
     /// forge do it.
@@ -1058,6 +1062,19 @@ pub enum ClientRequest {
     Reviewed {
         session: SessionId,
         verdict: Verdict,
+    },
+    /// About the auto-mode of a repository (ADR 0070). Answered with
+    /// [`ServerReply::Ok`].
+    Auto {
+        repository: String,
+        request: AutoRequest,
+    },
+    /// Which files the topics of a batch would change, as the agent that
+    /// Gypaete asked says it from `session`. Answered with
+    /// [`ServerReply::Note`].
+    Foreseen {
+        session: SessionId,
+        topics: Vec<ForeseenTopic>,
     },
     /// Has the work of the worktrees of a repository reviewed when it is
     /// ready, or not. Answered with [`ServerReply::Ok`].
@@ -1647,6 +1664,14 @@ impl WireMessage for ClientMessage {
                     verdict: Some(review::verdict_to_wire(verdict)),
                 }),
             ),
+            ClientRequest::Auto {
+                repository,
+                request,
+            } => (None, Body::Auto(auto::request_to_wire(repository, request))),
+            ClientRequest::Foreseen { session, topics } => (
+                Some(session),
+                Body::Foreseen(auto::foreseen_to_wire(topics)),
+            ),
             ClientRequest::SetReview { repository, on } => (
                 None,
                 Body::SetReview(wire::SetReview {
@@ -1979,6 +2004,17 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 verdict: review::verdict_from_wire(reviewed.verdict.unwrap_or_default()),
             },
+            Some(Body::Auto(asked)) => {
+                let (repository, request) = auto::request_from_wire(asked)?;
+                ClientRequest::Auto {
+                    repository,
+                    request,
+                }
+            }
+            Some(Body::Foreseen(foreseen)) => ClientRequest::Foreseen {
+                session: session()?,
+                topics: auto::foreseen_from_wire(foreseen),
+            },
             Some(Body::SetReview(set)) => ClientRequest::SetReview {
                 repository: set.repository,
                 on: !set.off,
@@ -2209,6 +2245,7 @@ impl WireMessage for ServerMessage {
                                     trouble: remote.trouble.clone(),
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
+                                auto: worktree.auto.as_ref().map(auto::auto_to_wire),
                                 review_off: !worktree.reviewed,
                                 leaks: worktree.leaks,
                                 proposals: worktree
@@ -2437,6 +2474,7 @@ impl WireMessage for ServerMessage {
                             trouble: remote.trouble,
                         }),
                         together: worktree.together.map(together_from_wire),
+                        auto: worktree.auto.map(auto::auto_from_wire),
                         reviewed: !worktree.review_off,
                         leaks: worktree.leaks,
                         proposals: worktree
@@ -3086,6 +3124,7 @@ mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
 
     use super::*;
+    use crate::auto::{AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto};
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::forge::{
         Approval, Audience, Check, CheckOutcome, DiscussionWords, OpenPullRequest, PullRequestState,
@@ -3576,6 +3615,33 @@ mod tests {
                 unanswered: vec![27, 31],
             })),
             together(TogetherRequest::Cancel),
+            auto(AutoRequest::Begin(BeginAuto {
+                topics: vec!["one".to_owned(), "two".to_owned()],
+                choice: AgentChoice {
+                    agent: "claude".to_owned(),
+                    model: "opus".to_owned(),
+                    effort: "high".to_owned(),
+                },
+                keep_going: true,
+                start: start(),
+            })),
+            auto(AutoRequest::Stop { now: true }),
+            auto(AutoRequest::SetMost(4)),
+            auto(AutoRequest::Dismiss),
+            auto(AutoRequest::Unknown),
+            ClientRequest::Foreseen {
+                session: SessionId::new("s7"),
+                topics: vec![
+                    ForeseenTopic {
+                        name: "one".to_owned(),
+                        files: Some(vec!["src/a.rs".to_owned()]),
+                    },
+                    ForeseenTopic {
+                        name: "two".to_owned(),
+                        files: None,
+                    },
+                ],
+            },
             together(TogetherRequest::Repair(start())),
             together(TogetherRequest::Agree {
                 head: "16e6af1".to_owned(),
@@ -3739,6 +3805,13 @@ mod tests {
                 checks: checks.to_vec(),
             })
             .to_vec()
+    }
+
+    fn auto(request: AutoRequest) -> ClientRequest {
+        ClientRequest::Auto {
+            repository: "gypaete".to_owned(),
+            request,
+        }
     }
 
     fn together(request: TogetherRequest) -> ClientRequest {
@@ -4073,6 +4146,24 @@ mod tests {
                         trouble: "no route to host".to_owned(),
                     }),
                     together: None,
+                    auto: Some(Auto {
+                        most: 4,
+                        run: Some(AutoRun {
+                            step: AutoStep::Working,
+                            words: String::new(),
+                            keep_going: true,
+                            stopping: false,
+                            batch: 1,
+                            topics: vec![AutoTopic {
+                                name: "wheel".to_owned(),
+                                title: "The wheel".to_owned(),
+                                worktree: "wheel".to_owned(),
+                                state: AutoState::NeedsYou,
+                                words: "its agent waits for you".to_owned(),
+                            }],
+                            until: 0,
+                        }),
+                    }),
                     reviewed: true,
                     proposals: vec![Proposal {
                         id: 7,
@@ -4146,6 +4237,7 @@ mod tests {
                     }),
                     remote: None,
                     together: None,
+                    auto: None,
                     reviewed: true,
                     proposals: Vec::new(),
                     leaks: None,

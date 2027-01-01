@@ -48,6 +48,9 @@ pub(crate) struct Merge {
     /// The main working tree moved on meanwhile, and they were put together
     /// again. It is done by itself once.
     pub(crate) was_built_again: bool,
+    /// Auto-mode began it, and not the user: it goes on with it, and gives it
+    /// up, by itself (ADR 0070).
+    pub(crate) by_auto: bool,
     /// Why the user is asked before the main working tree moves, besides what
     /// was repaired. Empty when they are not.
     pub(crate) ask: String,
@@ -321,6 +324,7 @@ fn render<'a>(
                 "tests": session(&merge.tests),
                 "agent": session(&merge.agent),
                 "was_built_again": merge.was_built_again,
+                "by_auto": merge.by_auto,
                 "ask": merge.ask,
                 "failure": merge.failure,
                 "carry": render_carry(&merge.carry),
@@ -524,6 +528,7 @@ fn merge(entry: &Value) -> Result<Merge, String> {
         tests: session("tests"),
         agent: session("agent"),
         was_built_again: flag("was_built_again"),
+        by_auto: flag("by_auto"),
         ask: text("ask")?,
         failure: text("failure")?,
         carry: carry_of(entry)?,
@@ -594,6 +599,7 @@ mod tests {
             tests: Some(SessionId::new("8")),
             agent: None,
             was_built_again: true,
+            by_auto: true,
             ask: "the tests ended while no daemon ran".to_owned(),
             failure: "exit code 1".to_owned(),
             carry: Carry {

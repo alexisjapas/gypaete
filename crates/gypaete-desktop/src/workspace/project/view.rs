@@ -266,7 +266,7 @@ impl Workspace {
         // With topics, where they stand is what matters the most.
         if let Some(picture) = self.picture_of(project, told, self.room_of_topics()) {
             let summary = self.topics_summary(project, &picture);
-            return div()
+            let head = div()
                 .flex()
                 .flex_wrap()
                 .items_end()
@@ -282,7 +282,14 @@ impl Workspace {
                         .children(trouble),
                 )
                 .children(self.several_button(project, look, cx))
+                .children(self.auto_button(project, look, cx))
                 .child(self.views_switch(true, look, cx));
+            return div()
+                .flex()
+                .flex_col()
+                .gap(if look.compact { px(8.) } else { px(14.) })
+                .child(head)
+                .children(self.auto_strip(project, look, cx));
         }
         let words = words.child(title);
         if self.projects.setup {

@@ -6,9 +6,10 @@ use std::collections::HashSet;
 use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 use gypaete_client::{AgentChoice, AgentInfo, CreateSession, InWorktree, SessionInfo};
 use gypaete_topics::Stage;
+use gypaete_topics::first_request;
 use gypaete_topics::roadmap::{Standing, State};
 
-use super::topics::{first_request, stage_in_words};
+use super::topics::stage_in_words;
 use crate::choice::{self, Entry, Part};
 use crate::describe;
 use crate::drawn::Named as _;
@@ -17,8 +18,14 @@ use crate::workspace::look::{Look, asked, button, chip, main_button, small, tick
 use crate::workspace::{Said, Workspace, session_to_create};
 use crate::zoom::px;
 
-/// The most agents that are started at once: the owner set it.
-pub(crate) const MOST: usize = 9;
+/// How auto-mode goes through the topics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Batches {
+    /// Batch after batch. Otherwise one.
+    pub(super) keep_going: bool,
+    /// The most topics of a batch.
+    pub(super) most: u32,
+}
 
 /// Topics to start at once, while the user is asked which.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,25 +37,35 @@ pub(crate) struct Several {
     usual: AgentChoice,
     /// The box the arrows are at: that of a row, or past them that of all.
     at: Option<usize>,
+    /// The most that are ticked: what is started at once. Auto-mode takes
+    /// any number.
+    limit: usize,
+    /// It is auto-mode that goes through them.
+    batches: Option<Batches>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Row {
+pub(super) struct Row {
     name: String,
     title: String,
     /// The branch that is on it already, or the one it gets.
     branch: String,
     stage: Option<Stage>,
+    /// What it needs first, by title: only auto-mode takes it then.
+    needs: Vec<String>,
     wanted: bool,
 }
 
 impl Row {
-    fn of(topic: &Standing) -> Self {
+    fn of(topic: &Standing, all: &[Standing]) -> Self {
         Self {
             name: topic.name.clone(),
             title: topic.title().to_owned(),
             branch: topic.from.clone().unwrap_or_else(|| topic.name.clone()),
             stage: topic.stage,
+            needs: (topic.missing.iter())
+                .map(|at| all[*at].title().to_owned())
+                .collect(),
             wanted: false,
         }
     }
@@ -60,31 +77,48 @@ impl Row {
     /// What its agent is asked first. On an idea, what is to be decided comes
     /// before any work.
     fn request(&self) -> String {
-        let request = first_request(&self.name, &self.title);
-        if self.is_idea() {
-            format!(
-                "{request} It is still an idea: before you build anything, work out what there is \
-                 to decide, and ask it."
-            )
-        } else {
-            request
-        }
+        first_request(&self.name, &self.title, self.is_idea())
     }
 }
 
 impl Several {
     /// What is not an idea any more is ticked, as far as there is room:
     /// whether an idea is to be worked on is for the user to say.
-    fn new(project: String, mut rows: Vec<Row>, usual: AgentChoice) -> Self {
+    fn new(
+        project: String,
+        mut rows: Vec<Row>,
+        usual: AgentChoice,
+        limit: usize,
+        batches: Option<Batches>,
+    ) -> Self {
         let decided = rows.iter_mut().filter(|row| !row.is_idea());
-        decided.take(MOST).for_each(|row| row.wanted = true);
+        decided.take(limit).for_each(|row| row.wanted = true);
         Self {
             project,
             rows,
             choice: usual.clone(),
             usual,
             at: None,
+            limit,
+            batches,
         }
+    }
+
+    pub(super) fn project(&self) -> &str {
+        &self.project
+    }
+
+    pub(super) fn choice(&self) -> &AgentChoice {
+        &self.choice
+    }
+
+    pub(super) fn batches_mut(&mut self) -> Option<&mut Batches> {
+        self.batches.as_mut()
+    }
+
+    /// The names of those that are ticked, in the order they are shown in.
+    pub(super) fn names(&self) -> Vec<String> {
+        self.wanted().map(|row| row.name.clone()).collect()
     }
 
     fn wanted(&self) -> impl Iterator<Item = &Row> {
@@ -97,7 +131,7 @@ impl Several {
 
     /// Whether as many are ticked as can be.
     fn is_full(&self) -> bool {
-        self.wanted().count() >= MOST.min(self.rows.len())
+        self.wanted().count() >= self.limit.min(self.rows.len())
     }
 
     /// Goes to the next box, or to the one before.
@@ -120,7 +154,7 @@ impl Several {
             Some(row) => row.wanted = !full,
             None => {
                 for (at, row) in self.rows.iter_mut().enumerate() {
-                    row.wanted = !full && at < MOST;
+                    row.wanted = !full && at < self.limit;
                 }
             }
         }
@@ -131,6 +165,12 @@ impl Workspace {
     /// The topics of a project that an agent can be started on now: they lack
     /// nothing, and no agent is there, be it at rest.
     fn can_be_started(&self, project: &str) -> Vec<Row> {
+        let rows = self.can_be_ticked(project).into_iter();
+        rows.filter(|row| row.needs.is_empty()).collect()
+    }
+
+    /// Those that auto-mode can take: with what has to wait for others.
+    pub(super) fn can_be_ticked(&self, project: &str) -> Vec<Row> {
         let told = self.projects.told.get(project);
         let Some((told, picture)) = told
             .and_then(|told| Some((told, self.picture_of(project, told, self.room_of_topics())?)))
@@ -154,8 +194,9 @@ impl Workspace {
         taken.extend(self.agents_on_topics(project, &told.topics).into_keys());
         let topics = picture.roadmap.topics.iter();
         topics
-            .filter(|topic| topic.state == State::Ready && !taken.contains(&topic.name))
-            .map(Row::of)
+            .filter(|topic| matches!(topic.state, State::Ready | State::Missing(_)))
+            .filter(|topic| !taken.contains(&topic.name))
+            .map(|topic| Row::of(topic, &picture.roadmap.topics))
             .collect()
     }
 
@@ -194,6 +235,19 @@ impl Workspace {
             self.reach_again(&project, window, cx);
             return;
         }
+        let rows = self.can_be_started(&project);
+        self.ask_which_topics(project, rows, None, window, cx);
+    }
+
+    /// Asks which of these topics, for auto-mode when it has `batches`.
+    pub(super) fn ask_which_topics(
+        &mut self,
+        project: String,
+        rows: Vec<Row>,
+        batches: Option<Batches>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(runs) = self.agent_to_start(&project) else {
             return;
         };
@@ -208,8 +262,11 @@ impl Workspace {
             agent: agent.name.clone(),
             ..AgentChoice::default()
         };
-        let rows = self.can_be_started(&project);
-        let several = Several::new(project, rows, usual);
+        let limit = match batches {
+            Some(_) => usize::MAX,
+            None => self.most_at_once(&project) as usize,
+        };
+        let several = Several::new(project, rows, usual, limit, batches);
         self.say(Said::Several(Box::new(several)), window, cx);
     }
 
@@ -237,6 +294,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(batches) = several.batches {
+            self.begin_auto(several, batches, window, cx);
+            return;
+        }
         let project = &several.project;
         let agents = self.agents_of(project);
         let agent = agents.iter().find(|one| one.name == several.choice.agent);
@@ -305,6 +366,7 @@ impl Workspace {
         let colors = look.colors;
         let count = several.wanted().count();
         let title = match count {
+            _ if several.batches.is_some() => "Start auto-mode?".to_owned(),
             0 => "Start several topics?".to_owned(),
             1 => "Start 1 topic?".to_owned(),
             count => format!("Start {count} topics?"),
@@ -332,6 +394,10 @@ impl Workspace {
         let rows: Vec<_> = (several.rows.iter().enumerate())
             .map(|(at, row)| {
                 let stage = row.stage.map_or("", stage_in_words);
+                let stage = match &row.needs[..] {
+                    [] => stage.to_owned(),
+                    needs => format!("{stage}, after {}", needs.join(", ")),
+                };
                 line(at, format!("start:{}", row.name), row.wanted, cx).child(
                     div()
                         .flex_1()
@@ -345,8 +411,8 @@ impl Workspace {
                 )
             })
             .collect();
-        let all = if several.rows.len() > MOST {
-            format!("The first {MOST}, which is the most at once")
+        let all = if several.rows.len() > several.limit {
+            format!("The first {}, which is the most at once", several.limit)
         } else {
             "All of them".to_owned()
         };
@@ -358,6 +424,7 @@ impl Workspace {
         )
         .child(SharedString::from(all));
         let agree = match count {
+            _ if several.batches.is_some() => "Start auto-mode".to_owned(),
             0 | 1 => "Start".to_owned(),
             count => format!("Start {count}"),
         };
@@ -371,9 +438,17 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.answer(false, window, cx);
             }));
-        let text = "Each gets an agent in a worktree of its own. It is asked to work on its topic, \
-                    to read its file first and to keep it up to date. On an idea, it first asks \
-                    you what there is to decide.";
+        let text = if several.batches.is_some() {
+            "Those that should merge without a conflict start together. What passes the tests and \
+             the review is merged without you. What is to be decided, and what changes the rules \
+             or the check of the project, waits for you."
+        } else {
+            "Each gets an agent in a worktree of its own. It is asked to work on its topic, to read \
+             its file first and to keep it up to date. On an idea, it first asks you what there is \
+             to decide."
+        };
+        let batches = several.batches;
+        let batches = batches.map(|batches| self.batches_lines(batches, look, cx));
         Self::dialog_content(
             title,
             asked(look)
@@ -381,7 +456,11 @@ impl Workspace {
                     // As many as there are, without the buttons going away.
                     div()
                         .id("topics-to-start")
-                        .max_h(px(300.))
+                        .max_h(if several.batches.is_some() {
+                            px(185.)
+                        } else {
+                            px(300.)
+                        })
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
@@ -390,8 +469,13 @@ impl Workspace {
                 )
                 .child(all)
                 .children(self.runs_with(several, look, cx))
+                .children(batches.unwrap_or_default())
                 .child(div().text_color(colors.dim).child(text)),
-            "Enter starts them, Space ticks",
+            if several.batches.is_some() {
+                "Enter starts it, Space ticks"
+            } else {
+                "Enter starts them, Space ticks"
+            },
             [Some(refuse), Some(agree)],
             look,
         )
@@ -472,15 +556,24 @@ fn entries(
 mod tests {
     use super::*;
 
+    /// The most at once, unless the user wants less.
+    const MOST: usize = gypaete_client::MOST_OF_A_BATCH as usize;
+
     fn several(stages: &[Stage]) -> Several {
+        with_batches(stages, MOST, None)
+    }
+
+    fn with_batches(stages: &[Stage], limit: usize, batches: Option<Batches>) -> Several {
         let rows = stages.iter().enumerate().map(|(at, stage)| Row {
             name: format!("t{at}"),
             title: format!("Topic {at}"),
             branch: format!("t{at}"),
             stage: Some(*stage),
+            needs: Vec::new(),
             wanted: false,
         });
-        Several::new("app".to_owned(), rows.collect(), AgentChoice::default())
+        let usual = AgentChoice::default();
+        Several::new("app".to_owned(), rows.collect(), usual, limit, batches)
     }
 
     fn ticked(several: &Several) -> Vec<usize> {
@@ -515,6 +608,18 @@ mod tests {
         assert!(!asked.can_start());
         asked.toggle(11);
         assert_eq!(ticked(&asked), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn no_more_than_the_user_wants_are_ticked_and_auto_mode_takes_any_number() {
+        let asked = with_batches(&[Stage::Design; 5], 2, None);
+        assert_eq!(ticked(&asked), [0, 1]);
+        let batches = Batches {
+            keep_going: true,
+            most: 2,
+        };
+        let asked = with_batches(&[Stage::Design; 12], usize::MAX, Some(batches));
+        assert_eq!(ticked(&asked).len(), 12);
     }
 
     #[test]

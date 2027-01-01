@@ -86,6 +86,9 @@ Repositories and worktrees:
                             is ready to type. What it found is on the
                             standard input; reviewed --help says how it is
                             written
+  foreseen                  Say which files topics would change: for the agent
+                            that auto-mode asks before a batch to type;
+                            foreseen --help says how it is written
   propose                   List the other agents and worktrees of the
                             repository, and how to pass a request on to them
   propose [options] <summary>
@@ -254,6 +257,9 @@ pub(crate) enum Command {
     /// Say what a review found, from the standard input.
     Reviewed,
     ReviewedHelp,
+    /// Say which files topics would change, from the standard input.
+    Foreseen,
+    ForeseenHelp,
     /// Say where a request that is off topic can go.
     Elsewhere,
     Propose {
@@ -427,6 +433,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         },
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
+        "foreseen" => match rest.as_slice() {
+            [] => Ok(Command::Foreseen),
+            [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::ForeseenHelp),
+            _ => Err(
+                "foreseen takes what is foreseen on the standard input, and no argument".to_owned(),
+            ),
+        },
         "reviewed" => match rest.as_slice() {
             [] => Ok(Command::Reviewed),
             [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::ReviewedHelp),
@@ -1263,6 +1276,8 @@ mod tests {
             assert!(error.contains(message), "{error}");
         }
         assert_eq!(parse_words(&["reviewed"]), Ok(Command::Reviewed));
+        assert_eq!(parse_words(&["foreseen"]), Ok(Command::Foreseen));
+        assert!(parse_words(&["foreseen", "a.rs"]).is_err());
         assert_eq!(
             parse_words(&["reviewed", "--help"]),
             Ok(Command::ReviewedHelp)

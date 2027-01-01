@@ -42,7 +42,10 @@ all their projects, and what follows a project comes before the phone.
    page of the project and what each agent is doing
    ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md)).
    Tried in tests, and with the topics of this repository; the owner
-   has yet to use them.
+   has yet to use them. An auto-mode goes through them in batches
+   ([ADR-0070](adr/0070-auto-mode-starts-topics-in-batches-and-merges-them.md)):
+   it **exists** on one computer since 2027-01-01, tried once with real agents
+   on a throwaway repository. Agents on the other computers are planned.
 3. **A home for all projects**: every project, its open topics and what waits
    there. It **exists** since 2026-12-31, tried in tests; the owner has yet to
    use it.

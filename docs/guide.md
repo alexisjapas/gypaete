@@ -162,9 +162,31 @@ by side.
   which model and which effort they all run with, and each gets an agent in a
   worktree of its own, while you stay on the page. On an idea, the agent is asked
   to put to you what there is to decide before it builds anything.
-  "Go to its agent", or Enter, goes to the one that is on it. A topic belongs
-  to an agent when the branch it is on has the name of the topic, or when the
-  file of the topic names that branch. What is finished is folded, unless
+- **Auto-mode**, beside it, goes through topics without you. You tick them,
+  those that need another one included, choose one batch or to keep going, and
+  how many topics a batch has at most, from one to nine: that number is kept for
+  the project. An agent that can write nothing first says which files each topic
+  would change, and those that share none start together. Once each is
+  reviewed, and the tests pass on all of them together, they are merged into the
+  main branch of that computer and their worktrees are removed. Nothing is
+  pushed. An agent repairs once what makes the tests fail. A topic whose file
+  was not brought up to date goes back to its agent.
+  What is left to you: a question of an agent, something to decide, a decision
+  record that is still proposed, a review that leaves a point open, what should
+  perhaps not leave the computer, and any change to `AGENTS.md`, `CLAUDE.md`,
+  `.claude` or `.gypaete` besides its topics. Such a topic holds no other back.
+  The page says where each topic is, and a click goes to its worktree. "Stop
+  after this batch" and "Stop now" end it; the agents at work finish what they
+  are on. It ends by itself when nothing can start or when a batch merged
+  nothing, or when the tests still fail after a repair, and a notification says
+  what is left. A program you left running in a worktree keeps it from being
+  merged until you end it. Close to a limit of your
+  subscription, the next batch waits until that limit starts again.
+  It needs `.gypaete/check` and the review of the work, and is not for a
+  project that merges by pull request.
+- **The agent of a topic.** "Go to its agent", or Enter, goes to the one that
+  is on it. A topic belongs to an agent when the branch it is on has the name of
+  the topic, or when the file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
   A topic with something to decide is gold, and its card says what.
   While an agent is at work on a topic, a light goes slowly round the border of its

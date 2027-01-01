@@ -429,6 +429,7 @@ impl Repositories {
             tests: None,
             agent: None,
             was_built_again: false,
+            by_auto: false,
             ask: String::new(),
             failure: String::new(),
             carry: Carry::default(),

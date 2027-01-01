@@ -38,7 +38,7 @@ use crate::repositories::{Plan, Readied, Repositories, Reviewing};
 use crate::reviews::{self, Agreed, Kept};
 use crate::together::Merge;
 
-use super::starting::{Starting, emulator};
+use super::starting::{Starting, emulator, environ};
 use super::{Event, Registry, Request, now_ms};
 
 /// What the requests that start reviewers are answered to: no client.
@@ -449,6 +449,7 @@ impl Registry {
                 again: resolution.again,
             }),
             repair: live.merge.is_some().then_some(put_together.as_slice()),
+            topic: self.autos.topic_of(&plan.repository, &plan.worktree),
         });
         // As large as the terminal of its author, which the user sees beside
         // it, and the same Claude Code.
@@ -467,7 +468,8 @@ impl Registry {
             .map(|author| author.program.clone())
             .filter(|program| !program.is_empty())
             .unwrap_or_else(|| Agent::Claude.name().to_owned());
-        let started = self.launch_reviewer(path, &claude, &program, &message, size);
+        let args = review::reviewer_args(&program, &message);
+        let started = self.launch_reader(path, &claude, review::TAB_NAME, args, size, Vec::new());
         match started {
             Ok(id) => {
                 let live = self.reviews.live.get_mut(path)?;
@@ -482,13 +484,17 @@ impl Registry {
         }
     }
 
-    fn launch_reviewer(
+    /// Starts a Claude Code that reads, and that its first request tells all
+    /// it is to know, in the directory `path`. Its tab is called `name`, and
+    /// it gets the environment of the daemon when `env` is empty.
+    pub(super) fn launch_reader(
         &mut self,
         path: &Path,
         claude: &str,
-        program: &str,
-        message: &str,
+        name: &str,
+        args: Vec<String>,
         size: GridSize,
+        env_of_user: Vec<(String, String)>,
     ) -> Result<SessionId, String> {
         let id = self.allocate_id()?;
         let (Some(socket), Some(agent_dir)) = (
@@ -506,17 +512,14 @@ impl Registry {
                 config: HostConfig {
                     socket,
                     id: id.clone(),
-                    name: review::TAB_NAME.to_owned(),
+                    name: name.to_owned(),
                     agent: String::new(),
                     asked: None,
                     repository: String::new(),
                     worktree: String::new(),
                     command: Command {
                         program: Some(claude.into()),
-                        args: review::reviewer_args(program, message)
-                            .into_iter()
-                            .map(OsString::from)
-                            .collect(),
+                        args: args.into_iter().map(OsString::from).collect(),
                         cwd: Some(path.to_owned()),
                         env,
                     },
@@ -526,7 +529,7 @@ impl Registry {
                     build: String::new(),
                     terminal_file: self.records.terminal_file(&id),
                 },
-                env: None,
+                env: environ(env_of_user),
             },
             agent: Some(agent),
             agent_dir,
@@ -1075,6 +1078,34 @@ impl Registry {
             ForASet::Waits
         } else {
             ForASet::Stops("its review was not brought to its end".to_owned())
+        }
+    }
+
+    /// How far the review of the worktree at `path`, which has the commit
+    /// `head`, lets auto-mode merge it: only once it ended well (ADR 0070).
+    pub(super) fn review_for_auto(&self, path: &Path, head: &str) -> ForASet {
+        let nobody = || ForASet::Stops("its work was not reviewed".to_owned());
+        let Some(live) = self.reviews.live.get(path) else {
+            return nobody();
+        };
+        if live.ready != head || live.taking {
+            return ForASet::Waits;
+        }
+        let kept = &live.kept;
+        match &kept.review.step {
+            ReviewStep::Over if kept.unread => ForASet::Stops(
+                "its agent changed it after the last review, and nobody read that".to_owned(),
+            ),
+            ReviewStep::Over if reviews::ended_well(&kept.review) => ForASet::Goes,
+            ReviewStep::Over => ForASet::Stops("its review leaves something to you".to_owned()),
+            ReviewStep::Void(why) => ForASet::Stops(format!("its review does not count: {why}")),
+            ReviewStep::Running | ReviewStep::Returned => {
+                // Whoever has the next word may be gone.
+                match self.review_for_a_set(path, head, "") {
+                    ForASet::Goes => nobody(),
+                    waits_or_stops => waits_or_stops,
+                }
+            }
         }
     }
 

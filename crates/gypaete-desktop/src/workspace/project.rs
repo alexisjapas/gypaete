@@ -19,6 +19,7 @@
 //! The page is that of the repository of the place that is shown, which is
 //! its main working tree meanwhile: the tabs above it are those of that one.
 
+mod auto;
 mod graph;
 mod home;
 mod light;

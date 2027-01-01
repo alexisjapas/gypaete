@@ -897,7 +897,7 @@ struct StandIns(std::path::PathBuf);
 impl HostLauncher for StandIns {
     fn launch(&self, mut launch: Launch) -> Result<(), String> {
         let program = &mut launch.config.command.program;
-        if launch.env.is_none() && program.as_deref() == Some(std::ffi::OsStr::new("claude")) {
+        if program.as_deref() == Some(std::ffi::OsStr::new("claude")) {
             *program = Some(self.0.join("claude").into());
         }
         ThreadLauncher.launch(launch)

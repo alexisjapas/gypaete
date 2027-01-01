@@ -605,6 +605,109 @@ fn several_topics_are_started_at_once() {
     });
 }
 
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn auto_mode_is_asked_for_followed_and_stopped_on_the_page() {
+    use gypaete_client::{AutoRun, AutoState, AutoStep, AutoTopic};
+
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "maybe", "# Perhaps\n\n- Stage: idea\n");
+    write_topic(&app, "later", "# Later\n\n- Stage: design\n- Needs: fix\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+    let run = |window: &Workspace| {
+        let mut worktrees = window.worktrees.iter();
+        let main = worktrees.find(|one| one.repository == "app" && one.name.is_empty());
+        main.and_then(|main| main.auto.clone()?.run)
+    };
+
+    // What needs another one is offered too: it comes in a later batch.
+    harness.click_on("topics-auto");
+    assert!(is_drawn(&mut harness, "start:later") && is_drawn(&mut harness, "start:maybe"));
+    harness.click_on("auto-how:Keep going");
+    harness.click_on("auto-most:3");
+    show(&mut harness, "topics-auto", WIDE_AND_NARROW);
+    // Nothing says how this project is tested: it is refused.
+    harness.press("enter");
+    harness.wait_for_window("why it cannot run is said", |window| {
+        matches!(&window.said, Some(Said::Refusal { why, .. }) if why.contains("is missing"))
+    });
+    harness.press("escape");
+
+    let check = app.join(".gypaete/check");
+    std::fs::write(&check, "#!/bin/sh\n").expect("write the check");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    harness.click_on("topics-auto");
+    harness.click_on("auto-how:Keep going");
+    harness.press("enter");
+    harness.wait_for_window("an agent foresees what each would change", |window| {
+        run(window).is_some_and(|run| run.keep_going && run.step == AutoStep::Foreseeing)
+            && window.sessions.iter().any(|tab| tab.name == "Foresees")
+    });
+    harness.wait_for_window("the page says so", |window| {
+        window.drawn.at("auto-strip").is_some() && window.drawn.at("topics-auto").is_none()
+    });
+
+    // How it looks at work, which the daemon says.
+    let at_work = harness.act_for(run).expect("it runs");
+    let topic = |name: &str, title: &str, state, words: &str| AutoTopic {
+        name: name.to_owned(),
+        title: title.to_owned(),
+        worktree: name.to_owned(),
+        state,
+        words: words.to_owned(),
+    };
+    let shown = AutoRun {
+        step: AutoStep::Working,
+        batch: 2,
+        topics: vec![
+            topic("a", "The wheel scrolls", AutoState::Merged, ""),
+            topic("fix", "Fix it", AutoState::Working, ""),
+            topic("b", "A key for it", AutoState::Ready, ""),
+            topic(
+                "look",
+                "A look",
+                AutoState::NeedsYou,
+                "it asks you: Which of these two?",
+            ),
+            topic(
+                "c",
+                "What agents are told",
+                AutoState::LeftOut,
+                "it changes AGENTS.md, which guards what is merged without you",
+            ),
+            topic("later", "", AutoState::Later, ""),
+        ],
+        ..at_work
+    };
+    harness.act(|window, _, cx| {
+        for worktree in &mut window.worktrees {
+            if let Some(auto) = &mut worktree.auto
+                && worktree.repository == "app"
+            {
+                auto.run = Some(shown.clone());
+            }
+        }
+        cx.notify();
+    });
+    show(&mut harness, "topics-auto-runs", WIDE_AND_NARROW);
+
+    harness.click_on("auto-stop");
+    harness.wait_for_window("it is over", |window| {
+        run(window).is_some_and(|run| run.words.contains("you stopped it"))
+    });
+    harness.click_on("auto-dismiss");
+    harness.wait_for_window("nothing is left of it", |window| {
+        run(window).is_none() && window.drawn.at("auto-strip").is_none()
+    });
+}
+
 /// Nine agents at work at once, each on a topic of its own, on the page of
 /// the project.
 fn nine_at_work(harness: &mut Harness) {

@@ -784,6 +784,8 @@ impl Repositories {
                                 Vec::new()
                             },
                             leaks: Some(known.leaks),
+                            // Said by whoever runs it.
+                            auto: None,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -1209,6 +1211,7 @@ impl Repositories {
                 since,
                 earlier,
                 resolution,
+                unread,
             }) => {
                 let kept = Kept {
                     review: Review {
@@ -1225,6 +1228,7 @@ impl Repositories {
                     earlier,
                     agreed: None,
                     resolution: resolution.map(|resolution| *resolution),
+                    unread,
                 };
                 let plan = self.plan(&known, main, worktree, &name);
                 (Some(kept), Some(plan))

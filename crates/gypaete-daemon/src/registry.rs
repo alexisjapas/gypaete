@@ -1,6 +1,7 @@
 //! The state of the daemon, and the one thread that owns it.
 
 mod agents;
+mod auto;
 mod closing;
 mod forge;
 mod handovers;
@@ -47,6 +48,8 @@ use crate::updates::Updates;
 use crate::usage::Usages;
 use forge::HeldFailure;
 
+pub(crate) use self::auto::AutoDone;
+use self::auto::Autos;
 use self::mains::Mains;
 use self::proposals::Proposed;
 pub(crate) use self::reviews::ReviewDone;
@@ -133,6 +136,13 @@ pub(crate) enum Event {
     AgentsChanged,
     /// A thread did something for the review of a worktree (ADR 0058).
     Review(Box<ReviewDone>),
+    /// A thread did something for the auto-mode of a repository (ADR 0070).
+    Auto {
+        repository: String,
+        /// The number of the auto-mode it was done for, if it was for one.
+        run: Option<u64>,
+        done: Box<AutoDone>,
+    },
     /// A thread asked the forge what the agent of a worktree is to be told:
     /// for a request, or because a check failed.
     ToTell {
@@ -310,6 +320,8 @@ pub(crate) struct Registry {
     updates: Updates,
     /// The worktrees that are merged at once.
     merges: Merges,
+    /// Topics that are started in batches, and merged (ADR 0070).
+    autos: Autos,
     /// The main branches here, and the computers that are followed.
     mains: Mains,
     /// The reviews of worktrees that are ready (ADR 0058).
@@ -371,6 +383,7 @@ impl Registry {
             stop_asked,
         } = parts;
         let merges = Merges::open(records.directory());
+        let autos = Autos::open(records.directory());
         let asked = Asked::open(records.directory());
         // What waited for the user, or for an agent, before this daemon.
         let mut messages = Messages::default();
@@ -405,6 +418,7 @@ impl Registry {
             messages,
             updates: Updates::default(),
             merges,
+            autos,
             mains: Mains::new(others),
             reviews,
             failures: Vec::new(),
@@ -467,6 +481,14 @@ impl Registry {
         self.take_merges_up();
         self.watch_computers();
         while let Ok(event) = inbox.recv() {
+            // What a terminal shows says nothing of what comes next.
+            let is_shown = matches!(
+                &event,
+                Event::HostMessage {
+                    message: HostMessage::Frame { .. } | HostMessage::Lines { .. },
+                    ..
+                }
+            );
             match event {
                 Event::ClientConnected(link) => {
                     let client = Client {
@@ -538,6 +560,7 @@ impl Registry {
                     if let Some(id) = self.started(creator) {
                         self.merge_session_failed(&id, &error.message);
                         self.reviewer_failed(&id, &error.message);
+                        self.auto_session_failed(&id, &error.message);
                         for (request, _) in self.take_early(&id) {
                             self.not_running(request, &id);
                         }
@@ -566,6 +589,7 @@ impl Registry {
                             }
                         }
                         self.merges.describe(worktrees);
+                        self.autos.describe(worktrees);
                         // What a client is shown can be the first sign that
                         // a main working tree moved on, by git alone.
                         to_look_at = self.updates.seen_by_a_client(worktrees);
@@ -604,6 +628,11 @@ impl Registry {
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
                 Event::Review(done) => self.take_review(*done),
+                Event::Auto {
+                    repository,
+                    run,
+                    done,
+                } => self.take_auto(&repository, run, *done),
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {
@@ -648,6 +677,9 @@ impl Registry {
             self.look_at_merges();
             self.go_on_with_updates();
             self.go_on_with_sets();
+            if !is_shown {
+                self.go_on_with_autos();
+            }
             self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
         }
@@ -687,7 +719,9 @@ impl Registry {
 
     fn worktrees_changed(&mut self) {
         self.announce(&ServerEvent::WorktreesChanged, Vec::new());
-        for repository in self.updates.repositories() {
+        let to_update = self.updates.repositories();
+        self.worktrees_changed_for_auto(&to_update);
+        for repository in to_update {
             self.list_to_update(repository, Listing::Changed);
         }
         self.mains_may_have_moved();

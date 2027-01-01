@@ -17,6 +17,7 @@
 //! - [`local`] says where the processes of one machine find each other.
 //! - [`software`] is how a program names itself, with its version.
 
+mod auto;
 mod changes;
 mod decisions;
 mod forge;
@@ -47,6 +48,10 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/gypaete.rs"));
 }
 
+pub use auto::{
+    Auto, AutoRequest, AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto, ForeseenTopic,
+    MOST_OF_A_BATCH,
+};
 pub use changes::{
     ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,
     ReadChange, WorktreeChanges,

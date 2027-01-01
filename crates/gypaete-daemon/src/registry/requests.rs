@@ -408,6 +408,13 @@ impl Registry {
                     all.read_picture(&read).map(ServerReply::Picture)
                 });
             }
+            ClientRequest::Auto {
+                repository,
+                request: asked,
+            } => self.auto(request, repository, asked),
+            ClientRequest::Foreseen { session, topics } => {
+                self.foreseen(request, &session, topics);
+            }
             ClientRequest::LookForLeaks(look) => {
                 self.work(request, Work::Reads, move |all| {
                     all.look_for_leaks(&look).map(ServerReply::Leaks)
