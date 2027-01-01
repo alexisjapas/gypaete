@@ -19,17 +19,17 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, AnswerDecision, AnswerStep, Approval, Ask, Asked, Audience,
-    Candidate, Card, ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest, Combination,
-    CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision, DecisionChoice,
-    DecisionList, Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree,
-    Input, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether,
-    OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft,
-    PullRequestRequest, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
-    QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines, Readiness,
-    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    AgentChoice, AgentEvent, AgentEventKind, AnswerDecision, AnswerStep, Approval, Ask, Asked,
+    Audience, Candidate, Card, ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest,
+    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision,
+    DecisionChoice, DecisionList, Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep,
+    InWorktree, Input, Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether,
+    MergedTogether, OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest,
+    PullRequestDraft, PullRequestRequest, PullRequestState, Query, QueryAnswer, Question,
+    QuestionChange, QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines,
+    Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
+    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -10655,4 +10655,46 @@ fn betterleaks_finds_what_a_merge_adds() {
     let trouble = group.look("a", false).trouble;
     assert!(trouble.contains("Betterleaks could not look"), "{trouble}");
     assert!(!trouble.contains("[0m") && !trouble.contains('\u{1b}'));
+}
+
+#[test]
+fn an_agent_is_started_on_a_message_with_what_the_user_chose() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    let chosen = |model: &str, args: &[&str]| CreateSession {
+        program: claude.clone(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+        cwd: "/".to_owned(),
+        size: GridSize::new(80, 8),
+        worktree: Some(branch("app", "fix")),
+        choice: Some(AgentChoice {
+            agent: "claude".to_owned(),
+            model: model.to_owned(),
+            effort: "low".to_owned(),
+        }),
+        ..CreateSession::default()
+    };
+    // Neither an option in the place of a model, nor more than a message.
+    for (model, args) in [("--help", &["Fix it"][..]), ("haiku", &["--a", "Fix it"])] {
+        let refusal = client.expect_error(ClientRequest::CreateSession(chosen(model, args)));
+        assert_eq!(refusal.code, ErrorCode::Invalid);
+    }
+    let session = client
+        .try_create(chosen("haiku", &["--fix it"]))
+        .expect("the agent starts");
+    assert_eq!(session.worktree, "fix");
+    let expected = ["--model", "haiku", "--effort", "low", "--", "--fix it"];
+    assert!(
+        session.args.ends_with(&expected.map(str::to_owned)),
+        "{:?}",
+        session.args
+    );
 }

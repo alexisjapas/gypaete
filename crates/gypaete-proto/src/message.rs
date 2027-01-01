@@ -748,7 +748,8 @@ pub struct CreateSession {
     /// agent, or empty for its name. 0 for none.
     pub proposal: u64,
     /// What the user chose to start it with, in the place of what was
-    /// proposed. `None`: what was proposed.
+    /// proposed. `None`: what was proposed. Without a proposal, the agent to
+    /// start on the message that `args` holds alone.
     pub choice: Option<AgentChoice>,
 }
 

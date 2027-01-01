@@ -536,3 +536,55 @@ fn a_tour_of_the_zoom_of_the_page_of_a_project() {
     harness.click_on("topics-board");
     show_zoomed(&mut harness, "topics-board");
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn several_topics_are_started_at_once() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "maybe", "# Perhaps\n\n- Stage: idea\n");
+    write_topic(&app, "later", "# Later\n\n- Stage: design\n- Needs: fix\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+
+    // What lacks something is not there, and an idea is not ticked.
+    harness.click_on("topics-several");
+    assert!(is_drawn(&mut harness, "start:maybe") && !is_drawn(&mut harness, "start:later"));
+    show(&mut harness, "topics-several", WIDE_AND_NARROW);
+    harness.click_on("start:look");
+    harness.click_on("start:maybe");
+    harness.click_on("start-with-Model:Sonnet");
+    harness.click_on("start-with-Effort:low");
+    harness.press("enter");
+    harness.wait_for_window("two are started, in worktrees of their own", |window| {
+        let started = |name: &str| window.sessions.iter().any(|tab| tab.worktree == name);
+        started("fix") && started("maybe") && !started("look")
+    });
+    // The page stays, and each was asked with what was chosen.
+    assert!(harness.act_for(|window| window.project_shown().is_some()));
+    let asked = harness.act_for(|window| {
+        let mut tabs = window.sessions.iter();
+        let tab = tabs.find(|tab| tab.worktree == "maybe").expect("there");
+        tab.args.clone()
+    });
+    let has = |one: &str, other: &str| {
+        asked
+            .windows(2)
+            .any(|pair| pair[0] == one && pair[1] == other)
+    };
+    assert!(
+        has("--model", "sonnet") && has("--effort", "low"),
+        "{asked:?}"
+    );
+    let request = asked.last().expect("a request");
+    assert!(request.contains("maybe.md") && request.contains("what there is to decide"));
+
+    // One that has an agent is not offered again: one topic is left.
+    harness.wait_for_window("nothing is left to start at once", |window| {
+        window.drawn.at("topics-several").is_none() && window.drawn.at("topics-starting").is_none()
+    });
+}

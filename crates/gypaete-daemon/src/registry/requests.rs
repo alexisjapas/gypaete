@@ -90,6 +90,9 @@ impl Registry {
             ClientRequest::CreateSession(create) if create.proposal != 0 => {
                 self.create_proposed(request, create);
             }
+            ClientRequest::CreateSession(create) if create.choice.is_some() => {
+                self.create_chosen(request, create);
+            }
             ClientRequest::CreateSession(create) => {
                 self.create(request, create, false);
             }

@@ -281,6 +281,7 @@ impl Workspace {
                         }))
                         .children(trouble),
                 )
+                .children(self.several_button(project, look, cx))
                 .child(self.views_switch(true, look, cx));
         }
         let words = words.child(title);

@@ -671,6 +671,7 @@ impl Render for Workspace {
         let asked = if let Some(said) = said {
             Some(match said {
                 Said::Together(picks) => self.together_dialog(picks, look, cx),
+                Said::Several(several) => self.several_dialog(several, look, cx),
                 said => self.said_dialog(said, look, cx),
             })
         } else if let Some(prompt) = &self.prompt {
