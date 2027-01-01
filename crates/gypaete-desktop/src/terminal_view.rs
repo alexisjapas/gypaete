@@ -636,7 +636,7 @@ impl TerminalView {
             }
             RemoteEvent::Conversation => {
                 if let Some((talk, _)) = &self.talk {
-                    talk.update(cx, TalkView::news);
+                    talk.update(cx, TalkView::heard);
                 }
             }
             RemoteEvent::ClipboardStore(text) => {

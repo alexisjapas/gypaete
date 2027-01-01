@@ -12,7 +12,7 @@ mod view;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
@@ -37,6 +37,8 @@ use crate::zoom;
 const BEYOND: Pixels = gpui::px(800.);
 /// The time of what goes on is said by the second.
 const SECOND: Duration = Duration::from_secs(1);
+/// How often what is new is taken from another computer, at most.
+const FROM_ELSEWHERE: Duration = Duration::from_millis(200);
 /// What a picture can have at most: what the agents take of one.
 const PICTURE_LIMIT: usize = 3_750_000;
 /// The pictures the agents take, by the ending of their names.
@@ -86,6 +88,9 @@ pub(crate) struct TalkView {
     /// Something is new since the last frame. It is only taken, and what
     /// comes after it asked for, when the page is drawn.
     stale: bool,
+    /// When it was last taken, and what takes it next when that is not yet.
+    taken: Instant,
+    soon: Option<Task<()>>,
     known: bool,
     state: ConversationState,
     abilities: ConversationAbilities,
@@ -113,7 +118,7 @@ pub(crate) struct TalkView {
     /// What was said before is being read.
     reading_older: bool,
     ticking: Option<Task<()>>,
-    opened_at: std::time::Instant,
+    opened_at: Instant,
     font_family: SharedString,
     /// Where the parts of the window were drawn.
     drawn: Drawn,
@@ -160,6 +165,8 @@ impl TalkView {
             agent,
             elsewhere,
             stale: true,
+            taken: Instant::now(),
+            soon: None,
             known: false,
             state: ConversationState::default(),
             abilities: ConversationAbilities::default(),
@@ -191,8 +198,29 @@ impl TalkView {
         self.news(cx);
     }
 
-    /// There is something new in the conversation.
-    pub(crate) fn news(&mut self, cx: &mut Context<Self>) {
+    /// Something new came in the conversation. From another computer it is
+    /// taken at once after a rest, and then a few times a second at most:
+    /// a text that is being written comes in pieces of some words, and what
+    /// each of them costs the network is mostly its journey
+    /// (docs/performance.md).
+    pub(crate) fn heard(&mut self, cx: &mut Context<Self>) {
+        let wait = FROM_ELSEWHERE.saturating_sub(self.taken.elapsed());
+        if !self.elsewhere || wait.is_zero() {
+            self.news(cx);
+        } else if self.soon.is_none() {
+            let timer = cx.background_executor().timer(wait);
+            self.soon = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.soon = None;
+                    this.news(cx);
+                });
+            }));
+        }
+    }
+
+    /// The page is no longer what there is to show.
+    fn news(&mut self, cx: &mut Context<Self>) {
         self.stale = true;
         cx.notify();
     }
@@ -202,6 +230,7 @@ impl TalkView {
         if !std::mem::take(&mut self.stale) {
             return;
         }
+        self.taken = Instant::now();
         let (folds, before) = (&self.folds, &self.rows);
         let (state, abilities) = (&mut self.state, &mut self.abilities);
         let (known, rows) = self.terminal.conversation(|conversation| {
