@@ -398,6 +398,12 @@ There are seven kinds, from the cheapest to the most complete:
   programs of an earlier version with those of the checkout, when
   `scripts/compatibility` names them. In any other run the programs of the
   checkout meet themselves.
+- **The numbers of the protocol** (`crates/gypaete-proto/tests/numbers.rs`):
+  each means what it means on `main` and on `origin/main`, whose builds are in
+  use. A merge of two branches that took the same number fails it when the
+  number of `main` was the one that changed. It asks git, so it compares nothing
+  in `nix flake check` nor in CI: run `cargo test --workspace a_number_means`
+  after a merge that touched `proto/`.
 
 Rules:
 

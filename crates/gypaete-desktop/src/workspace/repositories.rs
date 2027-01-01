@@ -186,7 +186,8 @@ impl Workspace {
                         };
                         this.say(refusal, window, cx);
                         // Its directory may be what is gone.
-                        this.list_worktrees(window, cx);
+                        let computer = this.computer_of(&repository);
+                        this.list_worktrees_of(computer, window, cx);
                         return;
                     }
                 };

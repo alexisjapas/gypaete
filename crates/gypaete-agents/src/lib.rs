@@ -733,9 +733,9 @@ fn about_topics(program: &str) -> String {
          `.gypaete/topics`, which its user follows as a graph. When your work is on one of them, \
          `{program} topic show <name>` says what is left; tick its steps and move its stage with \
          `{program} topic`, in the same commits as the work, and only for what is really done. A \
-         decision that is the user's, and that no `{program} ask` is open for, goes there with \
-         `{program} topic decide`, where they see it; take it out with `--undo` when you write \
-         the answer down."
+         decision important enough to ask the user, and that no `{program} ask` is open for, goes \
+         there with `{program} topic decide`, where they see it; take it out with `--undo` when \
+         you write the answer down."
     )
 }
 
@@ -771,17 +771,19 @@ fn about_other_work(program: &str) -> String {
 /// What an agent is told to do when it needs a decision of its user (ADR
 /// 0043). The format is what `gypaete ask --help` answers.
 ///
-/// Most of it is about when not to, as for [`about_other_work`].
+/// Most of it is about when not to, as for [`about_other_work`]: a question
+/// about a detail costs the user a visit, and hides those that matter.
 fn about_questions(program: &str) -> String {
     let program = shell_word(program);
     format!(
-        "When a decision is the user's, neither their request nor the repository settles it, and \
-         the work would go another way without it, ask it with `{program} ask`, not with a \
-         dialog or in your text, where it gets lost: `{program} ask --help` has the format. Ask \
-         at once all that you know to need, with what you recommend, then end your turn: the \
-         answer comes as a message. Not for what has a usual answer, nor to confirm or report. \
-         Only when the user asks to come back to something later, note it with `{program} \
-         follow \"<it>\"`."
+        "Decide details yourself, in keeping with what is there (placement, wording, colors, \
+         order, names, defaults), and report the few that matter. Ask the user only what nothing \
+         settles and is new (a behavior nobody asked for, a whole screen or look), structuring \
+         (expensive to reverse, or built upon) or important (data, privacy, money, what they \
+         lose): with `{program} ask` (see `--help`), not in a dialog or your text, where it gets \
+         lost. Ask all at once, with what you recommend and no minor question, then end your \
+         turn: the answer comes as a message. Note with `{program} follow \"<it>\"` only what the \
+         user asks to come back to later."
     )
 }
 
@@ -1081,6 +1083,15 @@ mod tests {
         // Each conversation pays for it.
         let words = about_questions("gypaete");
         assert!(words.split_whitespace().count() <= 110, "{words}");
+        // The details are not asked, and what is has a measure.
+        for part in [
+            "Decide details yourself",
+            "new (",
+            "structuring (",
+            "important (",
+        ] {
+            assert!(words.contains(part), "{part}");
+        }
         let words = about_sheets("gypaete");
         assert!(words.split_whitespace().count() <= 50, "{words}");
     }

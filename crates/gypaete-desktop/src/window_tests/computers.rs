@@ -1488,6 +1488,13 @@ fn a_computer_that_had_the_answer_is_not_waited_for_without_end() {
 /// it is `software`, has one repository, and knows of nothing that came
 /// after the worktrees.
 fn serve_daemon(harness: &Harness, name: &str, software: &str) {
+    serve(harness, name, software, false);
+}
+
+/// The same. One that `hangs_up` has two sessions in a worktree, and ends
+/// the connection when it is asked for its worktrees: what the window sees
+/// when it cannot read the answer.
+fn serve(harness: &Harness, name: &str, software: &str, hangs_up: bool) {
     use gypaete_proto::handshake::{self, Protocol, Told};
     use gypaete_proto::{ClientMessage, ClientRequest, ServerMessage, ServerReply};
     use gypaete_proto::{ErrorCode, ErrorReply, Receiver, Sender};
@@ -1509,7 +1516,12 @@ fn serve_daemon(harness: &Harness, name: &str, software: &str) {
             while let Ok(message) = requests.receive() {
                 let reply = match message.request {
                     ClientRequest::Subscribe => ServerReply::Ok,
+                    ClientRequest::ListSessions if hangs_up => {
+                        let session = |id| a_session(id, &repository, "fix");
+                        ServerReply::Sessions(vec![session("1"), session("2")])
+                    }
                     ClientRequest::ListSessions => ServerReply::Sessions(Vec::new()),
+                    ClientRequest::ListWorktrees { .. } if hangs_up => break,
                     ClientRequest::ListWorktrees { .. } => {
                         ServerReply::Worktrees(vec![gypaete_client::WorktreeInfo {
                             repository: repository.clone(),
@@ -1710,4 +1722,224 @@ fn a_phone_is_paired_from_the_page_and_listed_apart() {
     });
     harness.picture("computers-phone");
     drop(phone);
+}
+
+/// A session as a daemon tells of it.
+fn a_session(id: &str, repository: &str, worktree: &str) -> gypaete_client::SessionInfo {
+    gypaete_client::SessionInfo {
+        id: SessionId::new(id),
+        name: String::new(),
+        program: "sh".to_owned(),
+        args: Vec::new(),
+        cwd: "/".to_owned(),
+        created_unix_ms: 0,
+        size: gypaete_term::GridSize::default(),
+        title: String::new(),
+        exit: None,
+        pid: 0,
+        agent: String::new(),
+        status: gypaete_client::Status::Waiting,
+        status_detail: String::new(),
+        status_unix_ms: 0,
+        background_tasks: 0,
+        model: String::new(),
+        repository: repository.to_owned(),
+        worktree: worktree.to_owned(),
+        host_is_another_build: false,
+        stopped: false,
+        proposals: Vec::new(),
+        handovers: Vec::new(),
+        review: None,
+    }
+}
+
+/// Starts a session in the worktree `fix` of `app`, on a computer.
+fn start_in_fix(on: &Client, cwd: &str) -> gypaete_client::SessionInfo {
+    let worktree = cwd.is_empty().then(|| InWorktree {
+        repository: "app".to_owned(),
+        branch: "fix".to_owned(),
+        base: String::new(),
+    });
+    let create = CreateSession {
+        worktree,
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    let cwd = if cwd.is_empty() { &create.cwd } else { cwd }.to_owned();
+    on.create_session(CreateSession { cwd, ..create })
+        .expect("it starts")
+}
+
+/// What was there when a computer answered has its tabs at once, without
+/// anything that happens in its sessions.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_sessions_a_computer_had_when_it_answered_have_their_tabs() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1160., 720.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let place = harness.connector.runtime_dir.path().to_path_buf();
+    let desktop = Desktop::unheard(&harness);
+    let theirs = place.join("desktop-app");
+    make_repository(&theirs, None);
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    let first = start_in_fix(&desktop.client, "");
+    let second = start_in_fix(&desktop.client, &first.cwd);
+    assert_eq!(second.worktree, "fix");
+
+    // Nothing happens there from here on.
+    desktop.say(true, 1, true);
+    harness.wait_for_window("the other computer is reached", |window| {
+        window.answers("desktop/app") && !window.worktrees.is_empty()
+    });
+    let fix = Place::new("desktop/app", "fix");
+    let (mark, _) = harness.act_for(|window| window.told_of(&fix));
+    assert!(mark.is_some(), "its line has the mark of its sessions");
+    // Before anything is opened: a terminal that gets another size is news,
+    // and one that has its size already is none.
+    let pages = harness.act_for(|window| window.pages.of(&fix).len());
+    assert_eq!(pages, 2, "each has its tab");
+    harness.click_on(&super::place("desktop/app", "fix"));
+    harness.wait_for_window("it is shown", |window| window.place == fix);
+    harness.picture("tabs-of-another-computer");
+    for session in [&first, &second] {
+        harness.part(&format!("tab:desktop/{}", session.id));
+    }
+}
+
+/// A worktree of another computer, where main moved on since it was ready,
+/// is put together with it and tested there, and the window shows that and
+/// what comes of it.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_late_worktree_of_another_computer_is_merged_there() {
+    use gypaete_client::TogetherStep;
+
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1240., 720.);
+    let (_here, desktop, mine, theirs) = both_have_app(&mut harness);
+    for (key, value) in [("name", "Test"), ("email", "test@example.invalid")] {
+        git(&theirs, &["config", &format!("user.{key}"), value]);
+    }
+    let out = harness.connector.runtime_dir.path().join("out");
+    std::fs::create_dir_all(&out).expect("a directory");
+    let script = format!(
+        "#!/bin/sh\nwhile [ ! -e {}/go ]; do sleep 0.01; done\ntest -f NEW && test -f notes\n",
+        out.display()
+    );
+    super::write_program(&theirs.join(".gypaete/check"), &script);
+    git(&theirs, &["add", "."]);
+    git(&theirs, &["commit", "--quiet", "--message", "check"]);
+
+    // A worktree is ready there, then main moves on.
+    let session = start_in_fix(&desktop.client, "");
+    let fix = PathBuf::from(&session.cwd);
+    std::fs::write(fix.join("NEW"), "two\n").expect("write a file");
+    git(&fix, &["add", "NEW"]);
+    git(&fix, &["commit", "--quiet", "--message", "second"]);
+    let head = head_of(&fix);
+    let ready = desktop.client.mark_ready(&session.cwd, "It is new", None);
+    ready.expect("it is ready");
+    std::fs::write(theirs.join("notes"), "docs\n").expect("write a file");
+    git(&theirs, &["add", "notes"]);
+    git(&theirs, &["commit", "--quiet", "--message", "docs"]);
+    let place = Place::new("desktop/app", "fix");
+    let other = harness.act_for(|window| window.computer_of("desktop/app"));
+    harness.act(move |window, w, cx| window.list_worktrees_of(other, w, cx));
+    harness.wait_for_window("it is late", |window| {
+        window
+            .worktrees
+            .iter()
+            .filter(|known| known.repository == "desktop/app" && known.name == "fix")
+            .filter_map(|known| known.readiness.as_ref())
+            .any(|readiness| readiness.behind == 1)
+    });
+
+    harness.click_on(&super::place("desktop/app", "fix"));
+    harness.wait_for_window("it is shown", |window| window.place == place);
+    harness.click_on(&format!("end:{}", super::place("desktop/app", "fix")));
+    harness.wait_for_window("it is asked", |window| {
+        window.said.is_some() && window.can_agree()
+    });
+    harness.press("enter");
+
+    // Its page is there, with the tests that run there.
+    let step = |window: &Workspace| {
+        window.worktrees.iter().find_map(|known| {
+            let together = known.together.as_ref()?;
+            (known.repository == "desktop/app").then(|| together.step.clone())
+        })
+    };
+    harness.wait_for_window("the merge is shown", |window| {
+        assert_eq!(window.said_title(), None);
+        step(window) == Some(TogetherStep::Testing)
+            && window.merge_at(&window.place).is_some()
+            && window.drawn.at("give-up").is_some()
+            && window.selected().is_some()
+    });
+    harness.picture("merge-on-another-computer");
+    std::fs::write(out.join("go"), "").expect("let it go");
+    harness.wait_for_window("it is merged", |window| {
+        !window
+            .worktrees
+            .iter()
+            .any(|known| known.repository == "desktop/app" && !known.name.is_empty())
+    });
+    assert!(git_succeeds(
+        &theirs,
+        &["merge-base", "--is-ancestor", &head, "main"]
+    ));
+    assert!(theirs.join("notes").exists());
+    assert!(!git_succeeds(&mine, &["cat-file", "-e", &head]));
+    harness.wait_for_window("it is told", |window| !window.notices.is_empty());
+    let told = harness.act_for(|window| {
+        let notices = window.notices.iter();
+        notices
+            .map(|notice| notice.title.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(told, ["fix merged into main on desktop"]);
+    // What is shown then is in the list: main there has no line of its own.
+    assert_eq!(
+        harness.act_for(|window| window.place.clone()),
+        Place::new("app", "")
+    );
+    drop(desktop);
+}
+
+/// A computer whose Gypaete this window cannot read in full, as between two
+/// builds that do not give a number the same meaning, hangs up when it is
+/// asked for its worktrees. What it told first is shown with its tabs, and
+/// the window says what is wrong.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_hangs_up_over_its_worktrees_still_has_its_sessions() {
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    serve(&harness, "tower", "gypaete 0.0.0", true);
+    let link = serve_link(&harness.connector.runtime_dir.path().join("link.sock"));
+    let status = serde_json::json!({
+        "accepting": true,
+        "computers": [{"name": "tower", "in": 0, "out": 1, "nearby": true}],
+    });
+    link.send(status.to_string()).expect("the link is there");
+    harness.wait_for_window("it was reached, and is lost", |window| {
+        let other = window.others.computers.first();
+        other.is_some_and(|other| other.reached && !other.answers())
+    });
+    let fix = Place::new("tower/tower-tools", "fix");
+    harness.click_on(&super::place("tower/tower-tools", "fix"));
+    harness.wait_for_window("it is shown", |window| window.place == fix);
+    harness.picture("a-computer-that-hangs-up");
+    let trouble = harness.act_for(|window| window.others.computers[0].trouble.clone());
+    assert_eq!(
+        trouble.as_deref(),
+        Some("tower hung up when it was asked what it has")
+    );
+    harness.part("tab:tower/1");
+    harness.part("tab:tower/2");
 }

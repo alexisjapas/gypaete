@@ -189,6 +189,10 @@ by side.
   the topic, or when the file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
   A topic with something to decide is gold, and its card says what.
+  While an agent is at work on a topic, a light goes slowly round the border of its
+  card, on the graph and on the board. It stops when the agent waits for you or is
+  done. With the animations off in the settings, the border is a stronger blue
+  instead, and still.
 - **What is set up in a project.** "Setup", at the top right of its page, has a
   line for each thing a project can have to be worked on with agents: a copy
   online, instructions for the agents, a check before a merge, versions. None
@@ -645,6 +649,13 @@ document to accept. On another agent the question is not there, and what you
 chose and did not send stays for when you come back. Once the agent has your
 answer, the question goes.
 
+Claude Code is told to ask only what is new, such as a behavior nobody asked for
+or a whole screen, what is expensive to reverse or that other work rests on, and
+what touches your data, your privacy, your money or what you would lose. It is
+told to decide the details itself, such as where a button goes, its words or its
+color, and to say at the end the few that matter. An agent can still judge
+otherwise.
+
 - **Closed** with its cross, Escape or Ctrl+Shift+Q, a question is not answered:
   a gold "Question" button stays above the terminal. It opens again with that
   button, the next time you go to that agent, or when it asks something new.
@@ -730,9 +741,9 @@ it takes longer, the decision is back until it says otherwise.
 `gypaete topic decide <topic> "<question>"` adds a line, with `--read` for a
 document of the repository, and `--changes`, `--recommended` and `--refused` for
 what helps you decide; `--undo` takes it out once it is answered. Agents that
-start in a repository with topics are told of it. A line on a branch is seen
-when that branch is on the topic, or once it is merged; the command says so when
-it is not seen yet.
+start in a repository with topics are told of it, for what is important enough
+to ask you. A line on a branch is seen when that branch is on the topic, or once
+it is merged; the command says so when it is not seen yet.
 
 ## What agents explain to you
 
@@ -1024,7 +1035,10 @@ Once they are paired, the window of each shows the other too:
   repository only the other has is shown with its name beside.
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
-  its own computer, into the main branch there.
+  its own computer, into the main branch there, whichever window asks: when its
+  tests have to run first, they run there, and this window shows them, what
+  comes of them, and "Merge", "Cancel" or "Ask an agent to fix it" as for its
+  own. Several are merged at once from the window of their computer only.
 - The main branches of a repository that both have follow each other while
   the two are connected: what is merged on one is there on the other a moment
   later, and nothing goes through a forge. When both merged while they were
@@ -1048,7 +1062,9 @@ Once they are paired, the window of each shows the other too:
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
   in italics. It is asked again when the link hears of it or starts again,
-  when it connects to this one, or when you click on something of it.
+  when it connects to this one, or when you click on something of it. When it
+  hangs up as it is asked what it has, the window says so: the Gypaete of the
+  two are then most likely too far apart, and both need the same.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of

@@ -127,6 +127,10 @@ pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 const TURN: Duration = Duration::from_millis(1900);
 const TURN_STEP: Duration = Duration::from_millis(50);
 
+/// How long the light takes to go round the card of a topic an agent works on:
+/// slow, as several of them can be side by side for hours.
+const ROUND: Duration = Duration::from_secs(6);
+
 /// How long after it changed how the window is is written for the next one.
 const WRITTEN_AFTER: Duration = Duration::from_millis(500);
 
@@ -639,7 +643,14 @@ impl Workspace {
         {
             return false;
         }
+        // That of another computer may have no line: this one's stands for it.
         let main = Place::new(&self.place.repository, "");
+        let has_a_line = places::places(&self.rows()).contains(&main);
+        let main = if has_a_line {
+            main
+        } else {
+            Place::new(self.others.shown_as(&main.repository), "")
+        };
         self.place = if self.worktree(&main).is_some() {
             main
         } else {
@@ -712,10 +723,9 @@ impl Workspace {
             ClientEvent::UsageChanged => {}
             // Followed by the daemons, and never asked for here.
             ClientEvent::MainsChanged(_) => {}
-            ClientEvent::MergedTogether(merged) => {
-                if here {
-                    self.were_merged(&merged, cx);
-                }
+            ClientEvent::MergedTogether(mut merged) => {
+                merged.repository = computer.named(&merged.repository);
+                self.were_merged(&merged, cx);
                 self.list_worktrees_of(computer.clone(), window, cx);
             }
             ClientEvent::SessionAdded(mut info) | ClientEvent::SessionChanged(mut info) => {
@@ -1034,10 +1044,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// How far what turns is, from 0 to 1.
-    fn turn(&self, cx: &App) -> f32 {
+    /// How far something is that starts again every `round`, from 0 to 1.
+    fn part_of(&self, round: Duration, cx: &App) -> f32 {
         let since = cx.background_executor().now().duration_since(self.opened);
-        let turns = since.as_secs_f64() / TURN.as_secs_f64();
+        let turns = since.as_secs_f64() / round.as_secs_f64();
         turns.fract() as f32
     }
 
@@ -1134,7 +1144,8 @@ impl Workspace {
                     cx.quit();
                 }
                 // It may be that its directory is gone.
-                self.list_worktrees(window, cx);
+                let computer = self.computer_of(&self.place.repository);
+                self.list_worktrees_of(computer, window, cx);
             }
             ViewEvent::BenchDone => {
                 self.report_metrics();

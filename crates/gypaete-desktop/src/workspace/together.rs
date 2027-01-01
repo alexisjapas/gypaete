@@ -11,9 +11,9 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, div, prelude::*,
 };
 use gypaete_client::{
-    Candidate, Client, ClientError, Combination, Conflict, Leaks, MergeTogether, MergedTogether,
-    Outcome, Question, ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember,
-    TogetherRequest, TogetherStep, WorktreeInfo,
+    Candidate, Combination, Conflict, Leaks, MergeTogether, MergedTogether, Outcome, Question,
+    ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest,
+    TogetherStep, WorktreeInfo,
 };
 
 use super::dialogs::TAKES_A_CLICK;
@@ -22,7 +22,8 @@ use super::list::{tie, tree_line};
 use super::look::{
     Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
-use super::{End, Said, Selection, Workspace};
+use super::{End, Said, Selection, Workspace, on_its_computer};
+use crate::computers::computer_of;
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::{self, Line, Place};
@@ -290,7 +291,7 @@ fn news(repository: &str, together: &Together) -> Option<Notice> {
     let (title, more) = told_of(together, false);
     waits.then(|| Notice {
         about: About::Merge(repository.to_owned()),
-        title,
+        title: on_its_computer(title, repository),
         body: format!("{} · {more}", names_in_words(&names_of(together))),
     })
 }
@@ -558,7 +559,7 @@ impl Workspace {
         // Those of this computer: another one puts its own together.
         let to_try: Vec<_> = places::repositories(&self.worktrees)
             .into_iter()
-            .filter(|repository| crate::computers::computer_of(repository).is_none())
+            .filter(|repository| computer_of(repository).is_none())
             .map(|repository| (repository.to_owned(), self.to_try(repository)))
             .collect();
         let is_known = |known: &String| to_try.iter().any(|(repository, _)| repository == known);
@@ -967,17 +968,19 @@ impl Workspace {
         // The script that runs the tests can have been written since.
         self.try_picks(cx);
         // And what was committed since the last listing is noticed.
-        self.list_worktrees(window, cx);
+        let computer = self.computer_of(repository);
+        self.list_worktrees_of(computer, window, cx);
     }
 
     /// Asks the daemon about the boxes that are ticked.
     fn try_picks(&mut self, cx: &mut Context<Self>) {
-        let (Some(Said::Together(picks)), Some(client)) = (&self.said, self.client.clone()) else {
+        let Some(Said::Together(picks)) = &self.said else {
             return;
         };
+        let daemons = self.daemons();
         let (repository, wanted) = (picks.repository.clone(), picks.wanted());
         let of = wanted.clone();
-        let trying = cx.background_spawn(async move { client.try_together(&repository, &of) });
+        let trying = cx.background_spawn(async move { daemons.try_together(&repository, &of) });
         cx.spawn(async move |this, cx| {
             let answer = trying.await;
             let _ = this.update(cx, |this, cx| {
@@ -1334,15 +1337,13 @@ impl Workspace {
             self.select_place(there, window, cx);
             return;
         }
-        self.start_with(
-            "No agent was started",
-            move |client| client.write_check(&repository, start()).map(Some),
-            window,
-            cx,
-        );
+        let asked = TogetherRequest::WriteCheck(start());
+        self.ask_of_the_merge(repository, "No agent was started", asked, window, cx);
     }
 
-    /// Asks the daemon for something about a merge, away from the UI thread.
+    /// Asks the daemon of the computer of a repository for something about its
+    /// merges, away from the UI thread. A session that is started for it is
+    /// shown.
     fn ask_of_the_merge(
         &mut self,
         repository: String,
@@ -1351,26 +1352,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_with(
-            failed,
-            move |client| client.together(&repository, asked),
-            window,
-            cx,
-        );
-    }
-
-    /// The same, for anything that can start a session, which is then shown.
-    fn start_with(
-        &mut self,
-        failed: &'static str,
-        ask: impl FnOnce(&Client) -> Result<Option<SessionInfo>, ClientError> + Send + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let asking = cx.background_spawn(async move { ask(&client) });
+        let daemons = self.daemons();
+        let computer = self.computer_of(&repository);
+        let asking = cx.background_spawn(async move { daemons.together(&repository, asked) });
         cx.spawn_in(window, async move |this, cx| {
             let done = asking.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1392,7 +1376,7 @@ impl Workspace {
                 }
                 // The daemon says that its worktrees changed: asked without
                 // waiting to be told.
-                this.list_worktrees(window, cx);
+                this.list_worktrees_of(computer, window, cx);
             });
         })
         .detach();
@@ -1490,6 +1474,7 @@ impl Workspace {
             [one] => format!("{one} merged into {base}{then}"),
             _ => format!("{} merged into {base}{then}", names.len()),
         };
+        let title = on_its_computer(title, &merged.repository);
         let not_looked_at = self.without_a_look(
             &merged.repository,
             &Leaks {
@@ -1527,8 +1512,11 @@ impl Workspace {
 
     /// Where a notification about the merges of a repository leads.
     pub(super) fn place_of_merge(&self, repository: &str) -> Place {
+        // Where nothing is merged, main: of another computer, that of this one
+        // stands for it in the list.
+        let main = || Place::new(self.others.shown_as(repository), "");
         self.merging(repository)
-            .map_or_else(|| Place::new(repository, ""), |(place, _)| place)
+            .map_or_else(main, |(place, _)| place)
     }
 
     /// Gives a merge up. It is asked first when an agent worked for it: what
@@ -1847,8 +1835,7 @@ impl Workspace {
     /// Where a merge is and what each worktree brings, above the terminal
     /// that shows its tests, with what the user can do.
     pub(super) fn together_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let elsewhere = crate::computers::computer_of(&self.place.repository).is_some();
-        if self.in_page() || self.client.is_none() || elsewhere {
+        if self.in_page() || !self.answers(&self.place.repository) {
             return None;
         }
         let merge = self.merge_at(&self.place)?;

@@ -1744,9 +1744,10 @@ command line, and from the window for what is said at the end:
   held again by the next. A session has five open at most. Any program of a
   session can ask; only Claude Code is told of the command as its conversation
   starts, and only it can be given an answer. In three tries on a throwaway
-  repository, Claude Code asked nothing for a plain task. For one that needed
-  a decision it asked once by itself, and once only after the user said that
-  the decision was theirs. It was then given the answer, and went on with it.
+  repository, with what it was told before 2027, Claude Code asked nothing for
+  a plain task. For one that needed a decision it asked once by itself, and
+  once only after the user said that the decision was theirs. It was then given
+  the answer, and went on with it.
 - **What agents explain**
   ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   `gypaete tell "<title>"`, typed by an agent in its session, reads an
@@ -2376,6 +2377,14 @@ worktree takes more than 0.4 s to be made. It is drawn twenty times a second
 while such a mark is on the screen, each step asking for the next one, and
 nothing wakes up otherwise. It stands still when animations are off. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
+
+On the page of a project, a light goes round the card of each topic an agent is
+at work on, in six seconds (`workspace/project/light.rs`). It is drawn at the
+steps of that mark, which is on the same card, so it wakes nothing up by itself
+and ends with it: when the page or the window is not shown, or when animations
+are off, where the border of the card is in one color. It is the border drawn
+again in short pieces, more or less lit, each a quad and not a path. What it
+costs is in [performance.md](performance.md#the-cards-of-topics-at-work).
 
 When a worktree is merged or removed from the window, its line falls to the
 bottom of the list and breaks into small bones, and a bearded vulture, the

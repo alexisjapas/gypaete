@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::gallery::{Size, WIDE_AND_NARROW, path_of, show, show_zoomed, turn};
 use super::project::{agent_in, is_drawn, open_the_page};
+use super::review::print_draws;
 use super::*;
 
 /// A project like this one, half a year from now: its topics by name, with
@@ -339,6 +340,20 @@ fn agents_are_seen_at_work_on_their_topics() {
     });
     assert!(harness.act_for(|window| window.is_turning()));
 
+    // A light goes round its card, and round no other, on the graph as on the
+    // board. Without animations there is none, and nothing turns.
+    for shown in ["topics-board", "topics-graph"] {
+        harness.click_on(shown);
+        assert!(is_drawn(&mut harness, "light:fix") && !is_drawn(&mut harness, "light:next"));
+    }
+    harness.act(|window, w, cx| window.set(|settings| settings.animations = false, w, cx));
+    harness.draw();
+    assert!(!is_drawn(&mut harness, "light:fix"));
+    assert!(!harness.act_for(|window| window.is_turning()));
+    harness.act(|window, w, cx| window.set(|settings| settings.animations = true, w, cx));
+    harness.draw();
+    assert!(is_drawn(&mut harness, "light:fix"));
+
     // Nothing is asked of the daemon once no page shows it.
     harness.click_on(&line);
     let wanted = agent.clone();
@@ -361,6 +376,7 @@ fn agents_are_seen_at_work_on_their_topics() {
         Some((AgentEventKind::Blocked, "Bash: ls")),
     );
     wait_until_it_says(&mut harness, "fix", "Waits for you");
+    assert!(!is_drawn(&mut harness, "light:fix"));
     turn(
         &mut harness,
         &agent,
@@ -690,4 +706,76 @@ fn auto_mode_is_asked_for_followed_and_stopped_on_the_page() {
     harness.wait_for_window("nothing is left of it", |window| {
         run(window).is_none() && window.drawn.at("auto-strip").is_none()
     });
+}
+
+/// Nine agents at work at once, each on a topic of its own, on the page of
+/// the project.
+fn nine_at_work(harness: &mut Harness) {
+    let app = start(harness);
+    write_all_topics(&app);
+    harness.install_agent("claude");
+    let topics = [
+        "topics",
+        "project-page",
+        "roadmap",
+        "home",
+        "second-review",
+        "in-words",
+        "small-changes",
+        "alone",
+        "bots",
+    ];
+    let agents = topics.map(|topic| agent_in(harness, topic, topic));
+    open_the_page(harness, "app");
+    wait_for_topics(harness, "phone");
+    for agent in &agents {
+        turn(harness, agent, None);
+        uses(harness, agent, "Runs cargo test");
+    }
+    for topic in topics {
+        wait_until_it_says(harness, topic, "Runs cargo test");
+    }
+    harness.act(|window, _, cx| window.choose_topic("phone", cx));
+}
+
+/// The light goes round the cards, and with the animations off it does not.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_nine_agents_at_work() {
+    let mut harness = Harness::start("printf one; cat");
+    nine_at_work(&mut harness);
+    let size = [("whole", 1440., 1100.)];
+    for shown in ["topics-graph", "topics-board"] {
+        harness.click_on(shown);
+        for part in ["a", "b"] {
+            show_whole(&mut harness, &format!("at-work-{shown}-{part}"), &size);
+            harness.cx.advance_clock(Duration::from_millis(2100));
+        }
+        harness.act(|window, w, cx| window.set(|settings| settings.animations = false, w, cx));
+        show_whole(&mut harness, &format!("at-work-{shown}-still"), &size);
+        harness.act(|window, w, cx| window.set(|settings| settings.animations = true, w, cx));
+    }
+}
+
+/// Prints what the light costs, for `docs/performance.md`: run it alone, in a
+/// release build, with `--nocapture`.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_nine_agents_at_work_cost_is_printed() {
+    let mut harness = Harness::start("printf one; cat");
+    nine_at_work(&mut harness);
+    harness.resize(1440., 1100.);
+    for shown in ["topics-graph", "topics-board"] {
+        harness.click_on(shown);
+        for moves in [false, true, false, true] {
+            harness.act(move |window, w, cx| {
+                window.set(|settings| settings.animations = moves, w, cx);
+            });
+            print_draws(
+                &mut harness,
+                &format!("{shown}, animations {moves}"),
+                |harness| harness.cx.advance_clock(Duration::from_millis(50)),
+            );
+        }
+    }
 }

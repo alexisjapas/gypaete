@@ -289,6 +289,7 @@ impl Workspace {
         };
         places::arrange(&mut self.sessions, &self.worktrees);
         cx.notify();
+        let computer = self.computer_of(&moved.repository);
         let moving = cx.background_spawn(async move {
             if moved.is_attached() {
                 daemons.move_worktree(&moved.repository, &moved.worktree, &before)
@@ -306,7 +307,7 @@ impl Workspace {
                     };
                     this.say(refusal, window, cx);
                 }
-                this.list_worktrees(window, cx);
+                this.list_worktrees_of(computer, window, cx);
             });
         })
         .detach();
