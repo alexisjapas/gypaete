@@ -18,6 +18,7 @@ mod sizing;
 mod start;
 mod terminal;
 mod windows;
+pub mod words;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -73,7 +74,7 @@ pub use crate::computers::{
     Pairing, PairingNews, ask_link, fetch_through_link, link_is_running, link_program,
     reach_computer, replace_link, start_link, watch_link,
 };
-pub use crate::conversation::{Block, Conversation, OneStep, Steps, Talker};
+pub use crate::conversation::{Block, Conversation, OneStep, Steps, Talker, replaced};
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     waits_for_an_answer, worktree_label,
