@@ -7,6 +7,7 @@ use std::time::Duration;
 use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, img, prelude::*};
 
 use super::look::{Look, button};
+use super::others::Other;
 use super::{Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::marble::{PAGE, marble};
@@ -284,12 +285,24 @@ impl Workspace {
             None if self.others.is_away(&self.place.repository) => {
                 let computer = crate::computers::computer_of(&self.place.repository);
                 let computer = computer.unwrap_or_default().to_owned();
-                let content = content(
-                    format!("{computer} does not answer"),
-                    "What is shown of it is as it was when it last answered. It is asked \
-                     again when the link hears of it, or when you click here."
-                        .to_owned(),
-                );
+                let hung_up = self.others.of(&computer).is_some_and(Other::hung_up);
+                let content = if hung_up {
+                    content(
+                        format!("{computer} hung up"),
+                        "It did when it was asked what it has: its Gypaete and this one may \
+                             be too far apart to understand each other. Have the same on both, \
+                             with \u{201c}gypaete daemon restart\u{201d} after the update, then \
+                             click here."
+                            .to_owned(),
+                    )
+                } else {
+                    content(
+                        format!("{computer} does not answer"),
+                        "What is shown of it is as it was when it last answered. It is asked \
+                         again when the link hears of it, or when you click here."
+                            .to_owned(),
+                    )
+                };
                 let repository = self.place.repository.clone();
                 self.page(stone_of_place(&self.place), Eye::Asleep, content, look)
                     .id("away")

@@ -204,7 +204,8 @@ impl Workspace {
                 cx.notify();
                 // The daemon says that its worktrees changed: asked without
                 // waiting to be told, all the same.
-                this.list_worktrees(window, cx);
+                let computer = this.computer_of(&place.repository);
+                this.list_worktrees_of(computer, window, cx);
                 match done {
                     Ok(Exchanged::Done { leaks, left }) => {
                         this.was_pushed(&place, leaks.as_ref(), left, cx);
