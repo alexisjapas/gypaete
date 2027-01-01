@@ -1,6 +1,6 @@
 # ADR-0070: An agent can be a conversation that Gypaete draws, and its terminal stays
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2027-01-01
 - Refines: [ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md),
   [ADR-0015](0015-clients-pull-grid-updates.md),

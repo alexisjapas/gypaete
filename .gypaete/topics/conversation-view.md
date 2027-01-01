@@ -14,7 +14,7 @@ for what the new view cannot do. Claude Code first.
 
 - [x] What the real Claude Code can do without its terminal, tried, and what is lost
 - [x] Drawings, light and dark, for the owner to choose
-- [ ] The decision record, accepted by the owner
+- [x] The decision record, accepted by the owner
 - [ ] A prototype: Claude Code, a new session, behind a choice, the terminal staying the default
 - [ ] What goes between two computers, measured before and after
 
