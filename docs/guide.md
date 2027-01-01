@@ -1055,6 +1055,8 @@ Once they are paired, the window of each shows the other too:
   the window: those of the desktop, those of Gypaete at the end of the tabs, or
   none. It also stops what moves, the fetch of the remotes, and the look for [what
   should not leave your computer](#what-should-not-leave-your-computer).
+- The number of the version is under the list, and the end of "Settings" has it
+  with the commit it was built from: a click on either copies both.
 - An agent has the environment of its project, in the main working tree as in
   every worktree, when an `.envrc` makes it and `direnv` is installed. An
   `.envrc` you allowed in the main working tree is allowed in its worktrees

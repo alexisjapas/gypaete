@@ -222,7 +222,8 @@ impl Workspace {
                     .gap(px(12.))
                     .child(done)
                     .child(small("Esc closes this too").text_color(colors.dim)),
-            );
+            )
+            .child(div().flex().child(self.version_line(look, cx)));
         div()
             .id("settings-page")
             .size_full()
