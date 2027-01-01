@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::{
     Added, Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
-    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Source, Tag, Tagging, TreeFile,
-    Version, Worktree, porcelain,
+    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Source, Tag, Tagging, Traces,
+    TreeFile, Version, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -234,6 +234,10 @@ impl Git for GitCli {
         )?;
         refusal(&output)?;
         Ok(!output.stdout.is_empty())
+    }
+
+    fn traces(&self, path: &Path) -> Result<Traces, GitError> {
+        self.find_traces(path)
     }
 
     fn commits_missing_from(

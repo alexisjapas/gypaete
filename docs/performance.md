@@ -237,6 +237,16 @@ were more of them: the three loops ran with up to 20, 40 and 60 worktrees. On
 a real repository the checkout of the files dominates, and was not measured.
 There is no budget for either yet.
 
+**What it costs to tell what is left in the worktrees.** Measured on
+2027-01-01 on the same machine, with the release build, on a copy of this
+repository (550 files) with 17 worktrees of one merged commit each. Two rounds
+of 20 runs of `gypaete worktree list`, while other work kept the machine busy,
+so the figures are high: 21 ms a run before, 64 ms after. It is up to four runs
+of git for each worktree, eight worktrees at once, away from the thread of the
+window. In worktrees whose files were all written in the same second as their
+index, git reads every file again each time: a debug build took 400 to 500 ms
+there, until `git status` was run once in each.
+
 **What the zoom costs.** Measured on 2026-12-25 on the same machine, with
 the release build, the window at the size it opens with: `--bench-typing`,
 twice at each zoom, the zoom written in the `settings` of a data directory

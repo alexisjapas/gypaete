@@ -27,9 +27,9 @@ use gypaete_proto::{
     OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft,
     PullRequestRequest, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
     QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines, Readiness,
-    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    Receiver, Remains, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
+    Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -498,6 +498,7 @@ impl TestClient {
             force,
             close: close.to_vec(),
             delete_branch: false,
+            finished_at: String::new(),
         })
     }
 
@@ -5193,6 +5194,7 @@ fn a_worktree_goes_with_its_branch_and_what_is_kept_for_it_elsewhere() {
         force: false,
         close: vec![session],
         delete_branch: true,
+        finished_at: String::new(),
     });
     let words = "the rest is done, but the branch ahead stays";
     assert!(refusal.message.starts_with(words), "{refusal:?}");
@@ -5258,6 +5260,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
         force: false,
         close: vec![session.id],
         delete_branch: false,
+        finished_at: String::new(),
     });
     client
         .create_in_worktree(branch("app", "fix"), "exec cat")
@@ -10655,4 +10658,153 @@ fn betterleaks_finds_what_a_merge_adds() {
     let trouble = group.look("a", false).trouble;
     assert!(trouble.contains("Betterleaks could not look"), "{trouble}");
     assert!(!trouble.contains("[0m") && !trouble.contains('\u{1b}'));
+}
+
+/// Has git's traces of a worktree look as if nothing moved there for an hour.
+fn leave_alone(worktree: &Path) {
+    let own = git(worktree, &["rev-parse", "--absolute-git-dir"]);
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_hours(1);
+    let files = git(worktree, &["ls-files", "--others", "--modified"]);
+    let changed = files.lines().map(|file| worktree.join(file));
+    let of_git = ["logs/HEAD", "index"].map(|name| Path::new(&own).join(name));
+    for file in of_git.into_iter().chain(changed) {
+        std::fs::File::open(&file)
+            .and_then(|file| file.set_modified(an_hour_ago))
+            .expect("the date is set");
+    }
+}
+
+fn remains_of(client: &mut TestClient, name: &str) -> Option<Remains> {
+    let listed = client.worktrees("app");
+    let found = listed.into_iter().find(|worktree| worktree.name == name);
+    found.expect("the worktree is listed").remains
+}
+
+/// A worktree made with git itself, as somebody who works without Gypaete
+/// does, with a branch of its name.
+fn add_by_hand(app: &Path, name: &str) -> PathBuf {
+    let path = app.with_file_name(name);
+    let at = text(&path);
+    git(app, &["worktree", "add", "--quiet", "-b", name, &at]);
+    path
+}
+
+fn commit_by_hand(worktree: &Path, file: &str) {
+    std::fs::write(worktree.join(file), "work\n").expect("write a file");
+    git(worktree, &["add", file]);
+    git(worktree, &["commit", "--quiet", "--message", file]);
+}
+
+fn removal_of(name: &str, head: &str) -> ClientRequest {
+    ClientRequest::RemoveWorktree {
+        repository: "app".to_owned(),
+        name: name.to_owned(),
+        force: false,
+        close: Vec::new(),
+        delete_branch: true,
+        finished_at: head.to_owned(),
+    }
+}
+
+#[test]
+fn work_that_was_merged_with_git_is_finished_and_a_new_worktree_is_not() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+
+    // Nothing was done there, even once it took in what main has.
+    let fresh = add_by_hand(&app, "fresh");
+    leave_alone(&fresh);
+    assert_eq!(remains_of(&mut client, "fresh"), None);
+    commit_by_hand(&app, "on-main");
+    git(&fresh, &["merge", "--quiet", "--ff-only", "main"]);
+    leave_alone(&fresh);
+    assert_eq!(remains_of(&mut client, "fresh"), None);
+
+    // Work that is not merged is left unfinished, then it is merged.
+    let fix = add_by_hand(&app, "fix");
+    commit_by_hand(&fix, "fixed");
+    std::fs::write(fix.join("notes"), "more\n").expect("write a file");
+    let left = remains_of(&mut client, "fix").expect("something is left");
+    assert_eq!((left.commits, left.files), (1, 1));
+    assert!(left.lately, "it was just written");
+    leave_alone(&fix);
+    let left = remains_of(&mut client, "fix").expect("something is left");
+    assert!(!left.lately && !left.is_finished(), "{left:?}");
+    assert!(left.programs.is_empty(), "{left:?}");
+
+    std::fs::remove_file(fix.join("notes")).expect("removed");
+    for how in ["--no-ff", "--ff"] {
+        git(&app, &["merge", "--quiet", "--no-edit", how, "fix"]);
+        leave_alone(&fix);
+        let left = remains_of(&mut client, "fix").expect("it is finished");
+        assert!(left.is_finished() && !left.lately, "{how}: {left:?}");
+    }
+
+    // What was made there and thrown away is not in main: nothing is said.
+    let lost = add_by_hand(&app, "lost");
+    commit_by_hand(&lost, "tried");
+    git(&lost, &["reset", "--quiet", "--hard", "main"]);
+    leave_alone(&lost);
+    assert_eq!(remains_of(&mut client, "lost"), None);
+
+    // One that is locked is not told of either.
+    git(&app, &["worktree", "lock", &text(&fix)]);
+    assert_eq!(remains_of(&mut client, "fix"), None);
+}
+
+#[test]
+fn a_finished_worktree_is_only_removed_while_nobody_is_seen_there() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let fix = add_by_hand(&app, "fix");
+    commit_by_hand(&fix, "fixed");
+    let head = git(&fix, &["rev-parse", "HEAD"]);
+    leave_alone(&fix);
+    let refused = |client: &mut TestClient, head: &str, why: &str| {
+        let refusal = client.expect_error(removal_of("fix", head));
+        assert!(refusal.message.contains(why), "{refusal:?}");
+        assert!(fix.exists());
+    };
+    refused(&mut client, &head, "commits that are not merged");
+    git(&app, &["merge", "--quiet", "fix"]);
+    refused(&mut client, "1090fda", "another commit");
+
+    // A program of somebody else, which is not a child of the daemon: that
+    // one leaves out what it runs itself.
+    let script = "cd \"$0\" && { sleep 600 >/dev/null 2>&1 & echo $!; }";
+    let started = Command::new("sh").args(["-c", script]).arg(&fix).output();
+    let started = started.expect("a program is started").stdout;
+    let pid = String::from_utf8_lossy(&started).trim().to_owned();
+    let left = remains_of(&mut client, "fix").expect("it is finished");
+    let names: Vec<&str> = left.programs.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(names, ["sleep"]);
+    refused(&mut client, &head, "sleep runs there");
+    let killed = Command::new("kill").arg(&pid).status();
+    assert!(killed.expect("kill runs").success());
+    let deadline = Instant::now() + PATIENCE;
+    while !remains_of(&mut client, "fix").is_some_and(|left| left.programs.is_empty()) {
+        assert!(Instant::now() < deadline, "the program did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Something changed since it was listed.
+    std::fs::write(fix.join("notes"), "more\n").expect("write a file");
+    refused(&mut client, &head, "work that is not committed");
+    std::fs::remove_file(fix.join("notes")).expect("removed");
+    let index = git(&fix, &["rev-parse", "--absolute-git-dir"]) + "/index";
+    std::fs::File::open(index)
+        .and_then(|index| index.set_modified(std::time::SystemTime::now()))
+        .expect("the date is set");
+    refused(&mut client, &head, "changed there a moment ago");
+
+    leave_alone(&fix);
+    client.expect_ok(removal_of("fix", &head));
+    assert!(!fix.exists());
+    assert_eq!(git(&app, &["branch", "--list", "fix"]), "");
 }

@@ -78,6 +78,14 @@ pub(crate) enum Row {
     },
     /// One working tree of the repository above: the main one first, then
     /// those attached to it.
+    /// Stands for the worktrees of the repository above that are finished,
+    /// when there are several. Those that are shown all the same follow.
+    Finished {
+        repository: String,
+        places: Vec<Place>,
+        /// None of them follows.
+        last: bool,
+    },
     Worktree(Line),
 }
 
@@ -545,7 +553,7 @@ pub(crate) fn places(rows: &[Row]) -> Vec<Place> {
         .filter_map(|row| match row {
             Row::Terminals => Some(Place::default()),
             Row::Worktree(line) => Some(line.place.clone()),
-            Row::Separator | Row::Repository { .. } => None,
+            Row::Separator | Row::Repository { .. } | Row::Finished { .. } => None,
         })
         .collect()
 }

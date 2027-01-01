@@ -1355,6 +1355,19 @@ command line, and from the window for what is said at the end:
   makes nothing: the window shows it to the user, who agrees to it or types
   another. The name is not kept for whoever asked. The command line always
   names the branch.
+- **What is left in a worktree.** With each worktree, a listing tells what
+  nobody had to say: how many of its commits the main working tree does not
+  have, how many files are not committed, when something last changed, and which
+  programs have their folder there (`WorktreeInfo.remains`). A worktree that was
+  just made and one whose work is merged have the same commit. The log of its
+  own `HEAD` tells them apart: whether a commit was made there. Where none was,
+  nothing is told, and so it is once git forgot that log, after 90 days as it
+  is set by default. The programs are read from `/proc`, with the session each
+  was started in, if any. Nothing is watched: this is read at a listing, and
+  again when a worktree is removed as finished. `RemoveWorktree` then names the
+  commit the user agreed to, and is refused if the worktree has another one,
+  holds something that is not merged, changed in the last 15 minutes, or has a
+  program in it that is of none of the sessions that are closed with it.
 - **A repository that was moved.** The daemon knows a repository by its
   path. When nothing is there any more, it is listed as missing.
   `RelocateRepository` gives it the path where it is now, which must be that

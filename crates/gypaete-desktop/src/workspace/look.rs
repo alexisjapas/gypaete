@@ -671,12 +671,15 @@ impl Render for Workspace {
         let asked = if let Some(said) = said {
             Some(match said {
                 Said::Together(picks) => self.together_dialog(picks, look, cx),
+                Said::Clearing(clearing) => self.clearing_dialog(clearing, look, cx),
                 said => self.said_dialog(said, look, cx),
             })
         } else if let Some(prompt) = &self.prompt {
             Some(self.task_dialog(prompt, look, cx))
         } else if let Some(prompt) = &self.naming {
             Some(self.worktree_dialog(prompt, room.height, look, window, cx))
+        } else if let Some(asked) = self.taking_up_dialog(look, cx) {
+            Some(asked)
         } else {
             let renaming = self.renaming.as_ref();
             renaming.map(|prompt| self.rename_dialog(prompt, look, cx))

@@ -19,6 +19,17 @@ use crate::task_prompt::{RenamePrompt, WorktreePrompt};
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
 use crate::zoom::px;
 
+/// Why a worktree is removed, with the commit the user agreed to.
+pub(super) enum Removing {
+    /// The user asked for it, whatever is there.
+    Asked,
+    /// It is merged first.
+    Merge(String),
+    /// Its work is merged already: it stays when that is no longer all there
+    /// is to it.
+    Finished(String),
+}
+
 impl Workspace {
     /// Asks the daemon of this computer again for the worktrees it knows,
     /// and its repositories, away from the UI thread. One question at a
@@ -368,15 +379,14 @@ impl Workspace {
     }
 
     /// Removes a worktree with the sessions there, away from the UI thread,
-    /// and asks for the list again; a refusal is said. With `merge`, the
-    /// commit the user agreed to, it is merged first. With `delete_branch`,
+    /// and asks for the list again; a refusal is said. With `delete_branch`,
     /// its branch goes too, if it is merged. It is never forced: what git
     /// holds for work that is not committed stays.
     pub(super) fn remove_worktree(
         &mut self,
         repository: String,
         worktree: String,
-        merge: Option<String>,
+        how: Removing,
         delete_branch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -384,7 +394,7 @@ impl Workspace {
         let client = self.daemons();
         let computer = self.computer_of(&repository);
         // The first steps can be done when another one is not.
-        let done = match (merge.is_some(), delete_branch) {
+        let done = match (matches!(how, Removing::Merge(_)), delete_branch) {
             (true, _) => "fully merged and removed",
             (false, true) => "fully removed",
             (false, false) => "removed",
@@ -396,11 +406,14 @@ impl Workspace {
         let (mut close, inactive) = self.inside(&repository, &worktree);
         close.extend(inactive);
         let removing = cx.background_spawn(async move {
-            match merge {
-                Some(head) => {
+            match how {
+                Removing::Merge(head) => {
                     client.merge_worktree(&repository, &worktree, &head, &close, delete_branch)
                 }
-                None => {
+                Removing::Finished(head) => {
+                    client.remove_finished(&repository, &worktree, &head, &close, delete_branch)
+                }
+                Removing::Asked => {
                     client.remove_worktree(&repository, &worktree, false, &close, delete_branch)
                 }
             }

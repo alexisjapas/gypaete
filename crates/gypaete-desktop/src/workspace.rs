@@ -37,6 +37,7 @@ mod prompts;
 mod proposals;
 mod pulls;
 mod questions;
+mod remains;
 mod remotes;
 mod repositories;
 mod review;
@@ -108,6 +109,7 @@ use self::others::Others;
 use self::panes::Dropping;
 use self::project::Projects;
 use self::questions::Questions;
+use self::remains::Remaining;
 #[cfg(test)]
 pub(crate) use self::remotes::Exchange;
 use self::remotes::Remotes;
@@ -222,6 +224,8 @@ pub(crate) struct Workspace {
     beside: Beside,
     /// Which worktrees can be merged at once.
     groups: Groups,
+    /// What is left where nobody works any more.
+    remaining: Remaining,
     folds: Folds,
     /// What was found that should perhaps not leave this computer.
     looks: Looks,
@@ -416,6 +420,7 @@ impl Workspace {
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
+            remaining: Remaining::default(),
             folds: Folds::default(),
             looks: Looks::default(),
             remotes: Remotes::default(),

@@ -280,6 +280,32 @@ branch made of its own, and an agent that starts there is told to keep them up t
 date. A topic also says what you have to decide on it, with `gypaete topic decide`
 ([below](#what-you-have-to-decide)).
 
+**What is left behind.** An agent you started without Gypaete does not say that
+it is done, and its worktree stays. The list says what is left there, whoever
+worked in it and however it was merged:
+
+- **Finished.** Everything that was committed there is in the branch of the main
+  working tree, nothing is uncommitted, and nobody is seen at work. Two or more
+  are one line, such as "12 merged", which a click unfolds. "Remove" asks once
+  for all of them, with a box for each: nothing goes before you agree, and each
+  is looked at again as it goes. The files that git ignores, such as builds or a
+  `.env`, are not looked for, and go with the folder. A worktree where no commit was made yet is new,
+  not finished, and is never in that line.
+- **Left unfinished.** The line says how much, such as "2 commits, 1 file left",
+  when nobody is seen at work and the worktree has no tab. "Take up" starts your
+  preferred agent there, with a request that says what is left. You read it
+  first and can change it, and Gypaete looks once more that nobody came back
+  before it starts. Gypaete never offers to remove such a worktree: that
+  is only in the menu of its line.
+
+Somebody is seen at work when a program runs in the folder of the worktree, or
+when something changed there in the last quarter of an hour. This is looked at
+when the worktrees are listed, not in between. What cannot be seen is an agent
+that works there from another folder while it only reads, thinks or waits; the
+questions say so. A worktree that is locked or on no branch is left alone, and a
+branch whose commits were squashed into one by hand counts as unfinished.
+`gypaete worktree list` says the same in its last column.
+
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
 repository forgets it. A repository whose folder was moved says so, and asks

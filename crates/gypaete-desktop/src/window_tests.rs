@@ -63,6 +63,7 @@ use crate::zoom;
 mod gallery;
 mod mains;
 mod readme;
+mod remains;
 
 /// The line of what is in no repository, in the list.
 const TERMINALS: &str = "place:/";
@@ -5823,8 +5824,10 @@ fn a_worktree_that_was_merged_with_git_only_has_to_be_removed() {
         matches!(&window.said, Some(Said::Refusal { why, .. }) if why.contains("not committed"))
     });
     assert!(notes.exists());
-    std::fs::remove_file(&notes).expect("delete it");
     harness.press("escape");
+    // Nor is it proposed again while the file is there.
+    harness.wait_for_window("it is not proposed", |window| window.end_of(&fix).is_none());
+    std::fs::remove_file(&notes).expect("delete it");
     harness.act(|window, w, cx| window.list_worktrees(w, cx));
     harness.wait_for_window("it is merged again", |window| {
         window.end_of(&fix) == Some(End::Merged)

@@ -9,6 +9,8 @@ use gypaete_client::{Comparison, Leaks, PullRequestState, ReviewStep, SessionId}
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
+use super::remains::{Clearing, IGNORED, UNSEEN};
+use super::repositories::Removing;
 use super::together::Picks;
 use super::{End, Workspace};
 use crate::computers::computer_of;
@@ -59,6 +61,9 @@ pub(crate) enum Said {
     /// Worktrees are about to be merged at once: Enter does it, any other
     /// key does not.
     Together(Box<Picks>),
+    /// Worktrees that are finished are about to be removed: Enter does it,
+    /// any other key does not.
+    Clearing(Box<Clearing>),
     /// Such a merge is about to be given up, with what an agent did for it:
     /// Enter does it, any other key does not.
     GivingUp { repository: String },
@@ -94,6 +99,7 @@ impl Workspace {
         self.prompt = None;
         self.naming = None;
         self.renaming = None;
+        self.leave_it_there();
         self.menu = None;
         self.said = Some(said);
         self.looks.goes_on = false;
@@ -117,7 +123,9 @@ impl Workspace {
                 repository,
                 worktree,
                 ..
-            }) if agreed => self.remove_worktree(repository, worktree, None, false, window, cx),
+            }) if agreed => {
+                self.remove_worktree(repository, worktree, Removing::Asked, false, window, cx);
+            }
             Some(Said::Ending {
                 repository,
                 worktree,
@@ -136,6 +144,7 @@ impl Workspace {
                     self.close(tab, cx);
                 }
             }
+            Some(Said::Clearing(clearing)) if agreed => self.clear(&clearing, window, cx),
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
             Some(Said::Pushing { place, leaks }) if agreed => {
                 self.push_anyway(place, &leaks, window, cx);
@@ -162,6 +171,7 @@ impl Workspace {
                 active.iter().all(|session| ending.contains(session))
             }
             Some(Said::Together(picks)) => self.can_merge_together(picks),
+            Some(Said::Clearing(clearing)) => self.can_clear(clearing),
             _ => true,
         }
     }
@@ -172,6 +182,10 @@ impl Workspace {
     pub(crate) fn toggle_box(&mut self, cx: &mut Context<Self>) -> bool {
         if matches!(self.said, Some(Said::Together(_))) {
             self.toggle_pick_shown(cx);
+            return true;
+        }
+        if matches!(self.said, Some(Said::Clearing(_))) {
+            self.toggle_leaving(None, cx);
             return true;
         }
         if let Some(Said::Ending {
@@ -215,6 +229,7 @@ impl Workspace {
         self.prompt = None;
         self.naming = None;
         self.renaming = None;
+        self.leave_it_there();
         self.answer(false, window, cx);
     }
 
@@ -362,6 +377,12 @@ impl Workspace {
                 } else {
                     ""
                 };
+                // Nobody said that it was finished.
+                let unseen = if end == End::Merged && self.is_merged_by_git(&place) {
+                    format!(" {UNSEEN}")
+                } else {
+                    String::new()
+                };
                 // Of what is merged, it is said first, by itself.
                 let without_answer = if end == End::Ready {
                     self.merged_without_answer(&[place])
@@ -374,7 +395,7 @@ impl Workspace {
                 };
                 Question {
                     title,
-                    text: format!("{stops}{asks}{}", question.text),
+                    text: format!("{stops}{asks}{}{unseen}", question.text),
                     first,
                     agree: question.agree.map(|words| self.agree_in_words(words)),
                     ..question
@@ -413,6 +434,15 @@ impl Workspace {
                 agree: None,
                 takes_away: false,
                 refuse: "Close",
+                tick: None,
+            },
+            Said::Clearing(_) => Question {
+                title: "Remove worktrees?".to_owned(),
+                first: None,
+                text: String::new(),
+                agree: Some("Remove"),
+                takes_away: true,
+                refuse: "Keep them",
                 tick: None,
             },
             Said::GivingUp { repository } => Question {
@@ -852,7 +882,7 @@ fn end_question(
         End::Merged => (
             "Well done!",
             format!("{place} is finished: everything committed there is in {base}."),
-            format!("Its folder is removed. {closes}{ends}"),
+            format!("Its folder is removed, with {IGNORED}. {closes}{ends}"),
             "Remove worktree",
         ),
         End::Removed => (
@@ -943,7 +973,10 @@ mod tests {
             asked.first.as_deref(),
             Some("app › fix is finished: everything committed there is in main.")
         );
-        assert_eq!(asked.text, "Its folder is removed. Its tabs close.");
+        assert_eq!(
+            asked.text,
+            format!("Its folder is removed, with {IGNORED}. Its tabs close.")
+        );
         assert!(asked.tick.is_none());
         assert_eq!(
             asked.with_words_to_read().first.as_deref(),
@@ -958,7 +991,10 @@ mod tests {
                 .first
                 .is_some_and(|first| first.contains("the main working tree"))
         );
-        assert_eq!(asked.text, "Its folder is removed.");
+        assert_eq!(
+            asked.text,
+            format!("Its folder is removed, with {IGNORED}.")
+        );
         let asked = end_question(End::Removed, "app › fix", "main", 0, 1, 1, None);
         assert_eq!(
             asked.text,

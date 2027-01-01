@@ -120,7 +120,7 @@ impl Workspace {
                     };
                     groups.push((TERMINALS.to_owned(), false, vec![line]));
                 }
-                Row::Separator => {}
+                Row::Separator | Row::Finished { .. } => {}
                 Row::Repository { name, listed } => groups.push((name, listed, Vec::new())),
                 Row::Worktree(line) => {
                     if let Some((_, _, lines)) = groups.last_mut() {

@@ -28,6 +28,7 @@ mod other;
 mod porcelain;
 mod remote;
 mod run;
+mod traces;
 
 use std::fmt;
 use std::io;
@@ -84,6 +85,19 @@ pub struct Worktree {
     pub locked: bool,
     /// Git no longer finds its directory, and would forget it on `prune`.
     pub prunable: bool,
+}
+
+/// What work left in a worktree, whoever did it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Traces {
+    /// The last commit that was made there, rather than gone to. `None` in a
+    /// worktree where none was, and once git forgot it.
+    pub made: Option<String>,
+    /// How many files hold what is not committed, or are not tracked.
+    pub changed: u64,
+    /// When one of those files, or what git keeps of the worktree, last
+    /// changed. `None` when it cannot be told.
+    pub touched: Option<std::time::SystemTime>,
 }
 
 /// What a new worktree checks out.
@@ -307,6 +321,12 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// Whether the worktree at `path` holds changes that are not committed,
     /// or files git does not track: what git refuses to remove it for.
     fn has_changes(&self, path: &Path) -> Result<bool, GitError>;
+
+    /// What work left in the worktree at `path`.
+    fn traces(&self, path: &Path) -> Result<Traces, GitError> {
+        let _ = path;
+        Err(GitError::Refused("this git cannot tell".to_owned()))
+    }
 
     /// How many commits lead to `commit` and not to `base`, in the
     /// repository `directory` is in: what `base` lacks of it. Both are names

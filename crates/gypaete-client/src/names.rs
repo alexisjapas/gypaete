@@ -135,6 +135,13 @@ impl Computer {
             session(&mut together.tests);
             session(&mut together.agent);
         }
+        for program in worktree
+            .remains
+            .iter_mut()
+            .flat_map(|known| &mut known.programs)
+        {
+            session(&mut program.session);
+        }
     }
 
     /// The same of a repository.
@@ -238,7 +245,9 @@ pub fn marks<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, u16)
 
 #[cfg(test)]
 mod tests {
-    use gypaete_proto::{Handover, HandoverStep, Proposal, Question, Readiness, Status};
+    use gypaete_proto::{
+        Handover, HandoverStep, ProgramThere, Proposal, Question, Readiness, Remains, Status,
+    };
     use gypaete_term::GridSize;
 
     use super::*;
@@ -316,9 +325,19 @@ mod tests {
                 session: Some(SessionId::new("4")),
                 ..Readiness::default()
             }),
+            remains: Some(Remains {
+                programs: vec![ProgramThere {
+                    name: "cargo".to_owned(),
+                    session: Some(SessionId::new("4")),
+                }],
+                ..Remains::default()
+            }),
             ..WorktreeInfo::default()
         };
         desktop.name_worktree(&mut worktree);
+        let there = worktree.remains.as_ref().expect("something is left");
+        let session = there.programs[0].session.as_ref();
+        assert_eq!(session.map(SessionId::as_str), Some("desktop/4"));
         let readiness = worktree.readiness.as_ref().expect("still ready");
         assert_eq!(
             readiness.session.as_ref().map(SessionId::as_str),

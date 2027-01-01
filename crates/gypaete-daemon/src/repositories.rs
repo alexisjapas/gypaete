@@ -165,6 +165,9 @@ pub(crate) struct Removal<'a> {
     /// It was merged with others: as when it is to be merged, it stays while an
     /// agent works there.
     pub(crate) was_merged: bool,
+    /// Only if it is finished, with this commit, and nobody is seen at work
+    /// there.
+    pub(crate) finished_at: Option<&'a str>,
     /// Also when it holds work that is not committed.
     pub(crate) force: bool,
     /// The sessions that may be closed for it.
@@ -784,6 +787,7 @@ impl Repositories {
                                 Vec::new()
                             },
                             leaks: Some(known.leaks),
+                            remains: None,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -792,6 +796,7 @@ impl Repositories {
                         let place = order.iter().position(|name| *name == worktree.name);
                         (!worktree.name.is_empty(), place)
                     });
+                    self.tell_remains(&listed, &mut described);
                     self.tell_in_the_way(&known.path, &mut described);
                     self.tell_pictures(&known.name, &mut described);
                     worktrees.extend(described);
@@ -1580,6 +1585,7 @@ impl Repositories {
             merge,
             asked,
             was_merged,
+            finished_at,
             force,
             close,
             delete_branch,
@@ -1675,13 +1681,17 @@ impl Repositories {
                 && !session.is_reviewer()
                 && matches!(session.status, Status::Working | Status::Waiting)
         });
-        if (merge.is_some() || was_merged) && at_work {
+        if (merge.is_some() || was_merged || finished_at.is_some()) && at_work {
             return Err(failed(format!(
                 "an agent is at work in {name}, or waits for you there: what it does would not \
                  be merged"
             )));
         }
 
+        if let Some(head) = finished_at {
+            let ours = to_close.iter().map(|session| &session.id).collect();
+            self.refuse_unfinished(&known.name, &listed[0], worktree, head, &ours)?;
+        }
         let closed = !to_close.is_empty();
         if closed || merge.is_some() {
             // What git would refuse is looked for first: its refusal would
@@ -2413,6 +2423,7 @@ mod tests {
             name,
             merge: None,
             was_merged: false,
+            finished_at: None,
             force,
             close: Closing::These(close),
             delete_branch: false,

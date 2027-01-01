@@ -41,6 +41,16 @@ impl Runs {
             Self::Agent { program, .. } => vec![program.clone()],
         }
     }
+
+    /// The same, for an agent that is asked something as it starts. Nothing in
+    /// what it is asked is read as an option.
+    pub(crate) fn asking(&self, request: &str) -> Vec<String> {
+        let mut program = self.program();
+        if !program.is_empty() && !request.is_empty() {
+            program.extend(["--".to_owned(), request.to_owned()]);
+        }
+        program
+    }
 }
 
 /// Something a menu offers. Places are named rather than numbered: the list

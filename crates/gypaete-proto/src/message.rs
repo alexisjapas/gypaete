@@ -513,6 +513,42 @@ pub struct WorktreeInfo {
     /// as its user chose (ADR 0065): [`ClientRequest::MergeWorktree`] has the
     /// forge do it.
     pub by_pull_request: bool,
+    /// What is left there, whoever worked in it. `None` for the main working
+    /// tree, where nothing was done yet, for one that is locked, and when it
+    /// cannot be told.
+    pub remains: Option<Remains>,
+}
+
+/// What is left in a worktree, as found when it was listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Remains {
+    /// How many commits it has that the main working tree does not.
+    pub commits: u64,
+    /// How many files hold what is not committed, or are not tracked.
+    pub files: u64,
+    /// When something last changed there. 0 when unknown.
+    pub changed_unix_ms: u64,
+    /// It changed too short a while ago to take it that nobody is at work.
+    pub lately: bool,
+    /// What runs there. An agent whose own folder is another one is not seen.
+    pub programs: Vec<ProgramThere>,
+}
+
+impl Remains {
+    /// Whether the main working tree has all that was done there: nothing
+    /// would be lost with it.
+    pub fn is_finished(&self) -> bool {
+        self.commits == 0 && self.files == 0
+    }
+}
+
+/// A program that runs in a worktree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProgramThere {
+    pub name: String,
+    /// The session of Gypaete it was started from, which can be one of
+    /// another worktree. `None` when it was started elsewhere.
+    pub session: Option<SessionId>,
 }
 
 /// The main branch of the same repository on a paired computer, as of the
@@ -915,6 +951,9 @@ pub enum ClientRequest {
         /// Its branch goes too, once the worktree is gone and if it is
         /// merged. It stays otherwise.
         delete_branch: bool,
+        /// Only if it is finished, with this commit, and nobody is seen at
+        /// work there. Empty to remove it whatever it has committed.
+        finished_at: String,
     },
     /// Asks for a name a new worktree of a repository could have, with its
     /// branch: one that nothing has at this moment. Nothing is made.
@@ -1504,6 +1543,7 @@ impl WireMessage for ClientMessage {
                 force,
                 close,
                 delete_branch,
+                finished_at,
             } => (
                 None,
                 Body::RemoveWorktree(wire::RemoveWorktree {
@@ -1512,6 +1552,7 @@ impl WireMessage for ClientMessage {
                     force: *force,
                     close: close.iter().map(ToString::to_string).collect(),
                     delete_branch: *delete_branch,
+                    finished_at: finished_at.clone(),
                 }),
             ),
             ClientRequest::ProposeWorktree { repository } => (
@@ -1906,6 +1947,7 @@ impl WireMessage for ClientMessage {
                 force: remove.force,
                 close: remove.close.into_iter().map(SessionId::new).collect(),
                 delete_branch: remove.delete_branch,
+                finished_at: remove.finished_at,
             },
             Some(Body::ProposeWorktree(propose)) => ClientRequest::ProposeWorktree {
                 repository: propose.repository,
@@ -2220,6 +2262,7 @@ impl WireMessage for ServerMessage {
                                     .as_ref()
                                     .map(pull_request_to_wire),
                                 by_pull_request: worktree.by_pull_request,
+                                remains: worktree.remains.as_ref().map(remains_to_wire),
                                 mains: worktree
                                     .mains
                                     .iter()
@@ -2445,6 +2488,7 @@ impl WireMessage for ServerMessage {
                             .collect(),
                         pull_request: worktree.pull_request.map(pull_request_from_wire),
                         by_pull_request: worktree.by_pull_request,
+                        remains: worktree.remains.map(remains_from_wire),
                         mains: worktree
                             .mains
                             .into_iter()
@@ -3047,6 +3091,34 @@ pub(crate) fn session_named(name: String) -> Option<SessionId> {
     (!name.is_empty()).then(|| SessionId::new(name))
 }
 
+fn remains_to_wire(remains: &Remains) -> wire::Remains {
+    let program = |program: &ProgramThere| wire::ProgramThere {
+        name: program.name.clone(),
+        session: (program.session.as_ref()).map_or_else(String::new, ToString::to_string),
+    };
+    wire::Remains {
+        commits: remains.commits,
+        files: remains.files,
+        changed_unix_ms: remains.changed_unix_ms,
+        lately: remains.lately,
+        programs: remains.programs.iter().map(program).collect(),
+    }
+}
+
+fn remains_from_wire(remains: wire::Remains) -> Remains {
+    let program = |program: wire::ProgramThere| ProgramThere {
+        name: program.name,
+        session: session_named(program.session),
+    };
+    Remains {
+        commits: remains.commits,
+        files: remains.files,
+        changed_unix_ms: remains.changed_unix_ms,
+        lately: remains.lately,
+        programs: remains.programs.into_iter().map(program).collect(),
+    }
+}
+
 fn update_to_wire(update: &Update) -> wire::Update {
     use wire::update::Step;
     let (step, words) = match &update.step {
@@ -3393,6 +3465,7 @@ mod tests {
                 force: true,
                 close: Vec::new(),
                 delete_branch: false,
+                finished_at: "1090fda".to_owned(),
             },
             ClientRequest::RemoveWorktree {
                 repository: "gypaete".to_owned(),
@@ -3400,6 +3473,7 @@ mod tests {
                 force: false,
                 close: vec![SessionId::new("3"), SessionId::new("12")],
                 delete_branch: true,
+                finished_at: String::new(),
             },
             ClientRequest::RelocateRepository {
                 name: "gypaete".to_owned(),
@@ -4085,6 +4159,7 @@ mod tests {
                     leaks: Some(false),
                     pull_request: None,
                     by_pull_request: false,
+                    remains: None,
                     mains: vec![OtherMain {
                         computer: "desktop".to_owned(),
                         ahead: 2,
@@ -4150,6 +4225,22 @@ mod tests {
                     leaks: None,
                     pull_request: None,
                     by_pull_request: false,
+                    remains: Some(Remains {
+                        commits: 2,
+                        files: 1,
+                        changed_unix_ms: 1_798_826_493_000,
+                        lately: true,
+                        programs: vec![
+                            ProgramThere {
+                                name: "cargo".to_owned(),
+                                session: None,
+                            },
+                            ProgramThere {
+                                name: "claude".to_owned(),
+                                session: Some(SessionId::new("12")),
+                            },
+                        ],
+                    }),
                     mains: Vec::new(),
                 },
             ]),
