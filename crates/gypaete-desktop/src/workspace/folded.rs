@@ -80,6 +80,8 @@ impl Workspace {
     fn room_when_folded(&self, look: Look, window: &Window) -> Pixels {
         let mut footer =
             look.around_the_footer() * 2. + PLUS + FOLDED_BUTTONS + FOLDED_FOOTER_GAP * 2.;
+        // The number of the version, under the buttons.
+        footer += SMALL_TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;
         if self.daemon != DaemonBuild::Same {
             // What is said of it is a line of words.
             footer += TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;

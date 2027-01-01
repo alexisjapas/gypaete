@@ -6,6 +6,7 @@
 //! opening it again finds them as they are. If the daemon itself goes away,
 //! the window connects to the next one, which has found the same sessions.
 
+mod about;
 mod beside;
 mod bones;
 mod company;

@@ -1063,9 +1063,9 @@ impl Workspace {
             .child(row)
     }
 
-    /// What is under the list: what adds to it, what changes the theme and,
-    /// only when there is something to say, that the daemon is not the one
-    /// this window would have started.
+    /// What is under the list: what adds to it, the version of the window,
+    /// what changes the theme and, only when there is something to say, that
+    /// the daemon is not the one this window would have started.
     ///
     /// When the list is too narrow for all the words, the settings are the
     /// first to have only their sign. Then what adds a repository is cut.
@@ -1179,7 +1179,8 @@ impl Workspace {
                         })),
                 )
                 .child(settings)
-                .child(sign);
+                .child(sign)
+                .child(self.version_number(look, cx));
         }
         let build = match self.daemon {
             DaemonBuild::Same => None,
@@ -1219,7 +1220,18 @@ impl Workspace {
             .py(look.around_the_footer())
             .text_color(colors.dim_on_stone)
             .children(build)
-            .children(indicator)
+            // The number is at the end of the line that tells of the other
+            // computers, where there is room at every width of the list.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(indicator.map(|line| line.min_w_0()))
+                    .child(div().flex_1())
+                    // In line with the sign under it.
+                    .child(self.version_number(look, cx).pr(px(3.))),
+            )
             .child(
                 div()
                     .flex()

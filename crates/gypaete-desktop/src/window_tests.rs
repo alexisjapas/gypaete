@@ -805,6 +805,11 @@ impl Harness {
             .update(|cx| cx.read_from_primary().and_then(|item| item.text()))
     }
 
+    fn write_clipboard(&mut self, text: &str) {
+        let item = ClipboardItem::new_string(text.to_owned());
+        self.cx.update(|cx| cx.write_to_clipboard(item));
+    }
+
     /// What the clipboard holds.
     fn clipboard(&mut self) -> Option<String> {
         self.cx
@@ -4633,9 +4638,25 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
         is(window, [("claude", true, true), ("codex", false, false)])
     });
     harness.picture("agents_chosen");
+    // The version is at their end, and a click copies it. The window is high
+    // enough for all of them to be seen.
+    harness.resize(1100., 1400.);
+    harness.picture("version_in_settings");
+    harness.click_on("version-in-full");
+    let copied = harness.clipboard().expect("it is copied");
+    let number = env!("CARGO_PKG_VERSION");
+    assert!(
+        copied.starts_with(&format!("Gypaete {number}")),
+        "{copied:?}"
+    );
     harness.press("escape");
     harness.wait_for_window("the terminal is shown again", |window| !window.in_settings);
     assert_eq!(harness.screen().row_text(0), "one");
+    harness.resize(1100., 560.);
+    // Its number under the list copies the same.
+    harness.write_clipboard("something else");
+    harness.click_on("version");
+    assert_eq!(harness.clipboard(), Some(copied));
 
     // The `+` of the tabs offers a terminal, then the agent.
     let offered = harness
