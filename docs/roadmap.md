@@ -528,7 +528,7 @@ platform modules from the start so that these ports stay cheap.
   The owner asked for it on 2027-01-01, before the rest of this list, and
   accepted how:
   [ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md).
-  A prototype for Claude Code comes first.
+  A prototype for Claude Code is there, off by default.
 - A minimal editor for small touch-ups.
 - Plugins.
 

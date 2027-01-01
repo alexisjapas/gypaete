@@ -836,6 +836,47 @@ Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;
 only Claude Code can be handed a request.
 
+## An agent without its terminal
+
+**On trial, for Claude Code only.** Gypaete can draw the conversation with an
+agent itself, as a page in its own look, instead of showing the terminal of the
+agent. The terminal stays the default. "Draw the conversation" in "Settings" has
+each Claude Code you start from then on shown that way.
+
+- **The page** has what you said, what the agent answers as it writes it, and
+  what it does folded in one line, such as "Read 3 files, ran 2 commands". A
+  click on that line shows each step, and a click on a step what it gave, or what
+  it changed in a file.
+- **The box below** takes what you write: Enter sends it, Shift+Enter begins a
+  line. "Picture or file" adds some, and a picture can be pasted; to an agent on
+  another computer, only pictures go. A "/" lists the commands of the agent.
+- **While it works**, what you send waits above the box until the agent reads
+  it, after the step it is at, and "Take back" gives it back to you. Escape or
+  "Stop" ends what it does.
+- **What it asks** is in gold above the box: a command to run, a file to change,
+  a plan, a question. "Always allow" says the rule it writes. What you write in
+  the box instead refuses, and tells the agent why.
+- **The model, the effort and how much it asks** are under the box, and change
+  from the next turn on.
+
+Before the first agent of a repository, Gypaete asks whether you trust its
+files, as Claude Code does in its terminal. If you do not, the agent starts in
+its terminal.
+
+**From one to the other.** "Terminal", at the end of the tabs, has the agent go
+on in its terminal, with all it remembers, and "Conversation" has it come back.
+Both are also in the menu of its tab. The program is stopped and started again,
+so it is refused while the agent is at work. What is said in the terminal
+is not shown on the page afterwards, which says so; the agent does remember it.
+
+The terminal is still needed to sign in, and for what is not on the page:
+`/rewind`, `/status`, `/memory`, `/permissions`, `/resume`, a command typed after
+`!`, your status line and the voice of Claude Code. Files cannot be dropped on
+the page yet, nor is there a page on the phone.
+
+`gypaete new --detached --conversation -- claude` starts one from a terminal. The
+window shows it; `gypaete attach` only says that it does.
+
 ## Sessions that outlive the window
 
 Sessions belong to a daemon that the first client starts and that keeps running
@@ -1163,7 +1204,8 @@ stays where you work: nothing is started from the phone.
 
 - "Settings" under the list chooses the agents, and the title and the buttons of
   the window: those of the desktop, those of Gypaete at the end of the tabs, or
-  none. It also stops what moves, the fetch of the remotes, and the look for [what
+  none. It also [draws the conversation](#an-agent-without-its-terminal) with
+  Claude Code, stops what moves, the fetch of the remotes, and the look for [what
   should not leave your computer](#what-should-not-leave-your-computer).
 - The number of the version is under the list, and the end of "Settings" has it
   with the commit it was built from: a click on either copies both.

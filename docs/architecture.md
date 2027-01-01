@@ -179,6 +179,13 @@ print them again, text and the sequences that set colours and styles, and a
 host that is given such a file hands it to its emulator before it starts
 the program.
 
+**An agent without its terminal, exists today for Claude Code, on trial.** The
+host then runs the program through pipes instead of a pseudo-terminal, hands
+what it prints to the adapter of `gypaete-agents`, and keeps the conversation
+that comes of it instead of a screen
+([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md), and
+[Conversations](#conversations)).
+
 ### Clients
 
 - **Desktop** (`gypaete-desktop`, **exists today**): a GPUI application
@@ -387,7 +394,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, whether leaks are looked for, and whether its worktrees are merged by pull request ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`conversations on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
@@ -407,6 +414,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
+| `sessions/<runtime directory>/<session>.conversation` | What was said in a session that is a conversation ([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md)). Added to as the conversation goes on. For the user alone. Removed when the session is closed. |
+| `trusted.json` | The folders whose files the user said can be trusted, before an agent runs there without its terminal: the main working tree of a repository, for all its worktrees. Written beside itself and renamed, under the lock `trusted.lock`. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `voice/` | The models that write what is said, each under the name of its file once all of it was checked, and `.part` until then ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). |
@@ -997,9 +1006,62 @@ provider itself. A plain terminal session, with no agent, is the same mechanism
 with a shell as the program.
 
 The cost is that Gypaete does not understand the conversation. It sees
-characters, not messages, tool calls or permission requests. A structured mode
-through a protocol such as ACP is planned after v1 as an additional mode, not a
-replacement.
+characters, not messages, tool calls or permission requests. That is what the
+next section is about: an additional mode, not a replacement. One through a
+protocol shared by several agents, such as ACP, is planned after v1.
+
+### Conversations
+
+**Exists today, for Claude Code, on trial and off by default**
+([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md)). A
+session can run its agent without its terminal: `CreateSession.conversation`,
+and `SessionInfo.conversation` in what is listed.
+
+```mermaid
+flowchart LR
+    A["claude --print<br/>lines of JSON"] <--> H["Host<br/>Conversation, Thread"]
+    H <--> D[Daemon]
+    D <--> C["Client core<br/>entries, blocks"]
+    C --> W["Window<br/>the page"]
+```
+
+- **The adapter** (`claude/stream.rs`, `conversation.rs` in `gypaete-agents`) is
+  the only code that knows the lines of Claude Code. Those that answer a
+  permission or interrupt are not documented: a line of a kind it does not know
+  is passed over and its kind logged, and what was observed is kept as tests.
+- **The entries** (`conversation.proto`) name no agent: what the user said, what
+  the agent said, a step with what it gave, the end of a turn, a notice. Beside
+  them is the state: what is asked, what waits to be read, what runs in the
+  background, the model, the effort, the mode. What an agent can do is told
+  apart (`ConversationAbilities`), when it changes.
+- **The host keeps them** (`thread.rs`), 20,000 at most, and adds them to a file
+  as they come, so that they are there after a host that was killed. What a step gave goes with it up to 2 KiB; the rest is kept up to 256
+  KiB, and asked for apart.
+- **A client pulls**, as it does for a screen
+  ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). `Next` has the number of
+  the last state it has, and is answered once there is another: the entries that
+  are new or changed, and for a text that is being written, only what was added.
+  The last 60 come first, older ones on request. The window takes what is new
+  from another computer every 200 ms at most ([what it costs](performance.md#an-agent-without-its-terminal)).
+- **What the user does is a whole request**: `Say`, with an identifier its client
+  chose so that none is taken twice, take back, answer, interrupt, change the
+  model, the effort or the mode, stop a task. Who answers first wins.
+- **What Gypaete tells an agent** is said in the conversation, where it would be
+  typed in a terminal. The status, the title and the identifier of the
+  conversation still come from the [hooks](#status-from-hooks).
+- **Trust.** Claude Code does not ask whether a folder is trusted when it has no
+  terminal, and runs the hooks of its project. The daemon refuses to start one
+  there with `NotTrusted` until a client says that the user agreed, once for a
+  repository and its worktrees.
+- **From one to the other**, `SwitchSession` stops the program and starts it on
+  the other side with `--resume`. It is refused while the agent is at work. What
+  was said in the terminal is not read from the files of Claude Code: a notice
+  says that it is missing. The identifier of a conversation is only kept once
+  something was said in it: Claude Code refuses to take up one that is empty.
+
+What lays the entries out as blocks, with the steps of a turn in one line, is in
+`gypaete-client`, for the window and the phone. The phone does not show
+conversations yet.
 
 ### Status from hooks
 
@@ -2812,6 +2874,12 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   Only Claude Code resolves there, repairs what fails in the folder apart, and
   writes the script that runs the tests.
 - The button "Merge 2 together" is not in the folded list.
+- An agent without its terminal is Claude Code only, and was tried on one
+  computer only. Files are not dropped on its page, and what is written in its
+  box is lost when it goes on in its terminal. The agents that review, repair or
+  are started by auto-mode always have a terminal. The
+  questions that Claude Code asks with its own tool are above the box, and those
+  of `gypaete ask` in the panel, as they were.
 - In a folder Claude Code was never started in, it first asks whether to trust
   it, and no hook says so: auto-mode stays at the step where it foresees until
   that is answered in the tab "Foresees".

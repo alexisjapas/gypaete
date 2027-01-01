@@ -667,6 +667,45 @@ a pair that do not running at the same time, four times: p50 of 0.44, 0.50,
 were between 0.58 and 1.13 ms, on either side. That key took 357 bytes of the
 network, and 1,434 without.
 
+### An agent without its terminal
+
+Taken on 2027-01-01 for
+[ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md), on
+the same computer and in the same way: two links that compress and two daemons
+in a network namespace with only its loopback interface, release builds, a
+client on a grid of 200 by 50, and the bytes of that interface both ways.
+
+The real Claude Code 2.1.358 was recorded on each request in its terminal and
+without it, and replayed at its own pace. It was asked to write a file back word
+for word, so that the answer is the same 2,695 bytes on both sides. In the terminal its request is typed first, in 16 s;
+without it, nothing crosses until it is sent, and what sends it is counted with
+the answer.
+
+| | In its terminal | Without it |
+|---|---|---|
+| A request of 114 characters is typed | 45.7 kB, 585 packets | nothing |
+| The answer, 8 s | 54.3 kB, 210 packets | 11.5 kB, 95 packets |
+| The same, not shown | | 3.9 kB, 24 packets |
+| The request of a turn that runs a command is typed | 44.3 kB, 574 packets | nothing |
+| That turn: a command of 15 s, then a sentence, 21 s | 61.2 kB, 770 packets | 9.6 kB, 69 packets |
+| The same, not shown | | 4.9 kB, 41 packets |
+
+With its request, the answer takes about 9 times less, and the turn 11 times.
+
+The window asks another computer for what is new five times a second at most,
+which is what the table has. The journey of a small piece costs more than the
+piece:
+
+| How often what is new is taken, at most | The answer | The turn |
+|---|---|---|
+| 60 times a second | 33.2 kB, 389 packets | 10.6 kB |
+| 10 times a second | 14.6 kB, 139 packets | 9.7 kB |
+| 5 times a second | 11.5 kB, 95 packets | 9.6 kB, 69 packets |
+
+On one computer the window takes what is new as it comes. The client of the
+measure was a throwaway program that waits as the window does, not the window.
+None of this was measured between two computers.
+
 ## Through a relay
 
 `gypaete-link` with the relays of
