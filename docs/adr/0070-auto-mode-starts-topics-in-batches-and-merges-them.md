@@ -1,6 +1,6 @@
 # ADR-0070: Auto-mode starts topics in batches that merge without conflict, and merges them into main
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2027-01-01
 - Refines: [ADR-0044](0044-worktrees-are-merged-together-once-tested-together.md),
   [ADR-0053](0053-each-computer-merges-into-its-own-main-branch.md),
@@ -32,7 +32,8 @@ moves on fast. They chose the same day:
 - only the topics they ticked are taken. On an idea, the agent first prepares
   the decisions and asks them;
 - one computer leads the auto-mode of a project;
-- batches are made by what merges together, with no smaller limit than nine;
+- batches are made by what merges together, nine topics at most. Accepting this
+  record, they asked to be able to set a smaller number;
 - two ways to run it: one whole batch, merged and cleaned up, with a check that
   the topics and the roadmap were brought up to date; or batch after batch.
 
@@ -66,7 +67,7 @@ what needs judgement: foreseeing, writing, reviewing.
    and the code, and says for each which files it would change by more than a
    few lines. It is asked again for each batch, since the code has moved on.
 3. The daemon takes the largest set where no two topics share such a file,
-   nine at most. Markdown does not count: its conflicts are small, and agents
+   nine at most. The owner can set a smaller number for each project. Markdown does not count: its conflicts are small, and agents
    resolve them. The files that branches already at work have changed are taken.
 4. A topic whose files could not be foreseen goes alone.
 
