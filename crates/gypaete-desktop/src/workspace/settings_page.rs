@@ -1,7 +1,7 @@
 //! The settings, which are shown in the place of a terminal: how the window
 //! is drawn, and which agents are offered and which one is started first.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Div, Point, SharedString, Window, div, prelude::*};
 use gypaete_client::AgentInfo;
 
 use super::look::{Look, SECTION_TITLE_SIZE, button, chip, small, small_said, tick_box};
@@ -73,6 +73,7 @@ impl Workspace {
         self.list_agents(window, cx);
         self.read_leak_settings(cx);
         self.list_voice_models(cx);
+        self.voice.scroll.set_offset(Point::default());
         // What is typed is not for the terminal that is hidden.
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -209,7 +210,6 @@ impl Workspace {
                     .child("Settings"),
             )
             .child(settings_group("Window", None, window, look))
-            .child(self.voice_settings(look, cx))
             .child(settings_group(
                 "Agents",
                 Some(
@@ -219,6 +219,7 @@ impl Workspace {
                 agents,
                 look,
             ))
+            .child(self.voice_settings(look, cx))
             .children(self.leak_settings(look, cx))
             .child(
                 div()
