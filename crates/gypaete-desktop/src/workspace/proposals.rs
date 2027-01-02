@@ -169,6 +169,7 @@ impl Workspace {
         let by_tab = self.main_agent().map(|tab| (By::tab(tab), &*tab.proposals));
         let by_closed = By {
             name: main.repository.clone(),
+            repository: main.repository.clone(),
             size: None,
         };
         let all = by_tab
