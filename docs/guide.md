@@ -184,6 +184,24 @@ by side.
   subscription, the next batch waits until that limit starts again.
   It needs `.gypaete/check` and the review of the work, and is not for a
   project that merges by pull request.
+- **Leading a project from its page.** To the right of the page is the
+  conversation with the agent of the main working tree, on trial and for Claude
+  Code only as [any conversation](#an-agent-without-its-terminal). Say there what
+  you want: it writes a topic or changes one, which the page shows at once, and
+  proposes agents for them, in cards above the box, which you start with a
+  click. It is the conversation of its tab, so what you began to write, what you
+  unfolded and how far you scrolled are the same in both.
+  Without an agent there, what you write starts one. One that runs in its
+  terminal is brought to the page with "Talk to it here".
+  Drag its edge to make it wider, double-click the edge for the standard width,
+  and the cross puts it away: "Conversation", at the end of the tabs, brings it
+  back. In a narrow window it is a line under the page, with the last thing the
+  agent said and a box; a click on it opens the conversation in the place of the
+  page. The arrows are for the topics until you click in the box, and Escape
+  gives them back.
+  In a project that has topics, this agent is told to commit the files of
+  `.gypaete/topics` it changed, those alone, and to push nothing. Gypaete does
+  not enforce that: the agent commits as you let it run commands.
 - **The agent of a topic.** "Go to its agent", or Enter, goes to the one that
   is on it. A topic belongs to an agent when the branch it is on has the name of
   the topic, or when the file of the topic names that branch. What is finished is folded, unless
