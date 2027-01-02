@@ -140,9 +140,33 @@ impl Render for Tip {
 pub(super) struct Dragged {
     pub(super) label: SharedString,
     pub(super) colors: Colors,
-    /// How far it is from where it would be, as what is dragged is under the
-    /// pointer.
-    pub(super) aside: Point<Pixels>,
+    /// Where it is from the corner of what is dragged, which stays as far
+    /// from the pointer as it was taken.
+    aside: Point<Pixels>,
+}
+
+/// Where the pointer is on the name that follows it, at most: near its start,
+/// however short it is.
+const HELD_BY: Point<Px> = point(Px(20.), Px(15.));
+
+impl Dragged {
+    /// What was taken at `held` from its corner, by its name: however wide it
+    /// is, the name is under the pointer.
+    pub(super) fn new(label: SharedString, colors: Colors, held: Point<Pixels>) -> Self {
+        let by = HELD_BY.map(Px::on_screen);
+        let aside = held - point(held.x.min(by.x), held.y.min(by.y));
+        Self {
+            label,
+            colors,
+            aside,
+        }
+    }
+
+    /// The same, `away` from the pointer.
+    pub(super) fn away(mut self, held: Point<Pixels>, away: Point<Px>) -> Self {
+        self.aside = held + away.map(Px::on_screen);
+        self
+    }
 }
 
 impl Render for Dragged {

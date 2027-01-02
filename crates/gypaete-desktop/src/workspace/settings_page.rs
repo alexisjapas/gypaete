@@ -301,8 +301,8 @@ impl Workspace {
         let can = self.agents.iter().filter(|agent| agent.converses);
         let can: Vec<&str> = can.map(|agent| agent.label.as_str()).collect();
         let about = format!(
-            "On trial. {} starts without its terminal, and Gypaete draws what it says and does. A \
-             button shows its terminal.",
+            "{} starts without its terminal, and Gypaete draws what it says and does. A button \
+             shows its terminal.",
             can.join(", ")
         );
         ticked_by_a_click(setting("Draw the conversation", about, look), look)

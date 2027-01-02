@@ -380,19 +380,16 @@ impl Workspace {
                             tab: tab.id.clone(),
                             whole: true,
                         },
-                        move |_, _, _, cx| {
-                            let label = dragged.clone();
-                            cx.new(|_| Dragged {
-                                label,
-                                colors,
-                                aside: Point::default(),
-                            })
+                        move |_, held, _, cx| {
+                            cx.new(|_| Dragged::new(dragged.clone(), colors, held))
                         },
                     )
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+                            let dragged = event.drag(cx).clone();
                             this.drag_over_tab(
                                 index,
+                                &dragged,
                                 event.bounds,
                                 event.event.position,
                                 window,
@@ -621,10 +618,12 @@ pub(crate) struct InStrip {
 impl Workspace {
     /// Takes note of where what is dragged is over the tab of the page at
     /// `index`: near an end it goes beside it, else into it, and its page
-    /// opens once it is held there.
+    /// opens once it is held there. A terminal that is over the tab of its
+    /// own page leaves it, for a page of its own beside it.
     fn drag_over_tab(
         &mut self,
         index: usize,
+        dragged: &DraggedTab,
         tab: Bounds<Pixels>,
         at: Point<Pixels>,
         window: &mut Window,
@@ -632,9 +631,15 @@ impl Workspace {
     ) {
         let in_strip = if tab.contains(&at) {
             let x = (at.x - tab.origin.x) / tab.size.width;
-            let at = if x < TAB_END {
+            let is_own = !dragged.whole
+                && self
+                    .pages
+                    .find(&dragged.tab)
+                    .is_some_and(|(_, own)| own == index);
+            let end = if is_own { 0.5 } else { TAB_END };
+            let at = if x < end {
                 StripAt::Between(index)
-            } else if x > 1. - TAB_END {
+            } else if x >= 1. - end {
                 StripAt::Between(index + 1)
             } else {
                 StripAt::Into(index)
@@ -724,8 +729,10 @@ impl Workspace {
         }
     }
 
-    /// Puts what is let go over the tabs where it was shown to go. Let go
-    /// on its own tab, it was hardly moved: it is what a click on it is.
+    /// Puts what is let go over the tabs where it was shown to go. A tab let
+    /// go on itself was hardly moved: it is what a click on it is. A terminal
+    /// let go anywhere else in the bar has a page of its own too, just after
+    /// the one it was on.
     fn drop_in_strip(&mut self, dragged: &DraggedTab, window: &mut Window, cx: &mut Context<Self>) {
         self.holding = None;
         let in_strip = self.in_strip.take();
@@ -753,8 +760,12 @@ impl Workspace {
                     self.pages.put_tab(&dragged.tab, &focus, zone);
                 }
             }
-            _ => {
+            _ if dragged.whole => {
                 self.open_session(dragged.tab.clone(), window, cx);
+                return;
+            }
+            _ => {
+                self.put_apart(dragged.tab.clone(), window, cx);
                 return;
             }
         }

@@ -329,6 +329,32 @@ fn an_agent_is_talked_to_without_its_terminal() {
 
 #[test]
 #[ignore = "needs a GPU and fonts"]
+fn a_clear_empties_the_page() {
+    let mut said = Vec::from(says("The tides are repaired."));
+    said.push(ends());
+    let cleared = vec![
+        json!({"type": "conversation_reset", "trigger": "clear"}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0}),
+    ];
+    let mut harness = Harness::on_a_conversation(&[("turn-1", said), ("turn-2", cleared)]);
+    harness.start_the_conversation();
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.wait_for_part("write");
+    harness.press("G o enter");
+    harness.wait_at_rest(4);
+    harness.press("/ c l e a r enter");
+    harness.wait_at_rest(1);
+    assert!(
+        harness
+            .act_for(|window| window.drawn.at("words:2"))
+            .is_none()
+    );
+    show(&mut harness, "talk-cleared", WIDE);
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
 fn what_is_written_while_it_works_waits_and_can_be_stopped() {
     let run = json!({"command": "npm test", "description": "Run the tests"});
     let mut turn = vec![uses("t1", "Bash", &run)];
