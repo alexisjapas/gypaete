@@ -87,6 +87,7 @@ impl Workspace {
         if computer.is_here() {
             self.tell_of_autos(&before, cx);
         }
+        self.take_foresight(cx);
         self.forget_reviews();
         self.refresh_what_changed(computer.name(), &before, window, cx);
         places::arrange(&mut self.sessions, &self.worktrees);

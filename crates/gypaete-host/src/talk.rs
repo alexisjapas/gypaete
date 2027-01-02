@@ -82,7 +82,7 @@ impl Talk {
 
         let went_on = !entries.is_empty();
         let mut talk = Self {
-            conversation: Conversation::new(cwd, entries),
+            conversation: Conversation::new(cwd, &command.args, entries),
             input: Some(input),
             process,
             waiting: HashMap::new(),
@@ -223,6 +223,9 @@ impl Talk {
     /// it is said once: the conversation goes on, and will not be there the
     /// next time.
     fn keep(&mut self) {
+        if self.conversation.thread_mut().take_emptied() {
+            self.keep_all();
+        }
         let entries = self.conversation.thread_mut().to_keep();
         let Some(file) = self.file.as_ref().filter(|_| !entries.is_empty()) else {
             return;

@@ -88,6 +88,9 @@ pub struct SessionView {
     /// Where it is: `gypaete › phone-client`.
     pub place: String,
     pub computer: String,
+    /// Its agent runs without its terminal: what there is to open is its
+    /// conversation.
+    pub talks: bool,
     pub mark: Mark,
     /// What the agent said with its state.
     pub detail: String,
@@ -214,6 +217,7 @@ impl Shown<'_> {
             agent: session.agent.clone(),
             place: self.place(&session.repository, &session.worktree),
             computer: self.name(),
+            talks: session.conversation,
             mark: mark(session),
             detail: session.status_detail.clone(),
             since: session.status_unix_ms,

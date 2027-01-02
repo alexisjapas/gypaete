@@ -149,6 +149,7 @@ impl Known {
         Auto {
             most: self.most_of(repository),
             run: self.of(repository).map(Run::described),
+            foresight: None,
         }
     }
 }

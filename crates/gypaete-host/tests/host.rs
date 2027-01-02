@@ -13,9 +13,9 @@ use std::time::Duration;
 use gypaete_host::{Asked, Conversing, Ender, HostConfig, HostError, serve};
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, ConversationReply, ConversationRequest, ConversationState, Entry,
-    EntryKind, Exit, HostMessage, HostRequest, Input, NoticeKind, ProtocolError, ReadLines,
-    Receiver, Resize, Say, Sender, SessionId, SessionInfo, Status,
+    AgentChoice, AgentEvent, AgentEventKind, ConversationReply, ConversationRequest,
+    ConversationState, Entry, EntryKind, Exit, HostMessage, HostRequest, Input, NoticeKind,
+    ProtocolError, ReadLines, Receiver, Resize, Say, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize, Modes, Palette, Snapshot};
@@ -1229,6 +1229,40 @@ fn a_conversation_goes_through_the_host_and_is_there_the_next_time() {
             ..
         }
     ));
+}
+
+#[test]
+fn what_is_cleared_is_gone_from_the_disk_too() {
+    let directory = TempDir::new();
+    let file = directory.0.join("s1.conversation");
+    let script = AGENT.replace(
+        r#"    *'"interrupt"'*)"#,
+        r#"    *'"set_model"'*) echo '{"type":"conversation_reset"}';;
+    *'"interrupt"'*)"#,
+    );
+    let mut host = start_talking(
+        &script,
+        Conversing {
+            first: "Hello".to_owned(),
+            file: Some(file.clone()),
+            from_terminal: false,
+        },
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    let ended = |entry: &Entry| matches!(entry.what, EntryKind::Ended { .. });
+    daemon.entries_until(|_, entries| entries.iter().any(ended));
+    assert_ne!(std::fs::read(&file).expect("it is kept"), b"");
+    // The agent of this test takes it for a clear.
+    let choice = AgentChoice {
+        model: "haiku".to_owned(),
+        ..AgentChoice::default()
+    };
+    let reply = daemon.converse(77, ConversationRequest::SetChoice(choice));
+    assert_eq!(reply, ConversationReply::Ok);
+    daemon.entries_until(|_, entries| entries.is_empty());
+    assert_eq!(std::fs::read(&file).expect("it is still there"), b"");
+    daemon.send(HostRequest::Close);
+    host.join();
 }
 
 #[test]

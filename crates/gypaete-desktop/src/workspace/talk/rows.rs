@@ -1,12 +1,16 @@
-//! What the page of a conversation has on it, one row under the other, and
-//! the words it says things in. Nothing of the window is here.
+//! What the page of a conversation has on it, one row under the other. The
+//! words it says things in are those of every client. Nothing of the window is
+//! here.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub(super) use gypaete_client::replaced;
+pub(super) use gypaete_client::words::{
+    Asked, asked, beside_step, beside_steps, ended, left, main, notice, question, time, verb,
+};
 use gypaete_client::{
-    AgentChoice, AgentCommand, AskedStep, Block, ChangedLine, Conversation, ConversationAbilities,
-    EntryKind, RequestKind, Step, StepKind, StepState, TurnEnd,
+    AgentChoice, AgentCommand, Block, Conversation, ConversationAbilities, EntryKind,
 };
 
 use crate::prose::{self, Selectable};
@@ -159,170 +163,6 @@ fn prose_of(block: &Block) -> Vec<prose::Block> {
     }
 }
 
-/// Which rows are not as they were, and how many take their place.
-pub(super) fn replaced(before: &[Row], after: &[Row]) -> Option<(std::ops::Range<usize>, usize)> {
-    let same = before
-        .iter()
-        .zip(after)
-        .take_while(|(one, other)| one == other);
-    let start = same.count();
-    if start == before.len() && start == after.len() {
-        return None;
-    }
-    let left = before.len().min(after.len()) - start;
-    let same = before.iter().rev().zip(after.iter().rev()).take(left);
-    let end = same.take_while(|(one, other)| one == other).count();
-    Some((start..before.len() - end, after.len() - end - start))
-}
-
-/// One line of all that an agent asks to do.
-pub(super) enum Asked {
-    /// The name of something it gives, whose value comes next.
-    Name(String),
-    Text(String),
-    Change(ChangedLine),
-}
-
-/// How much of a line is laid out at once: the rest goes on under it.
-const LAID_OUT: usize = 2_000;
-
-/// All that an agent asks to do, line by line. A file that is to change is
-/// named above it instead, where it stays.
-pub(super) fn asked(asked: &AskedStep) -> Vec<Asked> {
-    fn pieces(text: &str) -> impl Iterator<Item = &str> {
-        let mut rest = Some(text);
-        std::iter::from_fn(move || {
-            let text = rest?;
-            let (piece, after) = text.split_at(text.floor_char_boundary(LAID_OUT));
-            rest = (!after.is_empty()).then_some(after);
-            Some(piece)
-        })
-    }
-    let mut rows = Vec::new();
-    let mut add = |text: &str| {
-        for line in text.lines() {
-            rows.extend(pieces(line).map(|piece| Asked::Text(piece.to_owned())));
-        }
-    };
-    if asked.step.change.is_none() {
-        add(&main(&asked.step));
-    }
-    for given in &asked.given {
-        rows.push(Asked::Name(given.name.clone()));
-        for line in given.value.lines() {
-            rows.extend(pieces(line).map(|piece| Asked::Text(piece.to_owned())));
-        }
-    }
-    for line in asked.step.change.iter().flat_map(|change| &change.lines) {
-        rows.extend(pieces(&line.text).enumerate().map(|(index, piece)| {
-            Asked::Change(ChangedLine {
-                text: piece.to_owned(),
-                // The number is that of the line, once.
-                old: if index == 0 { line.old } else { 0 },
-                new: if index == 0 { line.new } else { 0 },
-                ..line.clone()
-            })
-        }));
-    }
-    rows
-}
-
-/// What a step to be allowed is about, whole: a command, a file, an address.
-/// What the agent uses for it, by the name it has there, when nothing of ours
-/// says it.
-pub(super) fn main(step: &Step) -> String {
-    let about = if step.detail.is_empty() {
-        &step.what
-    } else {
-        &step.detail
-    };
-    match step.kind {
-        _ if about.is_empty() => step.tool.clone(),
-        StepKind::Other => format!("{}  {about}", step.tool),
-        _ => about.clone(),
-    }
-}
-
-/// What is said of a request, or of a change, that is not all there.
-pub(super) fn left(lines: u64) -> String {
-    match lines {
-        1 => "Not all of it is here: 1 line is missing or cut".to_owned(),
-        lines => format!("Not all of it is here: {lines} lines are missing or cut"),
-    }
-}
-
-/// A time, as it is read: "8 s", "1 min 12 s", "2 h 5 min".
-pub(super) fn time(ms: u64) -> String {
-    let seconds = ms / 1000;
-    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
-        (0, 0, seconds) => format!("{seconds} s"),
-        (0, minutes, 0) => format!("{minutes} min"),
-        (0, minutes, seconds) => format!("{minutes} min {seconds} s"),
-        (hours, 0, _) => format!("{hours} h"),
-        (hours, minutes, _) => format!("{hours} h {minutes} min"),
-    }
-}
-
-/// What a step does, before what it does it to. What this version does not
-/// know is called as the agent calls it.
-pub(super) fn verb(step: &Step) -> String {
-    match step.kind {
-        StepKind::Read => "Read".to_owned(),
-        StepKind::Search => "Search".to_owned(),
-        StepKind::Change => match &step.change {
-            Some(change) if change.created => "Write".to_owned(),
-            _ => "Edit".to_owned(),
-        },
-        StepKind::Command => "Run".to_owned(),
-        StepKind::Web => "Look up".to_owned(),
-        StepKind::Agent => "Agent".to_owned(),
-        StepKind::Ask => "Question".to_owned(),
-        StepKind::Other => step.tool.clone(),
-    }
-}
-
-/// What is said of a step that did not simply end.
-pub(super) fn state(step: &Step) -> &'static str {
-    match step.state {
-        StepState::Failed => "Failed",
-        StepState::Refused => "Not done",
-        StepState::Left => "In the background",
-        StepState::None | StepState::Running | StepState::Done => "",
-    }
-}
-
-/// How a turn ended.
-pub(super) fn ended(how: TurnEnd, took_ms: u64) -> String {
-    let how = match how {
-        TurnEnd::Done => "Done",
-        TurnEnd::Interrupted => "Stopped",
-        TurnEnd::Failed => "Failed",
-    };
-    if took_ms < 1000 {
-        how.to_owned()
-    } else {
-        format!("{how} · {}", time(took_ms))
-    }
-}
-
-/// What the agent asks, as a question.
-pub(super) fn question(what: &RequestKind) -> &'static str {
-    match what {
-        RequestKind::Step(asked) => match asked.step.kind {
-            StepKind::Command => "Run this command?",
-            StepKind::Change => "Change this file?",
-            StepKind::Read => "Read this?",
-            StepKind::Search => "Search there?",
-            StepKind::Web => "Look this up?",
-            StepKind::Agent => "Start this agent?",
-            StepKind::Ask | StepKind::Other => "Do this?",
-        },
-        RequestKind::Plan(_) => "Go on with this plan?",
-        RequestKind::Questions(_) => "It asks you",
-        RequestKind::Unknown => "It asks something this version does not know",
-    }
-}
-
 /// The model and the effort, as the agent names them: "Opus · high".
 pub(super) fn choice(choice: &AgentChoice, abilities: &ConversationAbilities) -> String {
     let listed = abilities
@@ -362,15 +202,6 @@ pub(super) fn commands<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_time_is_read_at_a_glance() {
-        let read = [400, 8_200, 72_000, 120_000, 3_600_000, 7_500_000].map(time);
-        assert_eq!(
-            read,
-            ["0 s", "8 s", "1 min 12 s", "2 min", "1 h", "2 h 5 min"]
-        );
-    }
 
     #[test]
     fn a_command_is_found_by_a_part_of_its_name() {

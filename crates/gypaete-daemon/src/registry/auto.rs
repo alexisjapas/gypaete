@@ -8,6 +8,8 @@
 //! last thought of it: it does not matter who merged it, closed it or went on
 //! with it, nor which daemon saw it.
 
+mod foresight;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -18,7 +20,7 @@ use std::time::Duration;
 use gypaete_agents::foresee::{self, ToForesee};
 use gypaete_agents::{Agent, topic};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, AutoRequest, AutoState, AutoStep, BeginAuto, Candidate,
+    AgentEvent, AgentEventKind, Auto, AutoRequest, AutoState, AutoStep, BeginAuto, Candidate,
     Combination, CreateSession, ErrorCode, ErrorReply, ForeseenTopic, InWorktree, MOST_OF_A_BATCH,
     MergeTogether, ServerEvent, ServerReply, SessionId, StartSession, Status, WorktreeInfo,
 };
@@ -47,6 +49,9 @@ const TRIES: u32 = 3;
 /// What is said of a topic whose agent was started and did nothing yet.
 const STARTING: &str = "its agent is starting";
 
+/// What an agent is told of what it foresaw.
+const TAKEN: &str = "Taken: end your turn now.";
+
 /// What a thread did for the auto-mode of a repository.
 #[derive(Debug)]
 pub(crate) enum AutoDone {
@@ -57,6 +62,11 @@ pub(crate) enum AutoDone {
         allowed: Result<(), ErrorReply>,
     },
     Planned(Result<Planned, ErrorReply>),
+    /// The same, for topics that the user starts.
+    ToForesee {
+        number: u64,
+        planned: Result<Planned, ErrorReply>,
+    },
     /// The worktrees that are ready were looked at: what keeps each, and
     /// which of the others go together.
     Checked(Result<(Checked, Combination), ErrorReply>),
@@ -81,6 +91,8 @@ pub(super) struct Autos {
     /// The repositories where the merge under way goes no further: their
     /// auto-mode was stopped while it was being made.
     dropped: Dropped,
+    /// What is foreseen for the topics that the user starts.
+    foresights: foresight::Foresights,
 }
 
 /// The same is looked at by the thread that moves a main branch.
@@ -134,6 +146,7 @@ impl Autos {
             now: HashMap::new(),
             begun: 0,
             dropped: Dropped::default(),
+            foresights: foresight::Foresights::default(),
         }
     }
 
@@ -142,7 +155,11 @@ impl Autos {
     pub(super) fn describe(&self, worktrees: &mut [WorktreeInfo]) {
         for worktree in worktrees {
             if worktree.name.is_empty() && worktree.together.is_none() {
-                worktree.auto = Some(self.known.described(&worktree.repository));
+                let foresight = self.foresights.get(&worktree.repository);
+                worktree.auto = Some(Auto {
+                    foresight: foresight.map(foresight::Known::described),
+                    ..self.known.described(&worktree.repository)
+                });
             }
         }
     }
@@ -199,6 +216,27 @@ fn topics_in_words(count: usize) -> String {
     }
 }
 
+/// What was said of each of these topics, or what the agent that said it is to
+/// say again.
+fn forecasts(asked: &[Ready], said: &[ForeseenTopic]) -> Result<Vec<Forecast>, String> {
+    let of = |name: &str| said.iter().find(|topic| topic.name == name);
+    let missing: Vec<&str> = (asked.iter())
+        .map(|topic| topic.name.as_str())
+        .filter(|name| of(name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "nothing was taken: say it again with a line for each topic. Missing: {}",
+            missing.join(", ")
+        ));
+    }
+    let forecast = |topic: &Ready| Forecast {
+        name: topic.name.clone(),
+        files: of(&topic.name).and_then(|topic| topic.files.clone()),
+    };
+    Ok(asked.iter().map(forecast).collect())
+}
+
 /// What a run came to.
 fn came_to(run: &Run) -> String {
     let left = run.left().count();
@@ -241,6 +279,7 @@ impl Registry {
                 self.tell_autos();
                 self.reply(request, ServerReply::Ok);
             }
+            AutoRequest::Foresee(asked) => self.foresee_for_the_user(request, &repository, asked),
             AutoRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
@@ -372,6 +411,9 @@ impl Registry {
         session: &SessionId,
         topics: Vec<ForeseenTopic>,
     ) {
+        let Some(topics) = self.foreseen_for_the_user(request, session, topics) else {
+            return;
+        };
         let repository = self.autos.foreseen_by(session);
         let planned = repository.as_ref().and_then(|repository| {
             let planned = self.autos.now.get(repository)?.planned.clone()?;
@@ -379,29 +421,17 @@ impl Registry {
         });
         let Some((repository, planned)) = planned else {
             let why = "nothing is to be foreseen in this session: `gypaete foreseen` is for the \
-                       agent that auto-mode starts before a batch";
+                       agent that Gypaete starts before topics are";
             self.fail(request, ErrorCode::Invalid, why);
             return;
         };
-        let said = |name: &str| topics.iter().find(|topic| topic.name == name);
-        let missing: Vec<&str> = (planned.ready.iter())
-            .map(|topic| topic.name.as_str())
-            .filter(|name| said(name).is_none())
-            .collect();
-        if !missing.is_empty() {
-            let why = format!(
-                "nothing was taken: say it again with a line for each topic. Missing: {}",
-                missing.join(", ")
-            );
-            self.fail(request, ErrorCode::Invalid, why);
-            return;
-        }
-        let forecasts: Vec<Forecast> = (planned.ready.iter())
-            .map(|topic| Forecast {
-                name: topic.name.clone(),
-                files: said(&topic.name).and_then(|topic| topic.files.clone()),
-            })
-            .collect();
+        let forecasts = match forecasts(&planned.ready, &topics) {
+            Ok(forecasts) => forecasts,
+            Err(why) => {
+                self.fail(request, ErrorCode::Invalid, why);
+                return;
+            }
+        };
         let most = self.autos.known.most_of(&repository) as usize;
         let mut batch = batch::next(&forecasts, &planned.taken, most);
         // Work under way takes what each of them needs: one goes all the
@@ -412,8 +442,7 @@ impl Registry {
         let now = self.autos.now(&repository);
         now.planned = None;
         now.answered = Some(session.clone());
-        let note = "Taken: end your turn now.".to_owned();
-        self.reply(request, ServerReply::Note(note));
+        self.reply(request, ServerReply::Note(TAKEN.to_owned()));
         if let Some(mut run) = self.autos.known.of(&repository).cloned() {
             run.foresees = None;
             self.start_batch(&mut run, &planned, &batch);
@@ -449,6 +478,7 @@ impl Registry {
                 let why = "the agent that says what each topic would change ended its turn without \
                            saying it";
                 self.could_not_foresee(session, why);
+                self.foresight_turn_ended(session);
             }
             _ => {}
         }
@@ -458,6 +488,10 @@ impl Registry {
     pub(super) fn auto_session_failed(&mut self, id: &SessionId, why: &str) {
         let what = "the agent that says what each topic would change could not be started";
         self.could_not_foresee(id, &format!("{what}: {why}"));
+        self.foresight_failed(
+            id,
+            &format!("the agent that looks at it did not start: {why}"),
+        );
         for run in &mut self.autos.known.runs {
             let mut members = run.members.iter_mut();
             if let Some(member) = members.find(|member| member.session.as_ref() == Some(id)) {
@@ -509,6 +543,7 @@ impl Registry {
 
     /// The repository is not known any more.
     pub(super) fn forget_auto(&mut self, repository: &str) {
+        self.forget_foresight(repository);
         let runs = &mut self.autos.known.runs;
         let was = runs.len();
         runs.retain(|run| run.repository != repository);
@@ -593,6 +628,10 @@ impl Registry {
         }
         if matches!(done, AutoDone::Wake) {
             self.autos.now(repository).wakes_at = 0;
+            return;
+        }
+        if let AutoDone::ToForesee { number, planned } = done {
+            self.take_to_foresee(repository, number, planned);
             return;
         }
         // What was done for one that was stopped tells nothing of the next.
@@ -716,6 +755,7 @@ impl Registry {
             return;
         }
         self.drop_merges();
+        self.look_at_foresights();
         for repository in self.autos.live() {
             let Some(mut run) = self.autos.known.of(&repository).cloned() else {
                 continue;
@@ -969,16 +1009,21 @@ impl Registry {
             self.wait_for_the_limit(run);
             return;
         }
-        let busy: Vec<String> = (self.sessions.values())
-            .map(|session| &session.info)
-            .filter(|info| info.repository == run.repository && info.exit.is_none())
-            .filter(|info| !info.agent.is_empty() && !info.is_reviewer())
-            .map(|info| info.worktree.clone())
-            .collect();
+        let busy = self.busy_worktrees(&run.repository);
         let (repository, topics) = (run.repository.clone(), run.topics.clone());
         self.go_on_aside(run, move |all| {
             AutoDone::Planned(all.plan_batch(&repository, &topics, &busy))
         });
+    }
+
+    /// The worktrees of a repository that have an agent.
+    fn busy_worktrees(&self, repository: &str) -> Vec<String> {
+        (self.sessions.values())
+            .map(|session| &session.info)
+            .filter(|info| info.repository == repository && info.exit.is_none())
+            .filter(|info| !info.agent.is_empty() && !info.is_reviewer())
+            .map(|info| info.worktree.clone())
+            .collect()
     }
 
     fn take_planned(&mut self, run: &mut Run, planned: Planned) {
@@ -1023,7 +1068,11 @@ impl Registry {
     }
 
     /// Starts the agent that says which files each topic would change.
-    fn ask_what_changes(&mut self, run: &mut Run, planned: Planned) {
+    fn launch_foreseer(
+        &mut self,
+        planned: &Planned,
+        env: Vec<(String, String)>,
+    ) -> Result<SessionId, String> {
         let program = self.program.to_string_lossy().into_owned();
         let topics: Vec<ToForesee<'_>> = (planned.ready.iter())
             .map(|topic| ToForesee {
@@ -1034,18 +1083,14 @@ impl Registry {
             .collect();
         let message = foresee::asked(&topics, &program);
         let args = foresee::args(&program, &message);
-        let start = self.autos.now(&run.repository).start.clone();
         let size = GridSize::new(100, 30);
         let claude = Agent::Claude.name();
-        let started = self.launch_reader(
-            &planned.root,
-            claude,
-            foresee::TAB_NAME,
-            args,
-            size,
-            start.env,
-        );
-        match started {
+        self.launch_reader(&planned.root, claude, foresee::TAB_NAME, args, size, env)
+    }
+
+    fn ask_what_changes(&mut self, run: &mut Run, planned: Planned) {
+        let env = self.autos.now(&run.repository).start.env.clone();
+        match self.launch_foreseer(&planned, env) {
             Ok(id) => {
                 run.foresees = Some(id);
                 self.autos.now(&run.repository).planned = Some(planned);

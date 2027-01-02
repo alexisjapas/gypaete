@@ -69,6 +69,7 @@ by side.
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+| Ctrl+Shift+Space | [Dictates](#your-voice) where you write |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the whole window |
 
 - **The zoom** makes the whole window larger or smaller: the terminals, the
@@ -102,8 +103,9 @@ by side.
   of them waits.
 - **Each terminal of such a page has a bar** above it, with its mark and its
   name, to hold it by. Dragged onto another terminal, it moves there; dragged
-  between two tabs, or after the last one, it is a page of its own there; held
-  over a tab, it goes to that page. "Move to a page of its own" in the menu of
+  between two tabs, or after the last one, it is a page of its own there, and
+  so it is on the tab of its own page or anywhere else in that bar; held over
+  another tab, it goes to that page. "Move to a page of its own" in the menu of
   the bar does the same, and the others take its room. "Close page" in the
   menu of the tab closes all of it, after a question when something still
   runs.
@@ -162,6 +164,13 @@ by side.
   which model and which effort they all run with, and each gets an agent in a
   worktree of its own, while you stay on the page. On an idea, the agent is asked
   to put to you what there is to decide before it builds anything.
+  Meanwhile an agent that can write nothing looks at which files each topic would
+  change, in a tab "Foresees" of the main working tree. Once it has said so, those
+  that should merge without a conflict are ticked, unless you ticked something
+  yourself: a button then ticks them. Under each topic is what it shares files
+  with, among those that are ticked or at work. You do not have to wait for it, and
+  it is asked again only once the main branch moved or a topic is new. It needs
+  Claude Code, and uses your subscription.
 - **Auto-mode**, beside it, goes through topics without you. You tick them,
   those that need another one included, choose one batch or to keep going, and
   how many topics a batch has at most, from one to nine: that number is kept for
@@ -856,10 +865,10 @@ only Claude Code can be handed a request.
 
 ## An agent without its terminal
 
-**On trial, for Claude Code only.** Gypaete can draw the conversation with an
-agent itself, as a page in its own look, instead of showing the terminal of the
-agent. The terminal stays the default. "Draw the conversation" in "Settings" has
-each Claude Code you start from then on shown that way.
+**For Claude Code only.** Gypaete draws the conversation with an agent itself, as
+a page in its own look, instead of showing the terminal of the agent. Without
+"Draw the conversation" in "Settings", each Claude Code you start from then on is
+in its terminal. This is new, and still being tried.
 
 - **The page** has what you said, what the agent answers as it writes it, and
   what it does folded in one line, such as "Read 3 files, ran 2 commands". A
@@ -868,6 +877,7 @@ each Claude Code you start from then on shown that way.
 - **The box below** takes what you write: Enter sends it, Shift+Enter begins a
   line. "Picture or file" adds some, and a picture can be pasted; to an agent on
   another computer, only pictures go. A "/" lists the commands of the agent.
+  "Dictate" writes [what you say](#your-voice).
 - **While it works**, what you send waits above the box until the agent reads
   it, after the step it is at, and "Take back" gives it back to you. Escape or
   "Stop" ends what it does.
@@ -877,7 +887,10 @@ each Claude Code you start from then on shown that way.
   the rule it writes. What you write in the box instead refuses, and tells the
   agent why.
 - **The model, the effort and how much it asks** are under the box, and change
-  from the next turn on.
+  from the next turn on. They start as in the terminal of Claude Code: what your
+  settings say, and "Decides by itself" when they say nothing of it.
+- **`/clear`** empties the page, as it does a terminal. What was there is not
+  kept by Gypaete.
 
 Before the first agent of a repository, Gypaete asks whether you trust its
 files, as Claude Code does in its terminal. If you do not, the agent starts in
@@ -985,9 +998,48 @@ history without moving the other.
 
 ## Your voice
 
-`gypaete voice` writes what you say, on the computer you are at. Your voice is
-not kept, and is sent nowhere. Today it only compares models, in a terminal;
-dictating in the window comes next.
+What you say is written by the computer you are at, where you write: in the
+terminal, whichever computer it is on, in the box of a conversation, in the
+answer to a question, in a comment. Your voice is sent nowhere,
+and is not kept unless you ask for it with `gypaete voice keep`, below.
+
+- **Choose a model first**, under "Dictation" in "Settings": nothing is
+  downloaded before, and nothing can be dictated. Each says what it is the best
+  at, the computer it needs, what there is to download and the memory it takes
+  while you dictate. A click downloads it, then chooses it. A click on the one
+  that is chosen gives dictation up, and a right click on one that is there
+  removes it.
+- **Ctrl+Shift+Space** opens the microphone, and the same key or Enter closes it
+  and writes what you said. Held while you speak, it writes when you let go.
+  Escape forgets what you said. "Dictate", under the box of a conversation, does
+  the same.
+- **While it listens**, a red dot, the voice that is heard and the time are where
+  the text will be. It stops by itself, and writes what you said where you said
+  it, when you go to something else or to another window, and after five minutes.
+- **You send it.** What you said is put where the cursor is, on one line, and
+  never sent by itself: read it first.
+- **The agent is told.** In a conversation, a message that you dictated and did
+  not correct ends with "(Dictated: some words may have been misheard.)", which
+  you see in it: the agent then wonders about a strange word rather than take it
+  as it is.
+- **Your corrections are learned.** When you put a word of code right in the box
+  of a conversation before you send it, such as "worktree" for "or tri", it is
+  written right the next time. Only words of code are learned: the usual ones,
+  what looks like code, and the names of the directories of the project. What
+  you put in its place has to look like what was heard: "push" for "commit"
+  is a change of mind, and is not learned. Put the word back once, and it is
+  forgotten. The pairs are kept on this computer, without the sentences they
+  were in, and are under "Corrections" in "Settings", where a right click
+  forgets one or all of them. What is heard in another way is learned apart.
+- **Language** is that of your desktop until you choose another one, or have the
+  model find it.
+
+The first time, the model takes a moment to be loaded, while you speak already. It
+stays in memory for ten minutes after the last thing you said. The names asked for
+in a dialog, such as that of a branch, are typed.
+
+`gypaete voice` has the same models in a terminal, and compares them on your
+voice:
 
 - `gypaete voice models` lists the models: what each is the best at, what it
   weighs, the memory and the computer it needs, how many words it gets wrong
@@ -997,8 +1049,17 @@ dictating in the window comes next.
   do to an agent, press Enter again: you read what each wrote and how long it
   took, and say which was the best. Type `q` for the count.
 - `--words crate,worktree` gives the words to expect, to the models that take
-  some; there are fourteen words of code by default. `--language` is the
+  some; there are some forty words of code by default. `--language` is the
   language of your desktop unless you say otherwise.
+- `gypaete voice keep` shows sentences for you to read aloud, one by one, and
+  keeps the recordings in `voice/sentences` of the data directory, on this
+  computer only: delete that directory and nothing is left of them. Some
+  sentences come with it in French; `--sentences` takes a file of yours, a
+  sentence a line. Ended in the middle, it goes on where it was.
+- `gypaete voice measure` gives these recordings to the models that are on this
+  computer, or to those you name, and counts the wrong words of each.
+- `gypaete voice corrections` lists what is put right by itself, and `gypaete
+  voice forget` takes what was heard wrong, or `--all`.
 - `gypaete voice download` and `gypaete voice remove` take the name of a
   model. The models are in `voice` of the data directory.
 
@@ -1186,7 +1247,7 @@ Once they are paired, the window of each shows the other too:
 ## From your phone
 
 An application for Android shows what waits for you on your computers, and lets
-you answer. It is built from this repository: see
+you answer. It is built from this repository, with one command: see
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-application-for-android). The computer
 stays where you work: nothing is started from the phone.
 
@@ -1201,10 +1262,23 @@ stays where you work: nothing is started from the phone.
 - It opens on **what waits for you**, on all your computers: the agents that ask
   for a permission, their questions, and the work that is ready. Below are the
   projects, with the state of each agent, and the terminals.
-- **A permission** is answered in the terminal of the agent, where all of the
-  command is shown: the keys a phone lacks are under it, the numbers, the arrows,
-  Enter, Escape. While an agent waits for such an answer, the box to write in is
-  closed, so that what you write is not taken for a yes.
+- **An agent without its terminal**, which is how Claude Code is started unless
+  you choose otherwise, is shown [as in the window](#an-agent-without-its-terminal):
+  what was said, what it does folded in one line that a touch unfolds, and a box
+  to write in. "Stop" is there while it works and nothing is written. What you
+  send while it works is read after the step it is at, and can be taken back.
+- **What it asks is in gold above the box.** "Allow once" is there when all of it
+  is in sight: the whole command, or every line that changes in a file. When it
+  is longer, "Read all of it" opens it over the whole screen, and it is allowed
+  there once you went down to its end. What you write in the box instead
+  refuses, and tells the agent why.
+  There is no "Always allow" on the phone.
+- The model, the mode, pictures and the list of commands are on the computer. A
+  command can be written in full, such as `/compact`.
+- **An agent in its terminal** is answered there, where all of the command is
+  shown: the keys a phone lacks are under it, the numbers, the arrows, Enter,
+  Escape. While it waits for such an answer, the box to write in is closed, so
+  that what you write is not taken for a yes.
 - **A question** has its choices, room for your own words, and the document to
   read first, as in the window.
 - **Work that is ready** has its card and what the reviewer found. "Merge" is

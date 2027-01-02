@@ -1,7 +1,7 @@
 # Topics started together, and an auto-mode that goes through them
 
 - Kind: feature
-- Stage: development
+- Stage: trial
 - Meant to last: yes
 - Theme: Automation
 - Needs: topics, project-page, independent-review
@@ -20,8 +20,7 @@ with the next batch.
 - [x] One batch, merged and cleaned up
 - [x] The most topics of a batch set by the user, up to nine
 - [x] Batch after batch
-- [ ] "Start several" ticks first what should merge without a conflict
-- [ ] Agents on the other computers too
+- [x] "Start several" ticks first what should merge without a conflict
 
 ## What is decided
 

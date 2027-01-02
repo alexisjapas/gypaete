@@ -394,12 +394,19 @@ pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
 }
 
 /// What a tab calls its session: the name the user chose, else the title
-/// its program set, else the program.
+/// its program set, else the program. Claude Code is called as it calls itself
+/// in its terminal, where it says so from the start.
 pub(crate) fn label(session: &SessionInfo) -> &str {
     [&session.name, &session.title]
         .into_iter()
         .find(|label| !label.is_empty())
-        .map_or_else(|| program_name(session), String::as_str)
+        .map_or_else(
+            || match session.agent.as_str() {
+                "claude" => "Claude Code",
+                _ => program_name(session),
+            },
+            String::as_str,
+        )
 }
 
 /// The same without the sign an agent puts before its title to say that it is
@@ -547,7 +554,7 @@ mod tests {
         assert_eq!(called("à faire"), "à faire");
         assert_eq!(called("~ sh"), "~ sh");
         assert_eq!(called("✳ "), "✳ ");
-        assert_eq!(called(""), "claude");
+        assert_eq!(called(""), "Claude Code");
     }
 
     #[test]
@@ -856,6 +863,12 @@ mod tests {
             ..titled
         };
         assert_eq!(label(&started), "claude");
+        // An agent that has no terminal to set one is called as in its own.
+        let agent = SessionInfo {
+            agent: "claude".to_owned(),
+            ..started.clone()
+        };
+        assert_eq!(label(&agent), "Claude Code");
         let nameless = SessionInfo {
             program: String::new(),
             ..started

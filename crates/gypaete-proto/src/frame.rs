@@ -127,7 +127,9 @@ impl Frame {
     pub fn apply(&self, snapshot: &mut Snapshot) -> Result<(), FrameError> {
         let frame = &self.0;
         let size = size_from_wire(frame.size)?;
-        if !frame.full && size != snapshot.size {
+        // A screen that was never sent has a size too, and no cells.
+        let has_screen = size == snapshot.size && snapshot.cells.len() == size.cell_count();
+        if !frame.full && !has_screen {
             return Err(FrameError::NotFull);
         }
         let cols = usize::from(size.cols);
@@ -634,6 +636,19 @@ mod tests {
         let mut frame = valid_frame();
         frame.full = false;
         assert_eq!(apply_to_blank(frame), Err(FrameError::NotFull));
+        // Nor to one that was never sent, which has a size all the same.
+        let mut never_sent = Snapshot::default();
+        let mut frame = valid_frame();
+        frame.full = false;
+        frame.size = Some(wire::GridSize {
+            cols: u32::from(never_sent.size.cols),
+            rows: u32::from(never_sent.size.rows),
+        });
+        frame.rows.clear();
+        assert_eq!(
+            Frame(frame).apply(&mut never_sent),
+            Err(FrameError::NotFull)
+        );
     }
 
     #[test]

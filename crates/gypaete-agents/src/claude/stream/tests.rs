@@ -1,6 +1,8 @@
 //! What is heard here has the form of what Claude Code 2.1.358 wrote, with
 //! the fields that are read.
 
+use std::ffi::OsString;
+
 use gypaete_proto::{ConversationReply, ConversationRequest, Entry};
 
 use super::*;
@@ -12,8 +14,15 @@ const CWD: &str = "/work/tides";
 struct Run(Conversation);
 
 impl Run {
+    /// One that was started with a mode: nothing more is asked of it.
     fn new() -> Self {
-        let mut run = Self(Conversation::new(PathBuf::from(CWD), Vec::new()));
+        Self::started_with(&["--permission-mode", "default"], &json!({}))
+    }
+
+    /// One that was started with `args`, and whose settings are `effective`.
+    fn started_with(args: &[&str], effective: &Value) -> Self {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let mut run = Self(Conversation::new(PathBuf::from(CWD), &args, Vec::new()));
         let asked = run.written();
         assert_eq!(asked[0]["request"]["subtype"], "initialize");
         assert_eq!(asked[1]["request"]["subtype"], "get_settings");
@@ -41,7 +50,8 @@ impl Run {
         run.hears(json!({"type": "control_response", "response": {
             "subtype": "success",
             "request_id": asked[1]["request_id"],
-            "response": {"applied": {"model": "claude-haiku-5-5", "effort": "low"}},
+            "response": {"applied": {"model": "claude-haiku-5-5", "effort": "low"},
+                "effective": effective},
         }}));
         run
     }
@@ -801,21 +811,70 @@ fn what_it_forgets_and_what_is_not_known_are_told_or_passed_over() {
     run.hears(json!([1, 2]));
     assert_eq!(run.0.thread().number(), before);
     run.hears(json!({"type": "system", "subtype": "compact_boundary"}));
-    run.hears(json!({"type": "conversation_reset", "trigger": "clear"}));
-    let notices: Vec<EntryKind> = run.entries().into_iter().map(|entry| entry.what).collect();
     assert!(matches!(
-        notices[..],
-        [
-            EntryKind::Notice {
-                kind: NoticeKind::SummedUp,
-                ..
-            },
-            EntryKind::Notice {
-                kind: NoticeKind::Cleared,
-                ..
-            }
-        ]
+        run.last(),
+        EntryKind::Notice {
+            kind: NoticeKind::SummedUp,
+            ..
+        }
     ));
+}
+
+#[test]
+fn a_clear_leaves_nothing_and_what_comes_next_has_a_title_of_its_own() {
+    let mut run = Run::new();
+    run.says("Repair the tides");
+    let of_before = run.entries().last().expect("what was said").id;
+    run.says("/clear");
+    run.hears(json!({"type": "conversation_reset", "trigger": "clear"}));
+    run.hears(json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0}));
+    assert!(run.entries().is_empty());
+    assert_eq!(run.0.state().turn_unix_ms, 0);
+    // The tab is called as a new one is.
+    assert_eq!(run.0.take_title().as_deref(), Some(""));
+
+    run.written();
+    let uuid = {
+        run.asks(ConversationRequest::Say(Say {
+            key: "next".to_owned(),
+            text: "Draw the moon".to_owned(),
+            pictures: Vec::new(),
+        }));
+        run.written()[0]["uuid"].clone()
+    };
+    run.hears(json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "started"}));
+    let asked = run.written();
+    assert_eq!(asked[0]["request"]["description"], "Draw the moon");
+    let entries = run.entries();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].id > of_before);
+}
+
+#[test]
+fn it_starts_in_the_mode_of_its_terminal_unless_another_was_chosen() {
+    let mut run = Run::started_with(&["--model", "opus"], &json!({}));
+    let asked = run.written();
+    assert_eq!(asked.len(), 1);
+    let usual = json!({"subtype": "set_permission_mode", "mode": "auto"});
+    assert_eq!(asked[0]["request"], usual);
+    // Where it is not to be had, nothing is said of it.
+    run.hears(
+        json!({"type": "control_response", "response": {"subtype": "error",
+        "request_id": asked[0]["request_id"], "error": "auto mode disabled by settings"}}),
+    );
+    assert!(run.entries().is_empty());
+    assert_eq!(run.0.state().mode, "default");
+
+    let chosen = json!({"permissions": {"defaultMode": "default"}});
+    assert!(Run::started_with(&[], &chosen).written().is_empty());
+    for args in [
+        &["--permission-mode", "default"][..],
+        &["--permission-mode=default"],
+        &["--dangerously-skip-permissions"],
+    ] {
+        let mut run = Run::started_with(args, &json!({}));
+        assert!(run.written().is_empty(), "{args:?}");
+    }
 }
 
 #[test]
