@@ -250,6 +250,12 @@ impl Workspace {
         self.project_open().filter(|_| !self.in_settings)
     }
 
+    /// As if the page of a project had never been read.
+    #[cfg(test)]
+    pub(crate) fn forget_what_was_told(&mut self, repository: &str) {
+        self.projects.told.remove(repository);
+    }
+
     /// Whether a page is in the place of the terminals: the settings, the
     /// other computers, a project or all of them.
     pub(crate) fn in_page(&self) -> bool {

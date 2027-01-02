@@ -617,6 +617,14 @@ impl Workspace {
         told.is_some_and(|told| told.listing.is_busy())
     }
 
+    /// Whether it is not known yet if the computer of a project has a topic:
+    /// it is being asked for the first time. Nothing is started on a topic
+    /// there before. Once it answered, it is asked again behind what is known.
+    pub(in crate::workspace) fn waits_for_topics(&self, repository: &str) -> bool {
+        let told = self.projects.told.get(repository);
+        told.is_some_and(|told| told.topics.known.is_none() && told.listing.is_busy())
+    }
+
     /// Asks what to call the worktree for a topic, with its name and what its
     /// agent will be asked first: nothing starts until the user agrees.
     pub(super) fn ask_to_start(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {

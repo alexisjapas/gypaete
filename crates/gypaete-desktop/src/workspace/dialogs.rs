@@ -187,7 +187,7 @@ impl Workspace {
             }
             Some(Said::Together(picks)) => self.can_merge_together(picks),
             Some(Said::Clearing(clearing)) => self.can_clear(clearing),
-            Some(Said::Several(several)) => several.can_start(),
+            Some(Said::Several(several)) => self.can_start_several(several),
             _ => true,
         }
     }

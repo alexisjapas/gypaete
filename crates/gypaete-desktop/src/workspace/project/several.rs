@@ -675,6 +675,12 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether what is ticked can be started now: not before the computer said
+    /// which of the topics it has.
+    pub(in crate::workspace) fn can_start_several(&self, several: &Several) -> bool {
+        several.can_start() && !self.waits_for_topics(&several.on)
+    }
+
     /// Which topics to start, and with what.
     pub(in crate::workspace) fn several_dialog(
         &self,
@@ -719,7 +725,10 @@ impl Workspace {
             > 1;
         let computers =
             self.computers_line(&candidates, &several.on, Self::start_them_on, look, cx);
-        let lacks = self.lacks_there(&several.project, &several.on).map(small);
+        let looks = self.waits_for_topics(&several.on);
+        let looks = looks.then(|| self.looking_at_topics_of(&several.on));
+        let lacks = self.lacks_there(&several.project, &several.on);
+        let lacks = looks.or(lacks).map(small);
         let rows: Vec<_> = (several.rows.iter().enumerate())
             .map(|(at, row)| {
                 let stage = row.stage.map_or("", stage_in_words);
@@ -772,7 +781,7 @@ impl Workspace {
             0 | 1 => "Start".to_owned(),
             count => format!("Start {count}"),
         };
-        let agree = main_button("agree", agree, several.can_start(), false, look)
+        let agree = main_button("agree", agree, self.can_start_several(several), false, look)
             .named(&self.drawn, || "agree".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.answer(true, window, cx);

@@ -376,6 +376,9 @@ impl Workspace {
             });
         }
         let topic = prompt.topic.as_deref()?;
+        if self.waits_for_topics(there) {
+            return Some(self.looking_at_topics_of(there));
+        }
         if !self.lacks_topic(there, topic) {
             return None;
         }
@@ -401,11 +404,16 @@ impl Workspace {
             ));
         }
         if prompt.topic.is_some() && self.reads_topics(there) {
-            let name = computer_of(there).unwrap_or("this computer");
-            notes.push(format!("Looking at which topics {name} has…"));
+            notes.push(self.looking_at_topics_of(there));
         }
         notes.extend(self.lacks_there(&self.shown_from(there), there));
         notes
+    }
+
+    /// Said while a computer is asked which topics it has.
+    pub(super) fn looking_at_topics_of(&self, repository: &str) -> String {
+        let name = computer_of(repository).unwrap_or("this computer");
+        format!("Looking at which topics {name} has…")
     }
 
     /// Whether a worktree of a project has this branch.

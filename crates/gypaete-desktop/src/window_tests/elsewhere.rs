@@ -157,6 +157,40 @@ fn several_topics_are_started_on_the_computer_that_is_chosen() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn nothing_is_started_before_the_other_computer_said_which_topics_it_has() {
+    let mut harness = Harness::start("printf one; cat");
+    let (_here, desktop, _, _) = two_computers(&mut harness);
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "late");
+
+    // Enter right after Tab, for a topic that only this computer has.
+    harness.act(|window, _, cx| window.choose_topic("late", cx));
+    harness.click_on("topic-start");
+    harness.press("tab enter");
+    assert_eq!(named_in(&mut harness).as_deref(), Some("desktop/app"));
+    has_topics_there(&mut harness);
+    harness.press("enter");
+    assert_eq!(named_in(&mut harness).as_deref(), Some("desktop/app"));
+    harness.press("escape");
+
+    // The same for several: it is asked as if for the first time.
+    harness.act(|window, _, _| window.forget_what_was_told("desktop/app"));
+    harness.click_on("topics-several");
+    harness.press("tab enter");
+    assert!(harness.act_for(|window| matches!(window.said, Some(Said::Several(_)))));
+    has_topics_there(&mut harness);
+    assert!(started_there(&desktop).is_empty());
+    harness.press("enter");
+    wait_for_a_worktree(&mut harness, "desktop/app", "fix");
+    let started = started_there(&desktop);
+    assert!(
+        started.iter().all(|(name, _)| name != "late"),
+        "{started:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_an_agent_proposes_is_started_on_the_computer_that_is_chosen() {
     let mut harness = Harness::start("printf one; cat");
     let (here, desktop, _, theirs) = two_computers(&mut harness);
