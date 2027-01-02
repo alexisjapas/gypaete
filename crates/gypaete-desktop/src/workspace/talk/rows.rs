@@ -10,7 +10,8 @@ pub(super) use gypaete_client::words::{
     Asked, asked, beside_step, beside_steps, ended, left, main, notice, question, time, verb,
 };
 use gypaete_client::{
-    AgentChoice, AgentCommand, Block, Conversation, ConversationAbilities, EntryKind,
+    AgentChoice, AgentCommand, Block, Conversation, ConversationAbilities, EntryKind, Step,
+    StepKind, StepState,
 };
 
 use crate::prose::{self, Selectable};
