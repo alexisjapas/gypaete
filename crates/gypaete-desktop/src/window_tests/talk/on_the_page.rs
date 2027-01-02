@@ -294,6 +294,37 @@ fn escape_leaves_the_box_of_the_page_and_stops_nothing() {
     assert!(interrupted.exists());
 }
 
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn a_picture_pasted_in_the_line_is_seen_there() {
+    let (mut harness, _) = Harness::on_a_page(&[("turn-1", vec![ends()])]);
+    harness.resize(600., 640.);
+    harness.write_on_the_page("G o enter");
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.main_agent();
+    harness.wait_for_part("write");
+    harness.click_on("fold-conversation");
+    assert_eq!(harness.spot(), Some(Spot::Line));
+    let paste = |harness: &mut Harness| {
+        harness.cx.update(|cx| {
+            let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&png));
+        });
+        harness.click_on("write");
+        harness.press("ctrl-v");
+        harness.wait_for_part("picture:0");
+    };
+    paste(&mut harness);
+    show(&mut harness, "lead-line-picture", WIDE_AND_NARROW);
+    harness.resize(600., 640.);
+    harness.click_on("picture:0");
+    harness.wait_without("picture:0");
+    paste(&mut harness);
+    harness.click_on("send");
+    harness.wait_without("picture:0");
+}
+
 impl Harness {
     fn wait_at_rest_on_the_page(&mut self) {
         let deadline = Instant::now() + TIMEOUT;

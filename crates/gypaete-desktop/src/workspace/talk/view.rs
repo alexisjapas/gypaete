@@ -1311,6 +1311,7 @@ impl TalkView {
             .capture_key_down(cx.listener(Self::on_key_down))
             .children(problem)
             .children(self.commands(look, cx))
+            .children(self.pictures_to_send(look, cx))
             .child(
                 div()
                     .flex()
@@ -1347,9 +1348,8 @@ impl TalkView {
         });
     }
 
-    fn write_box(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = look.colors;
-        self.fit_box(look, cx);
+    /// The pictures that go with what is written: a click takes one out.
+    fn pictures_to_send(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
         let pictures = self.pictures.iter().enumerate().map(|(index, picture)| {
             chip(("picture", index), false, look)
                 .named(&self.drawn, || format!("picture:{index}"))
@@ -1365,6 +1365,12 @@ impl TalkView {
                 .child(SharedString::from(format!("{} ×", picture.name)))
         });
         let pictures: Vec<_> = pictures.collect();
+        (!pictures.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).children(pictures))
+    }
+
+    fn write_box(&self, look: Look, cx: &mut Context<Self>) -> Div {
+        let colors = look.colors;
+        self.fit_box(look, cx);
         let text = self.text.clone();
         boxed(look)
             .named(&self.drawn, || "write".to_owned())
@@ -1379,16 +1385,10 @@ impl TalkView {
                     .overflow_y_scroll()
                     .child(text),
             )
-            .when(!pictures.is_empty(), |write| {
-                write.child(
-                    div()
-                        .pt(px(8.))
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(pictures),
-                )
-            })
+            .children(
+                self.pictures_to_send(look, cx)
+                    .map(|pictures| pictures.pt(px(8.))),
+            )
             .child(
                 div()
                     .pt(px(8.))
