@@ -113,6 +113,7 @@
                 || lib.hasSuffix ".svg" path
                 || lib.hasSuffix ".ttf" path
                 || lib.hasSuffix "/gypaete-voice/models.json" path
+                || lib.hasSuffix "/gypaete-voice/sentences-fr.txt" path
                 || craneLib.filterCargoSources path type
               );
           };
