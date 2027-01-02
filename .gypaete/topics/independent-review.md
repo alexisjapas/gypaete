@@ -21,3 +21,11 @@ without asking the user to read code.
 Authors other than Claude Code. The decision and what is measured on the ten
 worktrees are in
 [ADR-0058](../../docs/adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md).
+
+## To try
+
+### Read what the second agent found
+
+- Open: A worktree of this project that an agent has just said is ready.
+- Do: Wait for the review to end, read what it says, and merge. Do it for ten worktrees.
+- Expect: Each review ends by itself, the points it blocks for are real mistakes, and its author corrects them without you.

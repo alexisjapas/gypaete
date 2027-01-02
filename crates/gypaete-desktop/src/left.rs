@@ -20,6 +20,7 @@ use crate::pages::Pages;
 use crate::places::Place;
 use crate::replies::{self, Replies};
 use crate::split::{Axis, Layout, Part, Split};
+use crate::tried::{self, Tried};
 
 /// The least a window that is opened has, whatever was kept.
 const LEAST: Size<Pixels> = size(gpui::px(480.), gpui::px(160.));
@@ -70,6 +71,9 @@ pub(crate) struct Left {
     /// What was answered to what is written in the files of a project, and
     /// was not written down there yet.
     pub(crate) replies: Replies,
+    /// What was found by trying what the topics of a project have one try,
+    /// and was not given to an agent.
+    pub(crate) tried: Tried,
     /// What the changes, or the questions, were given of the room, beside the
     /// terminals.
     pub(crate) side_share: Option<f32>,
@@ -159,6 +163,7 @@ impl Left {
             "waved": waved,
             "answers": drafts::to_json(&self.answers),
             "decisions": replies::to_json(&self.replies),
+            "tried": tried::to_json(&self.tried),
             "review_share": self.side_share,
         })
     }
@@ -248,6 +253,7 @@ impl Left {
             waved: list(&kept["waved"]).iter().filter_map(waved).collect(),
             answers: drafts::from_json(&kept["answers"]),
             replies: replies::from_json(&kept["decisions"]),
+            tried: tried::from_json(&kept["tried"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
     }
@@ -434,6 +440,10 @@ mod tests {
                     key: "docs/adr/0002-two.md".to_owned(),
                 },
                 "Not yet.".to_owned(),
+            )]),
+            tried: Tried::from([(
+                tried::About::new("app", "fix", &gypaete_topics::Try::default()),
+                tried::Found::Wrong("It is dark.".to_owned()),
             )]),
             side_share: Some(0.375),
         };

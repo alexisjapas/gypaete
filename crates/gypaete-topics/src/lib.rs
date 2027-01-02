@@ -16,6 +16,7 @@ pub mod layout;
 mod request;
 pub mod roadmap;
 mod text;
+mod trial;
 mod words;
 
 pub use crate::decision::{Decision, LINES_TOLD, RECORDS, Record, record_number};
@@ -25,5 +26,6 @@ pub use crate::folder::{
 pub use crate::layout::Layout;
 pub use crate::roadmap::{Known, Live, Roadmap, Standing, State};
 pub use crate::text::{Draft, NoSuchStep, Problem, Step, Topic};
+pub use crate::trial::Try;
 pub use crate::words::{Kind, Stage, Unknown};
 pub use request::first_request;

@@ -20,3 +20,17 @@ register, with a line for each project.
 ## What is left
 
 Whether the window should open on it, rather than on what was shown last.
+
+## To try
+
+### Find what waits for you
+
+- Open: "All projects", at the top of the list, with at least two projects where something happened this week.
+- Do: Look at the block at the top, click on something that waits there, answer it, then come back with Escape.
+- Expect: All that waits in any project is there, each click goes where it is answered, and what you answered is gone from the block.
+
+### Choose a project from its line
+
+- Open: "All projects".
+- Do: Read the line of each project without opening it, then open one with the arrows and Enter.
+- Expect: The agents at work, the topics and the days where something was committed are those you know of, and Enter opens the page of that project.

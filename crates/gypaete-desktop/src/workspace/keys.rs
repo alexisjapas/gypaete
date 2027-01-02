@@ -168,6 +168,13 @@ impl Workspace {
         if self.decision_shown() && !held.modified() && self.writes_an_answer(window, cx) {
             return;
         }
+        // So is what is wrong with something that was tried.
+        if self.project_shown().is_some()
+            && !held.modified()
+            && self.writes_what_is_wrong(window, cx)
+        {
+            return;
+        }
         // So it does for the page of all projects, which has keys of its
         // own, and for that of a project, and so does the key that
         // closes a tab: none is seen.

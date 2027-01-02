@@ -26,6 +26,7 @@ mod light;
 mod setup;
 mod several;
 mod topics;
+mod tries;
 mod version;
 mod view;
 
@@ -41,11 +42,13 @@ use gypaete_client::{Overview, WorktreeInfo};
 
 use self::home::Home;
 use self::topics::Topics;
+use self::tries::Tries;
 use super::Workspace;
 use crate::computers::computer_of;
 use crate::describe;
 use crate::places::Place;
 use crate::prose::{self, Block};
+use crate::tried::Tried;
 use crate::zoom;
 use gypaete_client::Listing;
 
@@ -204,13 +207,16 @@ pub(super) struct Projects {
     told: HashMap<String, Told>,
     /// The page of all of them.
     home: Home,
+    /// What was found by trying what topics have the user try.
+    pub(super) tries: Tries,
 }
 
 impl Projects {
     /// The topics as a board, or as a graph.
-    pub(super) fn shown_as(board: bool) -> Self {
+    pub(super) fn shown_as(board: bool, tried: Tried) -> Self {
         Self {
             board,
+            tries: Tries::new(tried),
             ..Self::default()
         }
     }
@@ -377,6 +383,7 @@ impl Workspace {
                         told.overview = Some(overview);
                         told.trouble = None;
                         this.settle_the_topic(&repository);
+                        this.settle_tries(&repository);
                     }
                     Err(error) if error.is_unsupported() => {
                         told.trouble = Some(Trouble::TooOld);

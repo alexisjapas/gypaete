@@ -418,7 +418,7 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
-            projects: Projects::shown_as(left.board),
+            projects: Projects::shown_as(left.board, left.tried.clone()),
             reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
             decisions: Decisions::new(left.replies.clone()),
@@ -1218,6 +1218,7 @@ impl Workspace {
         self.left.waved = self.reviews.waved.clone();
         self.left.answers = self.questions.drafts();
         self.left.replies = self.decisions.replies();
+        self.left.tried = self.projects.tries.tried.clone();
         self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {

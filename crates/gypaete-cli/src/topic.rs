@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use gypaete_daemon::{Git as _, GitCli};
 use gypaete_topics::{
     DIRECTORY, Decision, Draft, Entry, Kind, Known, LINES_TOLD, Problem, Roadmap, Stage, State,
-    Topic, Topics, TopicsError, name_of, on, roadmap,
+    Topic, Topics, TopicsError, Try, name_of, on, roadmap,
 };
 
 use crate::args::{Argument, Arguments, flag};
@@ -63,6 +63,13 @@ Commands:
       --refused <text>          What happens if they refuse
       --undo [<number>]         It is decided: take it out. `show` has the
                                 numbers
+  try <topic> <title>       Say that its owner has something to try, which they
+                            see on the page of the project once the topic is in
+                            trial. The same title again writes it anew
+      --open <text>             What to open, or to have, before
+      --do <text>               What to do
+      --expect <text>           What happens when it works
+      --undo <number>           It works: take it out. `show` has the numbers
   check [<topic>...]        Say what is to be corrected in the files, and fail
                             if anything is: a need that names no topic, or
                             topics that wait for each other, too
@@ -87,6 +94,11 @@ ready. The stage is the one that will be true once your branch is merged. A
 file is as public as the project: no name of a computer, a session or an
 account, no path of a home directory, no private note. Do not write who works
 on it now, nor that it is reviewed, ready or merged: Gypaete knows it.
+
+When you move a topic to trial, write with `try` what its owner has to try, a
+few things at most: what only real use can tell, and not what tests cover. They
+did not follow the work: say where to click or what to type, and what they
+should see. They answer on the page, and what they found comes back to an agent.
 
 A decision that is the owner's goes in its topic with `decide`, unless a
 `gypaete ask` is open for it: they are to find it once. `gypaete ask --help`
@@ -147,6 +159,15 @@ pub(crate) enum TopicCommand {
         topic: String,
         /// From 1; `None` for the only one there is.
         number: Option<usize>,
+    },
+    Try {
+        topic: String,
+        new: Try,
+    },
+    Tried {
+        topic: String,
+        /// From 1.
+        number: usize,
     },
     /// Every topic when none is named.
     Check(Vec<String>),
@@ -213,10 +234,11 @@ pub(crate) fn parse(args: Vec<String>) -> Result<TopicCommand, String> {
             _ => Err("topic branch expects a topic, then a branch or nothing".to_owned()),
         },
         Some("decide") => parse_decide(rest),
+        Some("try") => parse_try(rest),
         Some("check") => words("topic check", rest).map(TopicCommand::Check),
         Some(other) => Err(format!(
             "topic has no command {other:?}: it has list, show, new, stage, step, theme, needs, \
-             branch, decide and check"
+             branch, decide, try and check"
         )),
     }
 }
@@ -434,6 +456,55 @@ fn parse_decide(args: Vec<String>) -> Result<TopicCommand, String> {
         decision,
         document,
     })
+}
+
+fn parse_try(args: Vec<String>) -> Result<TopicCommand, String> {
+    let mut number = None;
+    let mut new = Try::default();
+    let mut words = Vec::new();
+    let mut args = Arguments::new("topic try", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "--undo" => number = Some(args.value(&option, inline)?),
+                "--open" => new.open = args.value(&option, inline)?,
+                "--do" => new.act = args.value(&option, inline)?,
+                "--expect" => new.expect = args.value(&option, inline)?,
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    let mut words = words.into_iter();
+    let topic = words
+        .next()
+        .ok_or("topic try expects a topic, then what is to be tried")?;
+    new.title = words.collect::<Vec<_>>().join(" ");
+    if let Some(number) = number {
+        if new != Try::default() {
+            return Err("topic try --undo expects a topic and a number, and no more".to_owned());
+        }
+        let number = number.parse().map_err(|_| {
+            format!(
+                "{number:?} is not the number of something to try: `gypaete topic show {topic}` \
+                 has them"
+            )
+        })?;
+        return Ok(TopicCommand::Tried { topic, number });
+    }
+    let is_missing = |text: &String| text.trim().is_empty();
+    if [&new.title, &new.act, &new.expect]
+        .into_iter()
+        .any(is_missing)
+    {
+        return Err(
+            "topic try expects a topic, a title, then --do and --expect: what to do, and what \
+             happens when it works"
+                .to_owned(),
+        );
+    }
+    Ok(TopicCommand::Try { topic, new })
 }
 
 fn a_theme(theme: String) -> Result<String, String> {
@@ -672,10 +743,19 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
             print(&file(&name));
             remarks(&here, &name, &topic);
         }
-        TopicCommand::Stage { topic, stage } => here.change(&topic, |topic| {
-            topic.set_stage(stage);
-            Ok(())
-        })?,
+        TopicCommand::Stage { topic, stage } => {
+            here.change(&topic, |topic| {
+                topic.set_stage(stage);
+                Ok(())
+            })?;
+            let name = plain_name(&topic);
+            if stage == Stage::Trial && here.read(name)?.tries().is_empty() {
+                say(&format!(
+                    "note: {name} does not say what its owner has to try: `gypaete topic try \
+                     {name} \"<title>\" --do <text> --expect <text>` does"
+                ));
+            }
+        }
         TopicCommand::Step { topic, steps, done } => here.change(&topic, |topic| {
             // All of them or none: the file is written once.
             steps
@@ -758,6 +838,21 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
                 taken.map(|_| ()).ok_or_else(|| match last {
                     0 => format!("{name} waits for no decision"),
                     _ => format!("{name} has no decision {number}: they go from 1 to {last}"),
+                })
+            })?;
+        }
+        TopicCommand::Try { topic, new } => here.change(&topic, |topic| {
+            topic.add_try(&new);
+            Ok(())
+        })?,
+        TopicCommand::Tried { topic, number } => {
+            let name = plain_name(&topic).to_owned();
+            here.change(&topic, |topic| {
+                let last = topic.tries().len();
+                let gone = topic.remove_try(number);
+                gone.map(|_| ()).ok_or_else(|| match last {
+                    0 => format!("{name} has nothing to try"),
+                    _ => format!("{name} has nothing to try {number}: they go from 1 to {last}"),
                 })
             })?;
         }
@@ -908,6 +1003,9 @@ fn show(here: &Here, name: Option<String>) -> Result<(), String> {
     for (nth, decision) in topic.decisions().iter().enumerate() {
         shown.push_str(&format!("to decide, {}: {}\n", nth + 1, decision.question));
     }
+    for (nth, one) in topic.tries().iter().enumerate() {
+        shown.push_str(&format!("to try, {}: {}\n", nth + 1, one.title));
+    }
     let entries = here.topics.list().map_err(explain)?;
     shown.push_str(&among_the_others(&together(&entries), &name));
     shown.push('\n');
@@ -1049,6 +1147,40 @@ mod tests {
                 document: Some(PathBuf::from("a.md")),
             })
         );
+        assert_eq!(
+            parse_words(&[
+                "try",
+                "page",
+                "Open",
+                "it",
+                "--do",
+                "Click",
+                "--expect=It opens"
+            ]),
+            Ok(TopicCommand::Try {
+                topic: "page".to_owned(),
+                new: Try {
+                    title: "Open it".to_owned(),
+                    open: String::new(),
+                    act: "Click".to_owned(),
+                    expect: "It opens".to_owned(),
+                },
+            })
+        );
+        assert_eq!(
+            parse_words(&["try", "page", "--undo", "2"]),
+            Ok(TopicCommand::Tried {
+                topic: "page".to_owned(),
+                number: 2,
+            })
+        );
+        for wrong in [
+            &["try", "page", "Open it"][..],
+            &["try", "page", "More", "--undo", "2"],
+            &["try", "page", "--undo", "two"],
+        ] {
+            assert!(parse_words(wrong).is_err(), "{wrong:?}");
+        }
         for (words, number) in [
             (&["decide", "page", "--undo"][..], None),
             (&["decide", "page", "--undo", "2"], Some(2)),

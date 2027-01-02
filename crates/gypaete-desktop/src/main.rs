@@ -35,6 +35,7 @@ mod terminal_element;
 mod terminal_view;
 mod text_box;
 mod theme;
+mod tried;
 mod voices;
 #[cfg(test)]
 mod window_tests;

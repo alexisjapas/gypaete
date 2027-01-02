@@ -25,3 +25,17 @@ to settle each thing, or to put it aside.
 
 A real repository made at GitHub from there, and a real look for known faults:
 only stand-ins were tried.
+
+## To try
+
+### Read the setup of another project
+
+- Open: The page of a project that was never made for Gypaete, then "Setup" at the top right.
+- Do: Read each line, and open two of them.
+- Expect: What it says is in place or missing is true, and you understand what each thing would bring you.
+
+### Have one thing settled
+
+- Open: The same page.
+- Do: Choose a line that is missing, read what its agent is asked, start it, and merge what it did.
+- Expect: The line says that it is in place once it is merged.

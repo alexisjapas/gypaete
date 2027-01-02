@@ -3,10 +3,12 @@
 
 use std::path::Path;
 
+use super::decisions::{agent_that_listens, read_and_start, told_to};
 use super::gallery::{Size, WIDE_AND_NARROW, path_of, show, show_zoomed, turn};
 use super::project::{agent_in, is_drawn, open_the_page};
-use super::review::print_draws;
+use super::review::{print_draws, type_words};
 use super::*;
+use crate::tried::Found;
 
 /// A project like this one, half a year from now: its topics by name, with
 /// their title, theme, stage, needs, and how many of their steps are done.
@@ -825,4 +827,163 @@ fn what_nine_agents_at_work_cost_is_printed() {
             );
         }
     }
+}
+
+const LAMP: &str = "\
+# Lamp
+
+- Stage: trial
+
+Light the quay.
+
+## Steps
+
+- [x] A box
+- [ ] Used at night
+
+## To try
+
+### Light it
+
+- Open: The box on the quay.
+- Do: Turn the key.
+- Expect: The lamp is lit.
+
+### Put it out
+
+- Do: Turn the key back.
+- Expect: It is dark.
+
+## Where it stands
+
+It is there.
+";
+
+fn found(harness: &mut Harness) -> Vec<Found> {
+    let found = harness.act_for(|window| window.what_was_found());
+    found.into_iter().map(|(_, found)| found).collect()
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_was_tried_is_given_at_once_to_an_agent() {
+    let mut harness = Harness::start("printf one; cat");
+    let kept = harness.connector.runtime_dir.path().join("window.json");
+    harness.cx.update(|cx| left::install(kept, cx));
+    let app = start(&mut harness);
+    write_topic(&app, "lamp", LAMP);
+    write_topic(&app, "later", &LAMP.replace("Stage: trial", "Stage: idea"));
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_until_it_says(&mut harness, "lamp", "To try \u{b7} 0 of 2");
+
+    // What there is to try comes first. What is not there yet is not tried.
+    harness.click_on("topic:later");
+    assert!(!is_drawn(&mut harness, "try-works:0"));
+    harness.click_on("topic:lamp");
+    assert!(is_drawn(&mut harness, "try-works:0") && is_drawn(&mut harness, "try-wrong:1"));
+    assert!(is_drawn(&mut harness, "topic-more") && !is_drawn(&mut harness, "tried-give"));
+    show(&mut harness, "tries", WIDE_AND_NARROW);
+
+    harness.click_on("try-works:0");
+    wait_until_it_says(&mut harness, "lamp", "To try \u{b7} 1 of 2");
+    harness.click_on("try-undo:0");
+    assert!(found(&mut harness).is_empty());
+    harness.click_on("try-works:0");
+
+    // Words that are written are for their box, and nothing is found without
+    // one.
+    harness.click_on("try-wrong:1");
+    assert_eq!(found(&mut harness), [Found::Works]);
+    type_words(&mut harness, "It stays lit");
+    harness.press("left");
+    let wrong = Found::Wrong("It stays lit".to_owned());
+    assert_eq!(found(&mut harness), [Found::Works, wrong.clone()]);
+    harness.press("escape");
+    assert!(!is_drawn(&mut harness, "try-words:1") && is_drawn(&mut harness, "try-undo:1"));
+    show(&mut harness, "tries-found", WIDE_AND_NARROW);
+
+    // The next window has them.
+    let deadline = Instant::now() + TIMEOUT;
+    while harness.cx.update(|cx| left::kept(cx)).tried.len() < 2 {
+        assert!(Instant::now() < deadline, "nothing was written");
+        harness.cx.advance_clock(Duration::from_millis(600));
+        harness.draw();
+    }
+    harness.reopen_window();
+    harness.resize(1160., 1100.);
+    wait_until_it_says(&mut harness, "lamp", "To try \u{b7} 2 of 2");
+
+    // Without an agent, one is started once the user agreed.
+    harness.click_on("topic:lamp");
+    harness.click_on("tried-give");
+    let asked = harness.act_for(|window| {
+        let prompt = window.naming.as_ref().expect("a name is asked for");
+        (prompt.text().to_owned(), prompt.program())
+    });
+    assert_eq!(asked.0, "lamp");
+    let request = asked.1.last().expect("a request").clone();
+    assert!(request.contains("> Put it out") && request.contains("\n\nIt stays lit\n\n"));
+    read_and_start(&mut harness);
+    harness.wait_for_window("its agent has it", move |window| {
+        let mut tabs = window.sessions.iter();
+        tabs.any(|tab| tab.worktree == "lamp" && tab.args.last() == Some(&request))
+            && window.what_was_found().len() == 1
+    });
+    // What was wrong is its agent's now, and what works still does.
+    assert_eq!(found(&mut harness), [Found::Works]);
+    open_the_page(&mut harness, "app");
+    harness.click_on("topic:lamp");
+    assert!(is_drawn(&mut harness, "tried-given") && !is_drawn(&mut harness, "tried-give"));
+    assert!(!is_drawn(&mut harness, "try-works:1"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_was_tried_waits_for_the_agent_that_is_there() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "lamp", LAMP);
+    commit_topics(&app);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "app", "lamp", "Light the quay");
+    turn(&mut harness, &agent, None);
+    open_the_page(&mut harness, "app");
+    wait_until_it_says(&mut harness, "lamp", "An agent is on it");
+    harness.click_on("try-works:0");
+    harness.click_on("tried-give");
+    harness.wait_for_window("it is held", |window| {
+        window.drawn.at("tried-given").is_some()
+    });
+    assert!(harness.act_for(|window| window.naming.is_none()));
+    let ended = Some((AgentEventKind::TurnEnded, "Done."));
+    turn(&mut harness, &agent, ended);
+    let deadline = Instant::now() + TIMEOUT;
+    let told = loop {
+        let told = told_to(&mut harness, "app", "lamp");
+        if told.ends_with('\r') {
+            break told;
+        }
+        assert!(Instant::now() < deadline, "it was not told: {told}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        told.contains("This works:") && told.contains("> Light it"),
+        "{told}"
+    );
+
+    // It is written down: nothing is kept of what is there no more.
+    let there = path_of(&mut harness, &Place::new("app", "lamp"));
+    for top in [&app, &there] {
+        let text = LAMP.replace(
+            "### Light it\n\n- Open: The box on the quay.\n- Do: Turn the key.\n\
+             - Expect: The lamp is lit.\n\n",
+            "",
+        );
+        write_topic(top, "lamp", &text);
+    }
+    harness.press("escape");
+    open_the_page(&mut harness, "app");
+    harness.wait_for_window("it is let go", |window| window.what_was_found().is_empty());
 }

@@ -294,6 +294,7 @@ impl Workspace {
             list.decided.extend(theirs.decided);
         }
         self.take_questions(list, window, cx);
+        self.note_who_has_what_was_found();
         self.read_what_was_let_go(window, cx);
     }
 

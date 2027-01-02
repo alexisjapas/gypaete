@@ -16,3 +16,11 @@ merge it, and which part of it was checked.
 - [x] Its line in the question of a merge
 - [ ] Tried with a card written by a real agent
 - [ ] Tried on worktrees that are merged here
+
+## To try
+
+### Decide on a merge without reading code
+
+- Open: A worktree that is ready, with a dot on "Review".
+- Do: Open "Review", and decide to merge or not from what is written there and from the pictures.
+- Expect: You know what the change does for you and what was checked, and after the merge it is what you were told.

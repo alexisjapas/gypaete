@@ -9,6 +9,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::decision::Decision;
+use crate::trial::{self, Tries, Try};
 use crate::words::{Kind, Stage, is};
 
 /// The heading a check list gets when a file has none.
@@ -93,6 +94,7 @@ struct Read {
     step_lines: Vec<usize>,
     /// The heading that is there for the steps.
     steps_heading: Option<usize>,
+    tries: Tries,
     problems: Vec<Problem>,
 }
 
@@ -292,8 +294,16 @@ impl Topic {
         self.read.steps.iter().filter(|step| step.done).count()
     }
 
+    /// What its owner has to try once it is in trial, in the order of the
+    /// file.
+    #[must_use]
+    pub fn tries(&self) -> &[Try] {
+        &self.read.tries.list
+    }
+
     /// The text after what it is for, from its first heading, without its
-    /// steps and the heading that is there for them, whatever its language.
+    /// steps and the heading that is there for them, whatever its language,
+    /// nor what there is to try.
     #[must_use]
     pub fn rest(&self) -> String {
         let mut kept: Vec<&str> = Vec::new();
@@ -302,7 +312,12 @@ impl Topic {
         // The heading that has had nothing but steps under it so far.
         let mut only_steps: Option<usize> = None;
         let mut last_heading: Option<usize> = None;
+        let to_try = self.lines_to_try();
         for (at, line) in self.text.lines().enumerate() {
+            if to_try.iter().any(|lines| lines.contains(&at)) {
+                in_step = false;
+                continue;
+            }
             if self.read.step_lines.contains(&at) {
                 (started, in_step) = (true, true);
                 only_steps = only_steps.or(last_heading.take());
@@ -336,6 +351,24 @@ impl Topic {
             kept.truncate(heading);
         }
         kept.join("\n").trim().to_owned()
+    }
+
+    /// The lines that only say what there is to try: all those under its
+    /// heading, and the heading too, unless something else is written there.
+    fn lines_to_try(&self) -> Vec<Range<usize>> {
+        let tries = &self.read.tries;
+        match (&tries.section, tries.lines.first()) {
+            (Some(section), Some(first)) => {
+                let lines: Vec<&str> = self.text.lines().collect();
+                let before = &lines[section.start + 1..first.start];
+                if before.iter().all(|line| line.trim().is_empty()) {
+                    vec![section.clone()]
+                } else {
+                    tries.lines.clone()
+                }
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// What there is to correct in the file, in the order of its lines.
@@ -527,6 +560,62 @@ impl Topic {
             }
         }
         self.replace(lines);
+    }
+
+    /// Says that there is something to try, after what is there already. One
+    /// of the same title is written again, as it is now.
+    pub fn add_try(&mut self, new: &Try) {
+        let written = new.lines();
+        let title = trial::in_one_line(&new.title);
+        let mut known = self.read.tries.list.iter();
+        let known = known.position(|one| one.title == title);
+        let mut lines = self.split();
+        let (at, until) = match (known, &self.read.tries.section) {
+            (Some(nth), _) => {
+                let lines = &self.read.tries.lines[nth];
+                (lines.start, lines.end)
+            }
+            (None, Some(section)) => (section.end, section.end),
+            (None, None) => (lines.len(), lines.len()),
+        };
+        // `split` has no line after the end of the last one.
+        let (at, until) = (at.min(lines.len()), until.min(lines.len()));
+        lines.drain(at..until);
+        let mut new: Vec<&str> = Vec::new();
+        let heading = trial::heading();
+        if at > 0 && !lines[at - 1].trim().is_empty() {
+            new.push("");
+        }
+        if self.read.tries.section.is_none() {
+            new.extend([heading.as_str(), ""]);
+        }
+        new.extend(written.iter().map(String::as_str));
+        if at < lines.len() {
+            new.push("");
+        }
+        insert(&mut lines, at, &new);
+        self.replace(lines);
+    }
+
+    /// Takes out something to try, by its number from 1, once it works. The
+    /// heading goes with the last one. Returns it, or nothing when there is
+    /// none of that number.
+    pub fn remove_try(&mut self, number: usize) -> Option<Try> {
+        let nth = number.checked_sub(1)?;
+        let tries = &self.read.tries;
+        let gone = tries.list.get(nth)?.clone();
+        let at = match self.lines_to_try().as_slice() {
+            [all] if tries.list.len() == 1 => all.clone(),
+            _ => tries.lines[nth].clone(),
+        };
+        let mut lines = self.split();
+        lines.drain(at.start..at.end.min(lines.len()));
+        // No empty line is left at the end of the file.
+        while at.start == lines.len() && lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+        self.replace(lines);
+        Some(gone)
     }
 
     /// The first field of this name, which is the one that counts.
@@ -846,6 +935,7 @@ fn read_body(read: &mut Read, lines: &[&str], from: usize) {
     let mut goal: Option<Vec<&str>> = Some(Vec::new());
     // What a block of code was opened with: nothing in it is a step.
     let mut code: Option<&str> = None;
+    let mut headings = Vec::new();
     for (at, line) in lines.iter().enumerate().skip(from) {
         if let Some(fence) = fence(line) {
             match code {
@@ -855,6 +945,8 @@ fn read_body(read: &mut Read, lines: &[&str], from: usize) {
             }
         } else if code.is_none() {
             if let Some(heading) = heading(line) {
+                let depth = line.len() - line.trim_start_matches('#').len();
+                headings.push((at, depth, heading));
                 if read.steps_heading.is_none() && heading.eq_ignore_ascii_case(STEPS_HEADING) {
                     read.steps_heading = Some(at);
                 }
@@ -882,6 +974,12 @@ fn read_body(read: &mut Read, lines: &[&str], from: usize) {
         }
     }
     close(&mut goal, read);
+    read.tries = trial::read(lines, &headings);
+    for nth in 0..read.tries.list.len() {
+        if let Some(what) = read.tries.list[nth].lacks() {
+            read.problem(Some(read.tries.lines[nth].start), what);
+        }
+    }
 }
 
 /// What the topic is for ends here, if it had not before.

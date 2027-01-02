@@ -22,3 +22,17 @@ for it on 2026-12-31 and chose among four drawings.
 ## What is left
 
 Whether it stays readable once a project has many topics that are finished.
+
+## To try
+
+### Choose what to do next from the graph
+
+- Open: The page of a project that has topics, as a graph.
+- Do: Choose a topic that says "1 thing missing" or more, follow what is missing, and start an agent on something that can start.
+- Expect: What is missing makes sense, the agent starts on the right topic, and its card says what it does as it works.
+
+### Find a topic on the board
+
+- Open: The same page, as a board.
+- Do: Look for a topic you have in mind, from where you think it stands.
+- Expect: It is in the column you expected, or you see why it is not.

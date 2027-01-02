@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, ElementId, Hsla, PathBuilder, Pixels,
-    SharedString, Stateful, canvas, div, point, prelude::*, relative,
+    SharedString, Stateful, Window, canvas, div, point, prelude::*, relative,
 };
 use gypaete_client::SessionInfo;
 use gypaete_topics::layout::{CARD, LANE_HEAD, Stroke};
@@ -22,6 +22,7 @@ use super::topics::{
     Picture, agent_in_words, board_columns, facts_in_words, folded_in_words, goal_of,
     head_in_words, stage_in_words, state_in_words, summary_in_words, text_of, to_decide_in_words,
 };
+use super::tries::card_in_words;
 use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::marks::{self, MARK, Sign};
@@ -60,6 +61,8 @@ struct Notes {
     /// What the user has to decide on it: it is said rather than anything
     /// else, in gold.
     to_decide: HashMap<String, String>,
+    /// How many things there are to try, and how many of them were.
+    tried: HashMap<String, (usize, usize)>,
 }
 
 impl Notes {
@@ -67,6 +70,10 @@ impl Notes {
     fn of(&self, topic: &Standing) -> (State, String) {
         match self.to_decide.get(&topic.name) {
             Some(decision) => (State::Waiting, to_decide_in_words(decision)),
+            None if topic.state == State::Trial && self.tried.contains_key(&topic.name) => {
+                let (all, tried) = self.tried[&topic.name];
+                (State::Trial, card_in_words(all, tried))
+            }
             None => {
                 let doing = self.doing.get(&topic.name).map(String::as_str);
                 (topic.state, state_in_words(topic, doing))
@@ -289,6 +296,7 @@ impl Workspace {
         let notes = Notes {
             doing: self.doing_on_topics(project, told),
             to_decide: self.to_decide_on_topics(project),
+            tried: self.tried_on_topics(project, &picture.roadmap.topics),
         };
         let chosen = Self::chosen_topic(told, picture);
         let columns = board_columns(picture, told.topics.unfolded);
@@ -695,10 +703,11 @@ impl Workspace {
         told: &Told,
         picture: &Picture,
         look: Look,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let topic = Self::chosen_topic(told, picture)
-            .map(|at| self.topic_panel(project, told, picture, at, look, cx));
+            .map(|at| self.topic_panel(project, told, picture, at, look, window, cx));
         // Beside each other where there is room for both.
         div()
             .flex()
@@ -713,6 +722,7 @@ impl Workspace {
             )
     }
 
+    #[expect(clippy::too_many_arguments, reason = "all that a topic is drawn with")]
     fn topic_panel(
         &self,
         project: &str,
@@ -720,6 +730,7 @@ impl Workspace {
         picture: &Picture,
         at: usize,
         look: Look,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
@@ -730,7 +741,11 @@ impl Workspace {
         let ink = tone(state, false, false, look.moves, &colors).ink;
         let has_agent = self.agent_on_topic(project, told, &topic.name).is_some();
         let head = to_decide.map_or_else(
-            || head_in_words(topic, has_agent),
+            || {
+                let tries = self.head_of_tries(project, topic);
+                let tries = tries.filter(|_| topic.state == State::Trial);
+                tries.unwrap_or_else(|| head_in_words(topic, has_agent))
+            },
             |decision| to_decide_in_words(&decision),
         );
         let dim = |words: String| small(words).text_color(colors.dim);
@@ -753,7 +768,8 @@ impl Workspace {
             [] => "Nothing waits for it.".to_owned(),
             opens => format!("Opens the way to: {}.", titles(opens)),
         });
-        let steps = topic.topic.steps();
+        let more = Self::shows_more_of(told, topic);
+        let steps = if more { topic.topic.steps() } else { &[] };
         let count = (!steps.is_empty()).then(|| {
             let words = steps_in_words(topic.topic.done(), steps.len());
             div()
@@ -786,7 +802,7 @@ impl Workspace {
         let goal = goal.iter().enumerate();
         let goal =
             goal.map(|(index, block)| prose::block(9_000 + index, block, self.prose_inks(look)));
-        let text = text_of(topic);
+        let text = if more { text_of(topic) } else { Vec::new() };
         let text = text.iter().enumerate();
         let text =
             text.map(|(index, block)| prose::block(10_000 + index, block, self.prose_inks(look)));
@@ -822,6 +838,8 @@ impl Workspace {
             .children(without)
             .child(opens)
             .children(goal)
+            .children(self.tries_of(project, topic, look, window, cx))
+            .children(self.fold_of_topic(told, topic, look, cx))
             .children(count)
             .children(steps)
             .children(text)

@@ -14,7 +14,7 @@ use gypaete_client::{SessionInfo, TopicFiles};
 use gypaete_topics::first_request;
 use gypaete_topics::layout::{CARD, GUTTER, Layout, Way};
 use gypaete_topics::roadmap::{self, Known, Live, Roadmap, Standing, State};
-use gypaete_topics::{Kind, Stage};
+use gypaete_topics::{Kind, Stage, Topic, Try};
 
 use super::{SECTIONS, Section, Told};
 use crate::menu::{self, Action, Runs};
@@ -34,6 +34,9 @@ pub(super) struct Topics {
     pub(super) left_out: u64,
     /// The topic that is looked at, by name.
     chosen: Option<String>,
+    /// All that the one that is looked at says is shown, where what there
+    /// is to try comes first.
+    pub(super) more: bool,
     /// What is finished or put aside is shown too.
     pub(super) unfolded: bool,
     /// How far the graph, or the board, is scrolled sideways.
@@ -78,6 +81,28 @@ impl Topics {
     /// Whether the daemon said that there is none.
     pub(super) fn are_none(&self) -> bool {
         self.known.as_ref().is_some_and(Vec::is_empty) && self.left_out == 0
+    }
+
+    /// A topic as the page shows it: what the first branch made of it, or
+    /// main.
+    pub(super) fn shown(&self, name: &str) -> Option<&Topic> {
+        let mut known = self.known.iter().flatten();
+        let known = known.find(|topic| topic.name == name)?;
+        let branch = known.branches.first().map(|(_, topic)| topic);
+        branch.or(known.main.as_ref())
+    }
+
+    /// What there is to try, in main and on each branch, with the name of its
+    /// topic. `None` when not all is known.
+    pub(super) fn all_to_try(&self) -> Option<Vec<(&str, &Try)>> {
+        let known = self.known.as_ref().filter(|_| self.left_out == 0)?;
+        let tries = known.iter().flat_map(|known| {
+            let branches = known.branches.iter().map(|(_, topic)| topic);
+            let versions = known.main.iter().chain(branches);
+            let tries = versions.flat_map(|topic| topic.tries());
+            tries.map(|what| (known.name.as_str(), what))
+        });
+        Some(tries.collect())
     }
 
     /// The topic a branch works on, if it does on one.
@@ -410,6 +435,7 @@ impl Workspace {
         };
         if let Some(told) = self.projects.told.get_mut(&project) {
             told.topics.chosen = Some(name.to_owned());
+            told.topics.more = false;
             // What is said of it can be longer or shorter.
             told.remeasure(Section::Topic);
         }
@@ -688,6 +714,10 @@ impl Workspace {
         let picture = self.picture_of(project, told, self.room_of_topics())?;
         let topic = &picture.roadmap.topics[picture.roadmap.find(name)?];
         let doing = self.doing_on_topics(project, told);
+        let tried = self.tried_on_topics(project, &picture.roadmap.topics);
+        if let (State::Trial, Some((all, tried))) = (topic.state, tried.get(name)) {
+            return Some(super::tries::card_in_words(*all, *tried));
+        }
         Some(state_in_words(topic, doing.get(name).map(String::as_str)))
     }
 }

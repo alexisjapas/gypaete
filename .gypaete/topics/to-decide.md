@@ -24,3 +24,11 @@ and on that of each, and the pill above the list counts them.
 
 Whether agents write such a line, and write the answer down, without being
 reminded, and how two real computers do. The phone could show the same block.
+
+## To try
+
+### Answer something no agent waits for
+
+- Open: A project where "To decide" has a decision that is not the question of an agent.
+- Do: Open it, answer in words, and agree to start an agent if none is on it.
+- Expect: You could decide from what the page says, the agent writes your answer in the files, and the decision does not come back.

@@ -395,7 +395,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`conversations on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, what was found by trying what their topics have one try, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `leaks.json` | Whether leaks are looked for at all, before a merge or a push. Not there until a choice is made; they are then. Written beside itself and renamed. |
@@ -2659,6 +2659,26 @@ told, with 256 KiB of text. The reply says how many files and lines it left out,
 the page says so. Characters that do not show are taken out. Only the document of a
 decision that waits can be read by `ReadDecisionDocument`; it has to be there, in that
 repository, and nothing under a `.git` is one.
+
+What the owner has to try of a topic in trial is under a heading of its file, one
+more for each:
+
+```markdown
+## To try
+
+### Put the lamps out
+
+- Open: The register, at the berth 12.
+- Do: Turn the key.
+- Expect: The berth is dark, and the quay stays lit.
+```
+
+`gypaete topic try` writes one and takes it out. The daemon knows nothing of it: the
+window reads it in the files it is handed for the page, and keeps what the user found
+(`tried.rs`) by the text of each, so that another text is to be tried again. It is given
+as the answer to a decision that no file asks, all of a topic at once: the daemon holds
+it until the agent is at rest. What was found wrong is let go once an agent has it, and
+what works once no version of the file has it any more.
 
 ## Security model
 

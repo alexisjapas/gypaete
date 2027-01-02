@@ -22,3 +22,11 @@ that live with the code and that agents keep up to date.
 The page of a project shows them; it is a topic of its own,
 [project-page](project-page.md). The decision is in
 [ADR-0066](../../docs/adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md).
+
+## To try
+
+### Check that the topics are true
+
+- Open: The page of a project where agents worked for two weeks.
+- Do: Take three topics that moved, and compare the stage and the steps with what you know was done.
+- Expect: They are right, and nobody had to remind an agent.

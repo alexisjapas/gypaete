@@ -2,8 +2,8 @@
 //! own, in the order [`SECTIONS`](super::SECTIONS) gives.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, div, list,
-    prelude::*, relative,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
+    div, list, prelude::*, relative,
 };
 use gypaete_client::{Apart, BranchOverview, Overview, SessionInfo, Status};
 
@@ -135,7 +135,9 @@ impl Workspace {
             .child(
                 list(
                     told.rows.clone(),
-                    cx.processor(move |this, row: usize, _, cx| this.project_row(row, look, cx)),
+                    cx.processor(move |this, row: usize, window, cx| {
+                        this.project_row(row, look, window, cx)
+                    }),
                 )
                 .size_full(),
             )
@@ -143,7 +145,13 @@ impl Workspace {
     }
 
     /// One row of the page, in the middle of the room there is.
-    fn project_row(&self, row: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn project_row(
+        &self,
+        row: usize,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some((project, told)) = self
             .project_open()
             .and_then(|project| Some((project, self.projects.told.get(project)?)))
@@ -157,7 +165,7 @@ impl Workspace {
         };
         let drawn = match part {
             Part::Section(section) => self
-                .project_section(section, project, told, look, cx)
+                .project_section(section, project, told, look, window, cx)
                 // What parts it from what is above it.
                 .map(|drawn| {
                     let above = if look.compact { px(14.) } else { px(24.) };
@@ -194,6 +202,7 @@ impl Workspace {
         project: &str,
         told: &Told,
         look: Look,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         match section {
@@ -212,7 +221,7 @@ impl Workspace {
             }
             Section::Topic => {
                 let picture = self.picture_of(project, told, self.room_of_topics())?;
-                Some(self.project_topic(project, told, &picture, look, cx))
+                Some(self.project_topic(project, told, &picture, look, window, cx))
             }
             Section::Work => Some(self.project_work(project, told, look, cx)),
             Section::Activity if told.topics.are_there() => {

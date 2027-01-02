@@ -145,6 +145,9 @@ struct Starting {
     repository: String,
     choice: DecisionChoice,
     words: String,
+    /// What the agent is told, when it is not what an answer to a decision
+    /// says.
+    told: Option<String>,
     /// What the agent is asked: its session is known by it.
     request: String,
 }
@@ -679,6 +682,10 @@ impl Workspace {
         let Some(asking) = &self.decisions.asking else {
             return;
         };
+        // No file has it: what was tried is what the user says it is.
+        if asking.told.is_some() {
+            return;
+        }
         let mut naming = self.naming.iter();
         if !naming.any(|prompt| prompt.request == asking.request) {
             return;
@@ -704,6 +711,10 @@ impl Workspace {
         let Some(asking) = asking.filter(|asking| asking.request == request) else {
             return true;
         };
+        if asking.told.is_some() {
+            self.decisions.starting.push(asking);
+            return true;
+        }
         let now = self.find_decision(&asking.about);
         let waits = now.is_some_and(|(_, decision)| {
             decision.reads_as(&asking.decision)
@@ -977,8 +988,29 @@ impl Workspace {
         if choice == DecisionChoice::Words && words.is_empty() {
             return;
         }
+        self.give_to_agent(about, repository, decision, choice, words, None, window, cx);
+    }
+
+    /// Gives what the user says to the agent that is on its topic, or to one
+    /// that they are asked to start. `told` is what the agent is told, when
+    /// that is not what an answer to a decision says.
+    #[expect(clippy::too_many_arguments, reason = "all that an answer is made of")]
+    fn give_to_agent(
+        &mut self,
+        about: About,
+        repository: String,
+        decision: Decision,
+        choice: DecisionChoice,
+        words: String,
+        told: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(to) = self.agent_for(&about.project, &repository, &decision) {
-            let answer = self.answer_for(to, &decision, choice, &words);
+            let mut answer = self.answer_for(to, &decision, choice, &words);
+            if let Some(told) = told {
+                answer.told = told;
+            }
             window.focus(&self.focus_handle, cx);
             self.give_answer(about, answer, window, cx);
             return;
@@ -997,7 +1029,10 @@ impl Workspace {
             return;
         };
         let branch = self.branch_for(&repository, &decision);
-        let request = replies::request(&decision, choice, &words);
+        let request = match &told {
+            Some(told) => told.clone(),
+            None => replies::request(&decision, choice, &words),
+        };
         let prompt = WorktreePrompt::new(repository.clone(), runs, &branch).asking(request.clone());
         self.prompt = None;
         self.renaming = None;
@@ -1010,10 +1045,36 @@ impl Workspace {
             repository,
             choice,
             words,
+            told,
             request,
         });
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// The same for what no file asks, which is told as it is given here.
+    #[expect(clippy::too_many_arguments, reason = "all that an answer is made of")]
+    pub(super) fn give_or_start(
+        &mut self,
+        project: String,
+        decision: Decision,
+        choice: DecisionChoice,
+        words: String,
+        told: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let about = About::new(&project, &decision);
+        self.give_to_agent(
+            about,
+            project,
+            decision,
+            choice,
+            words,
+            Some(told),
+            window,
+            cx,
+        );
     }
 
     /// The branch an agent is started on for an answer: the one that has it,
@@ -1043,10 +1104,13 @@ impl Workspace {
             return;
         };
         let one = starting.remove(at);
-        let answer = AnswerDecision {
+        let mut answer = AnswerDecision {
             given: true,
             ..self.answer_for(info, &one.decision, one.choice, &one.words)
         };
+        if let Some(told) = one.told {
+            answer.told = told;
+        }
         self.give_answer(one.about, answer, window, cx);
     }
 
@@ -1084,6 +1148,10 @@ impl Workspace {
                             known.project != about.project
                                 || (known.key != about.key && known.key != answer.decision.document)
                         });
+                        if answer.given {
+                            let topic = &answer.decision;
+                            this.note_who_was_started_with_it(&about.project, topic);
+                        }
                         // Until the daemon lists it.
                         let decided = &mut this.questions.list.decided;
                         if !decided.iter().any(|known| known.id == id) {

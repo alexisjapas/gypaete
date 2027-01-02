@@ -763,12 +763,12 @@ fn about_topics(program: &str) -> String {
     let program = shell_word(program);
     format!(
         "This repository says what it works on, and how far each topic is, in the small files of \
-         `.gypaete/topics`, which its user follows as a graph. When your work is on one of them, \
+         `.gypaete/topics`, which its user follows as a graph. When your work is on one, \
          `{program} topic show <name>` says what is left; tick its steps and move its stage with \
-         `{program} topic`, in the same commits as the work, and only for what is really done. A \
-         decision important enough to ask the user, and that no `{program} ask` is open for, goes \
-         there with `{program} topic decide`, where they see it; take it out with `--undo` when \
-         you write the answer down."
+         `{program} topic`, in the same commits, and only for what is really done. A decision \
+         important enough to ask the user, without an open `{program} ask`, goes there with \
+         `{program} topic decide`; take it out with `--undo` when you write the answer down. When \
+         you move one to trial, write what its user has to try with `{program} topic try`."
     )
 }
 
@@ -1115,7 +1115,7 @@ mod tests {
         }
         // Each conversation pays for it.
         let words = about_questions("gypaete");
-        assert!(words.split_whitespace().count() <= 110, "{words}");
+        assert!(words.split_whitespace().count() <= 125, "{words}");
         // The details are not asked, and what is has a measure.
         for part in [
             "Decide details yourself",

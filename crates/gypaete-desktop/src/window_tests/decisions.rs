@@ -127,7 +127,7 @@ const ON_BERTHS: &str = "waits:decision:bookings: Can a boat book two berths?";
 
 /// An agent that shows the line Claude Code takes its requests on, always
 /// empty, and keeps what it is told beside its worktree.
-fn agent_that_listens(
+pub(super) fn agent_that_listens(
     harness: &mut Harness,
     repository: &str,
     branch: &str,
@@ -144,7 +144,7 @@ fn agent_that_listens(
 }
 
 /// What such an agent was told so far.
-fn told_to(harness: &mut Harness, repository: &str, worktree: &str) -> String {
+pub(super) fn told_to(harness: &mut Harness, repository: &str, worktree: &str) -> String {
     let path = path_of(harness, &Place::new(repository, worktree));
     let mut told = path.into_os_string();
     told.push(".told");
@@ -183,7 +183,7 @@ fn wait_for_step(harness: &mut Harness, question: u64, step: &QuestionStep) {
 
 /// Presses Enter until the request was read to its end and its agent is started.
 /// Returns how many times.
-fn read_and_start(harness: &mut Harness) -> usize {
+pub(super) fn read_and_start(harness: &mut Harness) -> usize {
     let mut times = 0;
     while harness.act_for(|window| window.naming.is_some()) {
         assert!(times < 50, "it is never read");

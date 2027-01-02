@@ -20,3 +20,17 @@ through a forge.
 
 A discussion on [distributed work](distributed-work.md), before anything more is
 built. See the [roadmap](../../docs/roadmap.md#4-remote-and-android).
+
+## To try
+
+### Have a merge reach the other computer
+
+- Open: The window on both computers, connected, with this project on each and nothing uncommitted in their main working trees.
+- Do: Merge a worktree on one of them, then look at the main branch on the other.
+- Expect: The other has the commit a moment later, without a push.
+
+### Join two main branches that parted
+
+- Open: The same two computers, disconnected from each other on the page "Computers".
+- Do: Merge something different on each, connect them again, and click "Join" on the line of the main branch, which says "parted".
+- Expect: The tests run first, then both main branches have both changes.

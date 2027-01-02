@@ -550,3 +550,75 @@ fn what_is_wrong_in_a_decision_is_said() {
         "{shipped:?}"
     );
 }
+
+#[test]
+fn what_there_is_to_try_is_read_and_changed() {
+    let text = "# Lamp\n\n- Stage: trial\n\nLight the quay.\n\n## Steps\n\n- [ ] Used\n\n\
+                ## To try\n\n### Light it\n\n- Open: The box,\n  with its key\n- **Do**: Turn it\n\
+                - Expect: Light\n\n### Put it out\n\nTurn it back.\n\n## Where it stands\n\nThere.\n";
+    let mut topic = Topic::read(text);
+    let light = Try {
+        title: "Light it".to_owned(),
+        open: "The box, with its key".to_owned(),
+        act: "Turn it".to_owned(),
+        expect: "Light".to_owned(),
+    };
+    assert_eq!(topic.tries().len(), 2);
+    assert_eq!(topic.tries()[0], light);
+    assert_eq!(topic.tries()[1].act, "Turn it back.");
+    // It is told apart from the rest, and what it lacks is said.
+    assert_eq!(topic.rest(), "## Where it stands\n\nThere.");
+    let wrong: Vec<Option<usize>> = topic.problems().iter().map(|it| it.line).collect();
+    assert_eq!(wrong, [Some(20)]);
+
+    // The same title is written again in its place, another one after.
+    let out = Try {
+        title: "Put it  out".to_owned(),
+        act: "Turn it back".to_owned(),
+        expect: "No light".to_owned(),
+        ..Try::default()
+    };
+    topic.add_try(&out);
+    assert!(topic.problems().is_empty(), "{:?}", topic.problems());
+    assert!(topic.text().ends_with(
+        "- Expect: Light\n\n### Put it out\n\n- Do: Turn it back\n- Expect: No light\n\n\
+         ## Where it stands\n\nThere.\n"
+    ));
+    assert_eq!(topic.remove_try(3), None);
+    assert_eq!(topic.remove_try(1), Some(light));
+    assert!(topic.remove_try(1).is_some());
+    assert!(
+        topic
+            .text()
+            .ends_with("- [ ] Used\n\n## Where it stands\n\nThere.\n")
+    );
+}
+
+#[test]
+fn the_first_thing_to_try_brings_its_heading() {
+    let text = "# Lamp\n\n- Stage: trial\n\nLight the quay.\n";
+    let mut topic = Topic::read(text);
+    let one = |title: &str| Try {
+        title: title.to_owned(),
+        act: "Turn it".to_owned(),
+        expect: "Light".to_owned(),
+        ..Try::default()
+    };
+    topic.add_try(&one("One"));
+    topic.add_try(&one("Two"));
+    assert_eq!(
+        topic.text(),
+        format!(
+            "{text}\n## To try\n\n### One\n\n- Do: Turn it\n- Expect: Light\n\n\
+             ### Two\n\n- Do: Turn it\n- Expect: Light\n"
+        )
+    );
+    assert_eq!(topic.rest(), "");
+    topic.remove_try(2);
+    topic.remove_try(1);
+    assert_eq!(topic.text(), text);
+    // Words that are no such list are text as any other.
+    let plain = Topic::read(format!("{text}\n## To try\n\nAll of it.\n"));
+    assert!(plain.tries().is_empty());
+    assert_eq!(plain.rest(), "## To try\n\nAll of it.");
+}

@@ -193,6 +193,16 @@ by side.
   card, on the graph and on the board. It stops when the agent waits for you or is
   done. With the animations off in the settings, the border is a stronger blue
   instead, and still.
+- **What you have to try.** A topic that is in trial begins with what there is to
+  try: what to open, what to do and what should happen. Its card says how many
+  of them you tried. Under each, "It works", or "Something is wrong" with your
+  words; "Undo" takes it back. What you found is kept by this window, also when
+  you close it, and nobody is told until you choose "Give this to an agent": all
+  of that topic then goes to the agent that is on it, once it is at rest, or to
+  one you agree to start, after reading what it is asked. It takes out what
+  works, corrects the rest and has you try that again. The steps and the rest of
+  the text are folded under it. A topic that does not say what to try is shown
+  as any other.
 - **What is set up in a project.** "Setup", at the top right of its page, has a
   line for each thing a project can have to be worked on with agents: a copy
   online, instructions for the agents, a check before a merge, versions. None
@@ -309,7 +319,8 @@ as public as the repository. A topic can have a theme and need other topics. The
 page of the project shows them, those of the main working tree with what each
 branch made of its own, and an agent that starts there is told to keep them up to
 date. A topic also says what you have to decide on it, with `gypaete topic decide`
-([below](#what-you-have-to-decide)).
+([below](#what-you-have-to-decide)). Once it is in
+trial, it says what you have to try, with `gypaete topic try`.
 
 **What is left behind.** An agent you started without Gypaete does not say that
 it is done, and its worktree stays. The list says what is left there, whoever
