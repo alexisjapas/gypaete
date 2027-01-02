@@ -484,9 +484,10 @@ have the command line alone first.
   prompt, answering a permission request.
   Built: the application, paired by a QR code
   ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)),
-  which opens on what waits, answers questions and permissions, and merges what
-  was reviewed. Tried on an emulator, not yet on a real phone. Left: a use of it
-  away from home, and a build that Nix reproduces.
+  which opens on what waits, shows the conversations and the terminals of the
+  agents, answers what they ask, and merges what was reviewed. Nix builds it from
+  pinned sources. Tried on an emulator, not yet on a real phone. Left: a use of
+  it away from home.
 - The daemon running on a VPS.
 
 **Exit criterion:** you unblock a waiting agent from your phone, away from your
