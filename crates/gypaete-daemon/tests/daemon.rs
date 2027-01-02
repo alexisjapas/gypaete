@@ -9581,8 +9581,11 @@ impl Reaching for ReachingDaemon {
                     }
                     ServerMessage::Event(ServerEvent::SessionAdded(info)) => {
                         if !info.agent.is_empty() {
-                            told(FromComputer::Started);
+                            told(FromComputer::Agents);
                         }
+                    }
+                    ServerMessage::Event(ServerEvent::SessionRemoved(_)) => {
+                        told(FromComputer::Agents);
                     }
                     // What a daemon that subscribed is told besides.
                     ServerMessage::Event(_) => {}

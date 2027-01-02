@@ -159,7 +159,7 @@ pub(crate) enum Event {
         repository: String,
         looked: Box<Looked>,
     },
-    /// An agent appeared on a paired computer, or may have.
+    /// An agent appeared on a paired computer or is gone from it, or may have.
     AgentsElsewhere,
     /// A thread asks what runs, before it removes a worktree.
     Running {

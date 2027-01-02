@@ -53,13 +53,10 @@ impl Reaching for Reached {
         &self,
         told: Box<dyn Fn(FromComputer) + Send + Sync>,
     ) -> Result<Box<dyn Following>, String> {
-        let on_event = move |event| match event {
-            ClientEvent::MainsChanged(mains) => told(FromComputer::Mains(mains)),
-            ClientEvent::SessionAdded(session) if !session.agent.is_empty() => {
-                told(FromComputer::Started);
+        let on_event = move |event| {
+            if let Some(what) = worth_telling(event) {
+                told(what);
             }
-            ClientEvent::Disconnected => told(FromComputer::Gone),
-            _ => {}
         };
         let client = self.0.wait(&SOFTWARE, on_event).map_err(explain)?;
         Ok(Box::new(Connected(client)))
@@ -67,6 +64,20 @@ impl Reaching for Reached {
 
     fn give_up(&self) {
         self.0.give_up();
+    }
+}
+
+/// What the daemon here is told of what happens on another computer.
+fn worth_telling(event: ClientEvent) -> Option<FromComputer> {
+    match event {
+        ClientEvent::MainsChanged(mains) => Some(FromComputer::Mains(mains)),
+        ClientEvent::SessionAdded(session) => {
+            (!session.agent.is_empty()).then_some(FromComputer::Agents)
+        }
+        // Whether it had an agent is not said of one that is gone.
+        ClientEvent::SessionRemoved(_) => Some(FromComputer::Agents),
+        ClientEvent::Disconnected => Some(FromComputer::Gone),
+        _ => None,
     }
 }
 
@@ -125,6 +136,15 @@ mod tests {
     use gypaete_client::ComputerStatus;
 
     use super::*;
+
+    #[test]
+    fn an_agent_that_comes_or_goes_there_is_told() {
+        let gone = ClientEvent::SessionRemoved(gypaete_client::SessionId::new("3"));
+        assert_eq!(worth_telling(gone), Some(FromComputer::Agents));
+        let lost = ClientEvent::Disconnected;
+        assert_eq!(worth_telling(lost), Some(FromComputer::Gone));
+        assert_eq!(worth_telling(ClientEvent::WorktreesChanged), None);
+    }
 
     #[test]
     fn a_computer_the_user_wants_no_connection_with_is_closed() {

@@ -39,8 +39,9 @@ pub struct PairedComputer {
 pub enum FromComputer {
     /// Where all its main branches are now.
     Mains(Vec<MainBranch>),
-    /// An agent appeared there: told once [`Following::watch`] was asked.
-    Started,
+    /// An agent appeared there, or a session was closed: told once
+    /// [`Following::watch`] was asked.
+    Agents,
     /// The connection to it is lost.
     Gone,
 }
@@ -69,7 +70,7 @@ pub trait Following: Send {
     /// the name it has there.
     fn place(&self, repository: &str) -> Result<(Vec<SessionInfo>, Vec<WorktreeInfo>), String>;
 
-    /// Has it tell when an agent appears there, from now on.
+    /// Has it tell when an agent appears there or goes, from now on.
     fn watch(&self) -> Result<(), String>;
 }
 
@@ -105,8 +106,8 @@ pub(crate) enum Word {
     /// Who is at work there on the repository that is at this path here.
     /// Whoever waits is hung up on when that cannot be told.
     Who(PathBuf, SyncSender<Place>),
-    /// Have it tell when an agent appears there, now and each time it is
-    /// connected again.
+    /// Have it tell when an agent appears there or goes, now and each time it
+    /// is connected again.
     Watch,
     /// The user wants no connection with it for now, or no link runs.
     Closed,
@@ -329,7 +330,7 @@ impl Follower {
                 batch.look = true;
                 batch.told = true;
             }
-            Word::Told(_, FromComputer::Started) => {
+            Word::Told(_, FromComputer::Agents) => {
                 let _ = self.events.send(Event::AgentsElsewhere);
             }
             Word::Told(_, FromComputer::Gone) => batch.reach |= self.lose(),
@@ -426,8 +427,8 @@ impl Follower {
         }
     }
 
-    /// Has it tell when an agent appears there, if that is wanted and it is
-    /// connected. Some may have appeared before.
+    /// Has it tell when an agent appears there or goes, if that is wanted and
+    /// it is connected. Some may have before.
     fn watch(&self) {
         let Some(following) = self.following.as_ref().filter(|_| self.watches) else {
             return;

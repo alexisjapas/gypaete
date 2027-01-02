@@ -32,7 +32,7 @@ pub(super) struct Mains {
     /// The requests it answers, and those that came since it began.
     asked: Vec<Request>,
     waiting: Vec<Request>,
-    /// The other computers tell when an agent appears there.
+    /// The other computers tell when an agent appears there or goes.
     watching: bool,
 }
 
@@ -63,7 +63,7 @@ impl Mains {
         Asker(self.followers.values().map(words).collect())
     }
 
-    /// Has the other computers tell when an agent appears there. It is only
+    /// Has the other computers tell when an agent appears there or goes. It is only
     /// asked once something here depends on it: what they tell crosses the
     /// network each time one of their sessions changes.
     pub(super) fn watch_agents(&mut self) {
