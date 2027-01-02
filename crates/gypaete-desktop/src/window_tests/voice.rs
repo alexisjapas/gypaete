@@ -295,6 +295,19 @@ fn a_dictated_message_says_so_and_a_corrected_one_is_learned_from() {
     assert_eq!(learned["wrote"], "un or tri");
     assert_eq!(learned["sent"], "un worktree");
     assert!(learned["directory"].is_string(), "{learned}");
+
+    // Erased, it is as if it had not been dictated.
+    dictate(&mut harness);
+    for _ in 0.."un or tri".len() {
+        harness.press("backspace");
+    }
+    harness.press("c o m m i t enter");
+    let told = sent(&mut harness, "commit");
+    let mut typed = told.iter().map(Value::to_string);
+    assert!(typed.all(|told| !told.contains("commit") || !told.contains("Dictated")));
+    std::thread::sleep(Duration::from_millis(200));
+    let text = std::fs::read_to_string(harness.of_the_voice("learned")).expect("learned");
+    assert_eq!(text.matches("wrote").count(), 1, "{text}");
 }
 
 #[test]

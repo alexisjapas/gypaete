@@ -172,7 +172,7 @@ pub(crate) fn words(text: &str) -> Vec<String> {
 
 /// How many words are to be changed, added or taken out of `wrote` for it to
 /// be `said`.
-fn distance(said: &[String], wrote: &[String]) -> usize {
+pub(crate) fn distance<T: PartialEq>(said: &[T], wrote: &[T]) -> usize {
     let mut row: Vec<usize> = (0..=wrote.len()).collect();
     for (i, word) in said.iter().enumerate() {
         let mut corner = row[0];

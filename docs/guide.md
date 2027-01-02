@@ -996,11 +996,12 @@ and is not kept unless you ask for it with `gypaete voice keep`, below.
 - **Your corrections are learned.** When you put a word of code right in the box
   of a conversation before you send it, such as "worktree" for "or tri", it is
   written right the next time. Only words of code are learned: the usual ones,
-  what looks like code, and the names of the directories of the project. Put
-  the word back once, and it is forgotten. The pairs are kept on this computer,
-  without the sentences they were in, and are under "Corrections" in
-  "Settings", where a right click forgets one or all of them. What is heard in
-  another way is learned apart.
+  what looks like code, and the names of the directories of the project. What
+  you put in its place has to look like what was heard: "push" for "commit"
+  is a change of mind, and is not learned. Put the word back once, and it is
+  forgotten. The pairs are kept on this computer, without the sentences they
+  were in, and are under "Corrections" in "Settings", where a right click
+  forgets one or all of them. What is heard in another way is learned apart.
 - **Language** is that of your desktop until you choose another one, or have the
   model find it.
 

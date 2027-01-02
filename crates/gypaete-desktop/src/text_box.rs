@@ -335,6 +335,10 @@ impl TextBox {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.column = None;
+        if self.text.text.is_empty() {
+            // What is written next is something else.
+            self.heard = Heard::default();
+        }
         cx.emit(TextBoxEvent::Changed);
         cx.notify();
     }

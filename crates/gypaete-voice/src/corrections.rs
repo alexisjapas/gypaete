@@ -3,7 +3,8 @@
 //! nothing of the voice nor of the sentences they were in.
 //!
 //! Only words of code are learned. A list that learned everything put other
-//! sentences wrong when it was measured: "mais" had become "mets" in one.
+//! sentences wrong when it was measured: "mais" had become "mets" in one. And
+//! only what sounds alike: who writes "push" for "commit" changed their mind.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,6 +12,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::measure::distance;
 use crate::store::write_private;
 
 /// The most words on a side of a pair: more is another sentence.
@@ -24,6 +26,7 @@ const COMMON: &str = "a à ai as au aux avec c ce ces ça d dans de des du en es
                       j je l la le les leur lui m ma mais me mes moi mon n ne nous on ont ou où \
                       par pas pour qu que qui s sa se ses si son sont sur t ta te tes toi ton tu \
                       un une vous y i you he she it we they the an and or of to in on at is are \
+                      cet cette ceux tout tous fait fais \
                       be for with this that not no my your do does did has have was were";
 
 /// What was written wrong, in small letters, and what was said.
@@ -97,7 +100,11 @@ impl Corrections {
                 wrong: small(&wrong),
                 right,
             };
-            if !is_common(&pair.wrong) && is_code(&pair.right, code) && !pairs.contains(&pair) {
+            let misheard = !is_common(&pair.wrong)
+                && !is_code(&wrong, code)
+                && is_code(&pair.right, code)
+                && is_like(&pair.wrong, &pair.right);
+            if misheard && !pairs.contains(&pair) {
                 pairs.retain(|known| known.wrong != pair.wrong);
                 pairs.push(pair.clone());
                 new.push(pair);
@@ -197,6 +204,32 @@ fn is_code(text: &str, code: &BTreeSet<String>) -> bool {
             let word = &text[place.clone()];
             looks(word) || code.contains(&word.to_lowercase())
         })
+}
+
+/// Whether one can be heard for the other, by their letters: at least half of
+/// them are the same, in the same order. Of 36 that models had heard wrong, 30
+/// were, as "or tri" for "worktree"; of 28 words one could have changed for
+/// another, 5 were.
+fn is_like(wrong: &str, right: &str) -> bool {
+    let letters = |text: &str| -> Vec<char> {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).map(plain).collect()
+    };
+    let (wrong, right) = (letters(wrong), letters(right));
+    distance(&wrong, &right) * 2 <= wrong.len().max(right.len())
+}
+
+/// A letter without its accent.
+fn plain(letter: char) -> char {
+    match letter {
+        'à' | 'â' | 'ä' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'î' | 'ï' => 'i',
+        'ô' | 'ö' => 'o',
+        'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        other => other,
+    }
 }
 
 fn is_common(words: &str) -> bool {
@@ -325,9 +358,9 @@ mod tests {
         // The same again is nothing new, and another one takes its place.
         let again = known.learn("or tri", "worktree", &code()).expect("kept");
         assert!(again.is_empty());
-        known.learn("or tri", "commit", &code()).expect("kept");
+        known.learn("or tri", "WorkTree", &code()).expect("kept");
         assert_eq!(known.all().len(), 2);
-        assert_eq!(put_right("or tri", &known.all()), "commit");
+        assert_eq!(put_right("or tri", &known.all()), "WorkTree");
 
         // It is of its user only, and is forgotten as they like.
         use std::os::unix::fs::PermissionsExt as _;
@@ -360,6 +393,39 @@ mod tests {
             assert_eq!(learned, [], "{wrote} -> {sent}");
         }
         assert!(!known.file.exists());
+        clean(&known);
+    }
+
+    #[test]
+    fn a_change_of_mind_is_not_learned() {
+        let known = corrections("mind");
+        let words = [
+            "commit", "push", "pull", "merge", "rebase", "worktree", "crate",
+        ];
+        let code = words_of_code(&words.map(str::to_owned), None);
+        for (wrote, sent) in [
+            // One word of code for another, those that sound alike too.
+            ("fais un commit", "fais un push"),
+            ("fais un push", "fais un pull"),
+            ("merge la branche", "rebase la branche"),
+            // A word that is heard as nothing of the sort.
+            ("lance le test", "lance le commit"),
+            ("ouvre la branche", "ouvre la worktree"),
+            ("Oui, vas-y", "commit"),
+        ] {
+            let learned = known.learn(wrote, sent, &code).expect("nothing to keep");
+            assert_eq!(learned, [], "{wrote} -> {sent}");
+        }
+        for (wrong, right) in [
+            ("hors-tri", "worktree"),
+            ("poule", "pull"),
+            ("commis", "commit"),
+            ("ribais", "rebase"),
+            ("crête", "crate"),
+        ] {
+            let learned = known.learn(wrong, right, &code).expect("kept");
+            assert_eq!(learned.len(), 1, "{wrong} -> {right}");
+        }
         clean(&known);
     }
 
