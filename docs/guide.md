@@ -163,6 +163,13 @@ by side.
   which model and which effort they all run with, and each gets an agent in a
   worktree of its own, while you stay on the page. On an idea, the agent is asked
   to put to you what there is to decide before it builds anything.
+  Meanwhile an agent that can write nothing looks at which files each topic would
+  change, in a tab "Foresees" of the main working tree. Once it has said so, those
+  that should merge without a conflict are ticked, unless you ticked something
+  yourself: a button then ticks them. Under each topic is what it shares files
+  with, among those that are ticked or at work. You do not have to wait for it, and
+  it is asked again only once the main branch moved or a topic is new. It needs
+  Claude Code, and uses your subscription.
 - **Auto-mode**, beside it, goes through topics without you. You tick them,
   those that need another one included, choose one batch or to keep going, and
   how many topics a batch has at most, from one to nine: that number is kept for

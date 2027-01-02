@@ -21,6 +21,9 @@ message AutoRequest {
     uint32 most = 4;
     // What one that is over came to was read.
     DismissAuto dismiss = 5;
+    // Which of these topics should merge without a conflict is to be said in
+    // `Auto.foresight`. Nothing is started on them.
+    ForeseeTopics foresee = 6;
   }
 }
 
@@ -43,6 +46,15 @@ message StopAuto {
 
 message DismissAuto {}
 
+message ForeseeTopics {
+  // By name, those that matter most first.
+  repeated string topics = 1;
+  // What the session that foresees is given.
+  StartSession start = 2;
+  // Chosen by the client, which finds it again in `Foresight.marks`.
+  uint64 mark = 3;
+}
+
 // What the agent of the session this is from foresees of the topics it was
 // asked about. Reply: `Note`.
 message Foreseen {
@@ -62,6 +74,32 @@ message Auto {
   uint32 most = 1;
   // Absent when none runs, and once what it came to was read.
   AutoRun run = 2;
+  // Absent when nothing was asked of this daemon.
+  Foresight foresight = 3;
+}
+
+// Which topics should merge without a conflict, for those the user starts
+// together.
+message Foresight {
+  message Topic {
+    string name = 1;
+    // It is of the largest set where no two change a same file, ideas left
+    // out.
+    bool together = 2;
+    // The files it would change cannot be told.
+    bool unknown = 3;
+    // Work that is under way changes some of the same files.
+    bool taken = 4;
+    // The others that would change some of the same files, by name.
+    repeated string shares_with = 5;
+  }
+  // The requests it is the answer to, the last ones only.
+  repeated uint64 marks = 1;
+  // It is being looked for: nothing else is said yet.
+  bool looking = 2;
+  // Why it cannot be told; empty otherwise.
+  string failure = 3;
+  repeated Topic topics = 4;
 }
 
 message AutoRun {

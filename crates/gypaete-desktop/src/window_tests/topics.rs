@@ -607,6 +607,64 @@ fn several_topics_are_started_at_once() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_should_merge_without_a_conflict_is_ticked_first() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "fix", "# Fix it\n\n- Stage: development\n");
+    write_topic(&app, "look", "# A look\n\n- Stage: design\n");
+    write_topic(&app, "maybe", "# Perhaps\n\n- Stage: idea\n");
+    write_topic(&app, "wheel", "# The wheel\n\n- Stage: design\n");
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "fix");
+    let ticked = |window: &Workspace| match &window.said {
+        Some(Said::Several(several)) => several.names(),
+        _ => Vec::new(),
+    };
+
+    // Until it is known, as many as there can be.
+    harness.click_on("topics-several");
+    harness.wait_for_window("an agent looks at it", |window| {
+        window.sessions.iter().any(|tab| tab.name == "Foresees")
+    });
+    assert_eq!(harness.act_for(ticked).len(), 3);
+    show(&mut harness, "topics-several-looking", WIDE_AND_NARROW);
+
+    let foresees = harness.act_for(|window| {
+        let mut tabs = window.sessions.iter();
+        let tab = tabs.find(|tab| tab.name == "Foresees").expect("there");
+        tab.id.clone()
+    });
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect");
+    let said = [
+        ("fix", ["src/list.rs", "src/keys.rs"]),
+        ("look", ["src/look.rs", "src/theme.rs"]),
+        ("maybe", ["src/look.rs", "src/voice.rs"]),
+        ("wheel", ["src/list.rs", "src/wheel.rs"]),
+    ];
+    let said = said.map(|(name, files)| gypaete_client::ForeseenTopic {
+        name: name.to_owned(),
+        files: Some(files.map(str::to_owned).to_vec()),
+    });
+    client.foreseen(&foresees, said.to_vec()).expect("taken");
+    harness.wait_for_window("those that share no file are ticked", move |window| {
+        ticked(window).len() == 2
+    });
+    let is = harness.act_for(ticked);
+    assert!(is.contains(&"look".to_owned()) && !is.contains(&"maybe".to_owned()));
+    show(&mut harness, "topics-several-known", WIDE_AND_NARROW);
+
+    // The user can tick otherwise, and come back to it.
+    harness.click_on("start:maybe");
+    show(&mut harness, "topics-several-otherwise", WIDE_AND_NARROW);
+    harness.click_on("tick-together");
+    assert_eq!(harness.act_for(ticked), is);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn topics_that_are_started_follow_the_choice_of_a_conversation() {
     let mut harness = Harness::start("printf one; cat");
     let app = start(&mut harness);

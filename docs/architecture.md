@@ -2326,6 +2326,14 @@ thread. What to run them with goes as the `choice` of `CreateSession`, without a
 proposal: the daemon then starts that agent on the message that is its only
 argument. A daemon from before that starts it with its usual model. A topic whose
 worktree has an agent is not offered, be it one that has not said anything yet.
+When it opens it asks the daemon which of them should merge without a conflict
+(`AutoRequest::Foresee`), as ADR-0070 has it. The daemon
+(`registry/auto/foresight.rs`) plans and groups them as it does for a batch of
+auto-mode, with the same agent that only reads, and starts nothing on them. The
+answer is `Auto.foresight` of the main working tree, and carries the mark that the
+window gave its request. It is kept in memory, and is of use until the main branch
+moves or a topic it was not asked about comes; what work under way changed is
+looked at each time.
 "Auto-mode" (`workspace/project/auto.rs`) uses the same dialog, and the strip
 above the topics shows `WorktreeInfo.auto` of the main working tree, which is
 all the window knows of it.
@@ -2897,9 +2905,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   of `gypaete ask` in the panel, as they were.
 - In a folder Claude Code was never started in, it first asks whether to trust
   it, and no hook says so: auto-mode stays at the step where it foresees until
-  that is answered in the tab "Foresees".
-- "Start several" does not tick first what should merge without a conflict, as
-  ADR-0070 has it: nothing is foreseen there.
+  that is answered in the tab "Foresees". "Start several" says that an agent
+  looks at it until then, and can be used meanwhile.
+- A session "Foresees" that "Start several" had started when the daemon was
+  replaced stays open, and what it says is refused.
 - Worktrees merged together were tried with the real Claude Code on a
   throwaway repository only, not by clicks in a window. The folder apart is
   built from nothing each time.
