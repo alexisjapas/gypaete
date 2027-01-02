@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use gypaete_client::{Client, CreateSession, InWorktree, PairingNews, RuntimeDir};
 use gypaete_phone::{
-    Answer, ComputerState, Mark, Now, PairingStep, PairingWatcher, Phone, PhoneKey, Screen,
-    ScreenWatcher, Wait, Watcher,
+    Answer, AskedWhat, Chosen, ComputerState, Ending, LineKind, Mark, Now, PairingStep,
+    PairingWatcher, Phone, PhoneKey, Screen, ScreenWatcher, StepMark, Talk, TalkRow, Talked, Wait,
+    Watcher,
 };
 use gypaete_term::GridSize;
 
@@ -240,10 +241,7 @@ impl Setup {
 
     fn open(&self, session: &str) -> (Arc<Screen>, mpsc::Receiver<()>) {
         let (sender, changed) = mpsc::channel();
-        let screen = self
-            .phone
-            .open(session.to_owned(), Arc::new(Told(sender)))
-            .expect("its terminal");
+        let screen = self.phone.open(session.to_owned(), Arc::new(Told(sender)));
         screen.resize(50, 20, 10, 20);
         (screen, changed)
     }
@@ -431,4 +429,235 @@ fn a_worktree_that_nobody_reviewed_is_shown_ready_and_not_merged_from_the_phone(
         "{refused}"
     );
     assert!(!root.join("b").exists());
+}
+
+/// A stand-in for Claude Code without its terminal. Told "write", it asks to
+/// write a long file; told "ask", it asks a question; told anything else, it
+/// says it again.
+const TALKER: &str = r##"#!/bin/sh
+say() {
+  echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}'
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"'"$1"'"}]}}'
+}
+uses() {
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-opus-5-6","content":[{"type":"tool_use","id":"'$1'","name":"'$2'","input":'"$3"'}]}}'
+  echo '{"type":"control_request","request_id":"'$1'","request":{"subtype":"can_use_tool","tool_name":"'$2'","input":'"$3"',"tool_use_id":"'$1'"}}'
+}
+ends() {
+  echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":3000,"terminal_reason":"completed","result":""}'
+}
+while read -r line; do
+  case $line in
+    *'"subtype":"initialize"'*)
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"gypaete-1","response":{"commands":[],"models":[]}}}';;
+    *'"control_response"'*'"behavior":"allow"'*'"chosen'*|*'"control_response"'*'Blue'*)
+      say "Blue it is"; ends;;
+    *'"control_response"'*'"behavior":"allow"'*) say "Written"; ends;;
+    *'"control_response"'*) say "Not written"; ends;;
+    *'"type":"user"'*)
+      uuid=${line##*'"uuid":"'}; uuid=${uuid%%'"'*}
+      echo '{"type":"command_lifecycle","command_uuid":"'$uuid'","state":"started"}'
+      case $line in
+        *'"write"'*)
+          content=$(seq 1 400 | sed 's/^/line /' | tr '\n' '|' | sed 's/|/\\n/g')
+          uses w$((n=n+1)) Write '{"file_path":"/long.txt","content":"'"$content"'"}';;
+        *'"ask"'*)
+          uses q$((n=n+1)) AskUserQuestion '{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cold"}]}]}';;
+        *) say "I **heard** you"; ends;;
+      esac;;
+  esac
+done
+"##;
+
+/// A conversation as the phone has it on its screen: changed by what is
+/// drawn, and by nothing else.
+struct Shown {
+    talk: Arc<Talk>,
+    changed: mpsc::Receiver<()>,
+    rows: Vec<TalkRow>,
+}
+
+impl Shown {
+    #[track_caller]
+    fn until<T>(&mut self, what: &str, found: impl Fn(&[TalkRow], &Talked) -> Option<T>) -> T {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(mut drawn) = self.talk.draw() {
+                let from = drawn.from as usize;
+                let rows = std::mem::take(&mut drawn.rows);
+                self.rows.splice(from..from + drawn.replaced as usize, rows);
+                if let Some(found) = found(&self.rows, &drawn) {
+                    return found;
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                self.changed.recv_timeout(left).is_ok(),
+                "never shown: {what}: {:#?}",
+                self.rows
+            );
+        }
+    }
+
+    #[track_caller]
+    fn until_it_says(&mut self, words: &str) {
+        self.until(words, |rows, now| {
+            let says = |row: &TalkRow| matches!(row, TalkRow::Words { text, .. } if text == words);
+            (rows.iter().any(says) && now.since == 0).then_some(())
+        });
+    }
+}
+
+#[test]
+fn an_agent_without_its_terminal_is_read_answered_and_told_from_the_phone() {
+    let setup = Setup::new("talk");
+    let here = setup.computer.client();
+    let agent = setup.computer.root.join("claude");
+    fs::write(&agent, TALKER).expect("the stand-in");
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).expect("it runs");
+    here.create_session(CreateSession {
+        program: agent.display().to_string(),
+        cwd: "/".to_owned(),
+        size: GridSize::new(80, 24),
+        conversation: true,
+        trusted: true,
+        ..CreateSession::default()
+    })
+    .expect("a session");
+    let session = setup.shows("the session", |now| {
+        let project = now.projects.iter().find(|one| one.name == "Terminals")?;
+        project.places.first()?.sessions.first().cloned()
+    });
+    assert!(session.talks);
+
+    let (sender, changed) = mpsc::channel();
+    let mut shown = Shown {
+        talk: setup.phone.talk(session.id, Arc::new(Told(sender))),
+        changed,
+        rows: Vec::new(),
+    };
+    shown.until("it is there", |_, now| now.ready.then_some(()));
+    shown.talk.say("hello\n".to_owned()).expect("said");
+    shown.until_it_says("I **heard** you");
+    assert!(matches!(&shown.rows[0], TalkRow::Said { text, .. } if text == "hello"));
+    let last = shown.until("the end of the turn", |rows, _| match rows.last()? {
+        TalkRow::Ended { how, words, .. } => Some((*how, words.clone())),
+        _ => None,
+    });
+    assert_eq!(last, (Ending::Done, "Done".to_owned()));
+
+    // What is to be allowed is long: not before all of it was read.
+    shown.talk.say("write".to_owned()).expect("said");
+    let asked = shown.until("a file to write", |_, now| now.asked.clone());
+    assert_eq!(asked.question, "Change this file?");
+    let AskedWhat::Step { step } = asked.what else {
+        panic!("a step: {asked:?}");
+    };
+    assert_eq!(step.file, "long.txt");
+    assert!(step.lines.len() < 400 && step.left.contains("lines are missing"));
+    let refused = shown.talk.allow(asked.id.clone()).expect_err("not whole");
+    assert!(refused.to_string().contains("read it first"), "{refused}");
+    let whole = shown.talk.read_asked(asked.id.clone()).expect("the rest");
+    assert_eq!((whole.lines.len(), whole.left.as_str()), (400, ""));
+    let last = &whole.lines[399];
+    assert_eq!((last.kind, last.number), (LineKind::Added, 400));
+    assert_eq!(last.text, "line 400");
+    shown.talk.allow(asked.id.clone()).expect("allowed");
+    shown.until_it_says("Written");
+    // Once: the same answer is not for what is asked next.
+    let late = shown.talk.allow(asked.id).expect_err("no longer asked");
+    assert!(late.to_string().contains("answered already"), "{late}");
+
+    shown.talk.say("write".to_owned()).expect("said");
+    let asked = shown.until("another file", |_, now| now.asked.clone());
+    assert!(shown.talk.allow(asked.id.clone()).is_err());
+    let instead = "Not there".to_owned();
+    shown.talk.refuse(asked.id, instead).expect("refused");
+    shown.until_it_says("Not written");
+    shown.until("the step that was not done", |rows, _| {
+        let mut steps = rows.iter().filter_map(|row| match row {
+            TalkRow::Steps { steps, .. } => steps.last(),
+            _ => None,
+        });
+        let last = steps.next_back()?;
+        matches!(last.state, StepMark::Refused | StepMark::Failed).then_some(())
+    });
+
+    shown.talk.say("ask".to_owned()).expect("said");
+    let asked = shown.until("a question", |_, now| now.asked.clone());
+    let AskedWhat::Questions { questions } = &asked.what else {
+        panic!("questions: {asked:?}");
+    };
+    assert_eq!(questions[0].question, "Which color?");
+    assert_eq!(questions[0].choices[1].label, "Blue");
+    assert!(shown.talk.allow(asked.id.clone()).is_err());
+    let blue = Chosen {
+        labels: vec!["Blue".to_owned()],
+        words: String::new(),
+    };
+    shown.talk.answer(asked.id, vec![blue]).expect("answered");
+    shown.until_it_says("Blue it is");
+
+    // Out of sight and back: what was shown stays, and goes on.
+    let before = shown.rows.clone();
+    setup.phone.rest(true);
+    setup.shows("the computer is let go of", |now| {
+        (!matches!(now.computers[0].state, ComputerState::Connected { .. })).then_some(())
+    });
+    setup.phone.rest(false);
+    setup.shows("the computer is back", |now| {
+        matches!(now.computers[0].state, ComputerState::Connected { .. }).then_some(())
+    });
+    shown.talk.say("again".to_owned()).expect("said");
+    shown.until("what is new", |rows, now| {
+        (rows.len() > before.len() && now.since == 0).then_some(())
+    });
+    assert_eq!(shown.rows[..before.len()], before[..]);
+}
+
+#[test]
+fn an_agent_that_goes_to_its_terminal_and_back_is_found_again_on_the_phone() {
+    let setup = Setup::new("switch");
+    let here = setup.computer.client();
+    let agent = setup.computer.root.join("claude");
+    let talker = TALKER.replacen(
+        "say() {",
+        "case \" $* \" in *\" --print \"*) ;; *) echo in its terminal; exec cat;; esac\nsay() {",
+        1,
+    );
+    fs::write(&agent, talker).expect("the stand-in");
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).expect("it runs");
+    let session = here
+        .create_session(CreateSession {
+            program: agent.display().to_string(),
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 24),
+            conversation: true,
+            trusted: true,
+            ..CreateSession::default()
+        })
+        .expect("a session");
+    let id = setup.shows("the session", |now| {
+        let project = now.projects.iter().find(|one| one.name == "Terminals")?;
+        let session = project.places.first()?.sessions.first()?;
+        session.talks.then(|| session.id.clone())
+    });
+    // Left open on the phone all along.
+    let (screen, changed) = setup.open(&id);
+    let to = |conversation| gypaete_client::SwitchSession {
+        conversation,
+        start: gypaete_client::StartSession {
+            size: GridSize::new(80, 24),
+            ..Default::default()
+        },
+        trusted: true,
+    };
+    here.switch_session(&session.id, to(false))
+        .expect("it goes");
+    setup.shows("it is in its terminal", |now| {
+        let project = now.projects.iter().find(|one| one.name == "Terminals")?;
+        let session = project.places.first()?.sessions.first()?;
+        (!session.talks && session.mark != Mark::Stopped).then_some(())
+    });
+    reads(&screen, &changed, &mut Vec::new(), "in its terminal");
 }

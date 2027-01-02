@@ -123,7 +123,7 @@ private fun Pages(gypaete: Gypaete, phone: Phone) {
             }
             is Shown.Session -> {
                 val sessions = now.projects.asSequence().flatMap { it.places }.flatMap { it.sessions }
-                SessionPage(phone, page.id, sessions.find { it.id == page.id }, back)
+                SessionPage(gypaete, phone, page.id, sessions.find { it.id == page.id }, back)
             }
             is Shown.Ready -> {
                 val ready = now.waits.filterIsInstance<Wait.Ready>().map { it.ready }.find {

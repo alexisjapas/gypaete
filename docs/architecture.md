@@ -304,7 +304,8 @@ that comes of it instead of a screen
   application on top of the shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)). Kotlin draws
   and passes on what is pressed. The crate `gypaete-phone`, which it loads as a
-  library, follows the computers, says what waits, and holds the emulation of
+  library, follows the computers, says what waits, lays out the conversation of
+  an agent, and holds the emulation of
   the terminal that is shown, of which it gives the rows that changed. The
   link runs in the same process, and only while the application is seen
   ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
@@ -1087,8 +1088,10 @@ flowchart LR
   but for one that `/clear` began, which it keeps.
 
 What lays the entries out as blocks, with the steps of a turn in one line, is in
-`gypaete-client`, for the window and the phone. The phone does not show
-conversations yet.
+`gypaete-client`, for the window and the phone, and so are the words it is told
+in (`words.rs`). The phone is given the blocks that changed since it last drew,
+five times a second at most (`gypaete-phone`, `talk.rs`). It allows something
+once, never from then on, and refuses to while a part of it was not read there.
 
 ### Status from hooks
 

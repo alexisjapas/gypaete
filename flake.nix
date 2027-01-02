@@ -244,6 +244,22 @@
                   --set GYPAETE_DESKTOP_LIBRARY_PATH ${runtimeLibraryPath}
               '';
 
+          # The application for Android (ADR 0008), which needs the SDK of
+          # Google: it is for this system only, and what is asked of anything
+          # else here does not download it.
+          phoneToolchain = toolchain.override {
+            targets = [
+              "aarch64-linux-android"
+              "x86_64-linux-android"
+            ];
+          };
+          android = import ./nix/android.nix {
+            inherit nixpkgs src version;
+            inherit (pkgs.stdenv.hostPlatform) system;
+            craneLib = (crane.mkLib pkgs).overrideToolchain phoneToolchain;
+          };
+          hasAndroid = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+
           # Commands of the development shell that run the code of the
           # checkout, built by cargo: quicker after a change than `nix run`,
           # which builds the whole package again.
@@ -268,6 +284,9 @@
             checkArgs
             checkArtifacts
             gypaete
+            android
+            hasAndroid
+            phoneToolchain
             devCommands
             nativeBuildInputs
             buildInputs
@@ -287,6 +306,8 @@
           default = project.gypaete;
           gypaete = project.gypaete;
         }
+        # `nix build path:.#phone`: the same file from the same sources.
+        // pkgs.lib.optionalAttrs project.hasAndroid { inherit (project.android) phone; }
       );
 
       # `nix run path:.` opens the window; `nix run path:.#gypaete -- list` runs
@@ -308,6 +329,15 @@
             type = "app";
             program = "${project.gypaete}/bin/gypaete";
             meta.description = "The Gypaete command-line client";
+          };
+        }
+        # `nix run path:.#install-phone` builds the application, and puts it on
+        # the phone that is plugged in.
+        // pkgs.lib.optionalAttrs project.hasAndroid {
+          install-phone = {
+            type = "app";
+            program = "${project.android.installPhone}/bin/install-phone";
+            meta.description = "Put Gypaete on the phone that is plugged in";
           };
         }
       );
@@ -455,35 +485,21 @@
         {
           inherit default;
         }
-        # The SDK has an emulator for this system only.
-        // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
-          let
-            android = import ./nix/android.nix {
-              inherit nixpkgs;
-              inherit (pkgs.stdenv.hostPlatform) system;
-            };
-          in
-          {
-            # `nix develop path:.#android`: the same shell, with what the client
-            # for the phone is built with (ADR 0008).
-            android = default.overrideAttrs (
-              shell:
-              {
-                nativeBuildInputs = [
-                  (project.toolchain.override {
-                    targets = [
-                      "aarch64-linux-android"
-                      "x86_64-linux-android"
-                    ];
-                  })
-                ]
-                ++ android.packages
-                ++ shell.nativeBuildInputs;
-              }
-              // android.environment
-            );
-          }
-        )
+        // pkgs.lib.optionalAttrs project.hasAndroid {
+          # `nix develop path:.#android`: the same shell, with what the client
+          # for the phone is built with (ADR 0008).
+          android = default.overrideAttrs (
+            shell:
+            {
+              nativeBuildInputs = [
+                project.phoneToolchain
+              ]
+              ++ project.android.packages
+              ++ shell.nativeBuildInputs;
+            }
+            // project.android.environment
+          );
+        }
       );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);

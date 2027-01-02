@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -206,6 +208,7 @@ fun Prose(text: String, modifier: Modifier = Modifier) {
                     )
                     Text(inline(block.text, mono), style = letters.body, color = stone.text)
                 }
+                Block.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(stone.line))
                 is Block.Code -> Box(
                     Modifier
                         .fillMaxWidth()
@@ -234,18 +237,43 @@ private sealed interface Block {
     data class Item(val sign: String, val depth: Int, val text: String) : Block
 
     data class Code(val text: String) : Block
+
+    data object Rule : Block
 }
 
 private val ITEM = Regex("""^(\s*)([-*+]|\d+[.)])\s+(.*)$""")
+private val RULE = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
+private val ROW = Regex("""^\s*\|.*\|\s*$""")
+private val UNDER_HEAD = Regex("""^[\s|:-]+$""")
 private val TITLE = Regex("""^#{1,6}\s+(.*)$""")
+
+/** A table as text, its columns under each other. */
+private fun table(rows: List<String>): String {
+    val cells = rows.filterNot(UNDER_HEAD::matches).map { row ->
+        row.trim().removeSurrounding("|").replace("\\|", "\u0000").split("|")
+            .map { it.trim().replace("\u0000", "|").replace("**", "").replace("`", "") }
+    }
+    val widths = List(cells.maxOfOrNull { it.size } ?: 0) { column ->
+        cells.maxOf { it.getOrElse(column) { "" }.length }
+    }
+    val lines = cells.map { row ->
+        row.mapIndexed { column, cell -> cell.padEnd(widths[column]) }.joinToString("  ").trimEnd()
+    }
+    val hasHead = rows.getOrNull(1)?.let(UNDER_HEAD::matches) == true
+    val rule = widths.joinToString("  ") { "─".repeat(it) }
+    return (if (hasHead) lines.take(1) + rule + lines.drop(1) else lines).joinToString("\n")
+}
 
 private fun blocksOf(text: String): List<Block> {
     val blocks = mutableListOf<Block>()
     val words = StringBuilder()
     var code: StringBuilder? = null
+    val rows = mutableListOf<String>()
     fun ends() {
         if (words.isNotBlank()) blocks += Block.Words(words.trim().toString())
         words.clear()
+        if (rows.isNotEmpty()) blocks += Block.Code(table(rows))
+        rows.clear()
     }
     for (line in text.lines()) {
         val open = code
@@ -259,11 +287,20 @@ private fun blocksOf(text: String): List<Block> {
             open.append(line).append('\n')
             continue
         }
+        if (rows.isNotEmpty() && !ROW.matches(line)) ends()
         val title = TITLE.matchEntire(line)
         val item = ITEM.matchEntire(line)
         val last = blocks.lastOrNull()
         when {
+            ROW.matches(line) -> {
+                if (rows.isEmpty()) ends()
+                rows += line
+            }
             line.isBlank() -> ends()
+            RULE.matches(line) -> {
+                ends()
+                blocks += Block.Rule
+            }
             title != null -> {
                 ends()
                 blocks += Block.Title(title.groupValues[1])
@@ -284,18 +321,21 @@ private fun blocksOf(text: String): List<Block> {
     return blocks
 }
 
-private val INLINE = Regex("""`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)]\(([^)]*)\)""")
+private val INLINE =
+    Regex("""`([^`]+)`|\*\*(.+?)\*\*|\[([^\]]+)]\(([^)]*)\)|(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])""")
 
 private fun inline(text: String, mono: FontFamily): AnnotatedString = buildAnnotatedString {
     var from = 0
     for (found in INLINE.findAll(text)) {
         append(text.substring(from, found.range.first))
-        val (code, strong, link, _) = found.destructured
+        val (code, strong, link, _, slanted) = found.destructured
         when {
             code.isNotEmpty() ->
                 withStyle(SpanStyle(fontFamily = mono, fontSize = 0.82.em)) { append(code) }
             strong.isNotEmpty() ->
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(strong) }
+            slanted.isNotEmpty() ->
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(slanted) }
             else -> append(link)
         }
         from = found.range.last + 1

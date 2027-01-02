@@ -41,10 +41,53 @@ import org.gypaete.core.SessionView
 import org.gypaete.core.Trouble
 import kotlinx.coroutines.launch
 
-/** A session: its terminal, the keys a phone lacks, and a word to its agent. */
+/** A session: the conversation of its agent, or its terminal. */
+@Composable
+fun SessionPage(
+    gypaete: Gypaete,
+    phone: Phone,
+    id: String,
+    session: SessionView?,
+    back: () -> Unit,
+) {
+    // One that is not listed for a moment stays what it was.
+    var talks by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    if (session != null && session.talks != talks) talks = session.talks
+    var title by rememberSaveable { mutableStateOf("Session") }
+    if (session != null && session.title != title) title = session.title
+    when (talks) {
+        null -> Page(title, back) { Dim("It is no longer there, or its computer does not answer.") }
+        true -> TalkPage(gypaete, phone, id, title, session, back)
+        false -> TerminalPage(phone, id, title, session, back)
+    }
+}
+
+/** The state of a session, at the end of the line with its title. */
+@Composable
+fun StateOf(session: SessionView) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            inWords(session.mark),
+            style = letters.oursSmall,
+            color = if (session.mark == Mark.WAITING) stone.goldText else colorOf(session.mark),
+        )
+        StateMark(session.mark)
+    }
+}
+
+/** Its terminal, the keys a phone lacks, and a word to its agent. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SessionPage(phone: Phone, id: String, session: SessionView?, back: () -> Unit) {
+private fun TerminalPage(
+    phone: Phone,
+    id: String,
+    title: String,
+    session: SessionView?,
+    back: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val terminal = remember(id) { TerminalState(scope) }
     LaunchedEffect(id) { terminal.show(phone, id) }
@@ -52,21 +95,7 @@ fun SessionPage(phone: Phone, id: String, session: SessionView?, back: () -> Uni
     var trouble by remember { mutableStateOf<String?>(null) }
     val waits = session?.mark == Mark.WAITING
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        TopLine(session?.title ?: "Terminal", back) {
-            if (session != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        inWords(session.mark),
-                        style = letters.oursSmall,
-                        color = if (waits) stone.goldText else colorOf(session.mark),
-                    )
-                    StateMark(session.mark)
-                }
-            }
-        }
+        TopLine(title, back) { if (session != null) StateOf(session) }
         if (waits && session.detail.isNotEmpty()) {
             Dim(
                 session.detail,
