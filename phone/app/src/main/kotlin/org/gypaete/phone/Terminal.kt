@@ -41,7 +41,6 @@ import org.gypaete.core.PhoneKey
 import org.gypaete.core.Run
 import org.gypaete.core.Screen
 import org.gypaete.core.ScreenWatcher
-import org.gypaete.core.Trouble
 
 private const val OPAQUE = 0xff000000.toInt()
 
@@ -81,12 +80,7 @@ class TerminalState(private val scope: CoroutineScope) {
                 scope.launch { said = words }
             }
         }
-        val screen = try {
-            withContext(Dispatchers.IO) { phone.open(session, watcher) }
-        } catch (trouble: Trouble) {
-            said = trouble.words()
-            return
-        }
+        val screen = withContext(Dispatchers.IO) { phone.open(session, watcher) }
         try {
             kotlinx.coroutines.coroutineScope {
                 launch(Dispatchers.IO) { for (act in acts) act(screen) }

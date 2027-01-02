@@ -43,6 +43,10 @@ class Stone(
     val working: Color,
     val done: Color,
     val failed: Color,
+    val added: Color,
+    val addedWash: Color,
+    val removed: Color,
+    val removedWash: Color,
 )
 
 private val Marble = Stone(
@@ -63,6 +67,10 @@ private val Marble = Stone(
     working = Color(0xff355c8a),
     done = Color(0xff35705f),
     failed = Color(0xffa3312e),
+    added = Color(0xff2a634f),
+    addedWash = Color(0xffe2eee4),
+    removed = Color(0xff9a2b29),
+    removedWash = Color(0xfff8e2dd),
 )
 
 private val Porphyry = Stone(
@@ -83,6 +91,10 @@ private val Porphyry = Stone(
     working = Color(0xff8fb2dc),
     done = Color(0xff82bfa8),
     failed = Color(0xffe58a80),
+    added = Color(0xff82bfa8),
+    addedWash = Color(0xff192b25),
+    removed = Color(0xffe8948a),
+    removedWash = Color(0xff3b1b20),
 )
 
 /** The writing of the window: its fonts, and small capitals for its words. */

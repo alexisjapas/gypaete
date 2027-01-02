@@ -1168,7 +1168,7 @@ Once they are paired, the window of each shows the other too:
 ## From your phone
 
 An application for Android shows what waits for you on your computers, and lets
-you answer. It is built from this repository: see
+you answer. It is built from this repository, with one command: see
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-application-for-android). The computer
 stays where you work: nothing is started from the phone.
 
@@ -1183,10 +1183,23 @@ stays where you work: nothing is started from the phone.
 - It opens on **what waits for you**, on all your computers: the agents that ask
   for a permission, their questions, and the work that is ready. Below are the
   projects, with the state of each agent, and the terminals.
-- **A permission** is answered in the terminal of the agent, where all of the
-  command is shown: the keys a phone lacks are under it, the numbers, the arrows,
-  Enter, Escape. While an agent waits for such an answer, the box to write in is
-  closed, so that what you write is not taken for a yes.
+- **An agent without its terminal**, which is how Claude Code is started unless
+  you choose otherwise, is shown [as in the window](#an-agent-without-its-terminal):
+  what was said, what it does folded in one line that a touch unfolds, and a box
+  to write in. "Stop" is there while it works and nothing is written. What you
+  send while it works is read after the step it is at, and can be taken back.
+- **What it asks is in gold above the box.** "Allow once" is there when all of it
+  is in sight: the whole command, or every line that changes in a file. When it
+  is longer, "Read all of it" opens it over the whole screen, and it is allowed
+  there once you went down to its end. What you write in the box instead
+  refuses, and tells the agent why.
+  There is no "Always allow" on the phone.
+- The model, the mode, pictures and the list of commands are on the computer. A
+  command can be written in full, such as `/compact`.
+- **An agent in its terminal** is answered there, where all of the command is
+  shown: the keys a phone lacks are under it, the numbers, the arrows, Enter,
+  Escape. While it waits for such an answer, the box to write in is closed, so
+  that what you write is not taken for a yes.
 - **A question** has its choices, room for your own words, and the document to
   read first, as in the window.
 - **Work that is ready** has its card and what the reviewer found. "Merge" is
