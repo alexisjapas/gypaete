@@ -945,3 +945,125 @@ enum Met {
     /// It asked at the same time, and its request is the one that goes on.
     Theirs(Peer, Value),
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use gypaete_proto::local::RuntimeDir;
+
+    use super::*;
+    use crate::bridge::Daemon;
+    use crate::link::Kind;
+
+    /// A user who looks, as they are told something, whether another pairing
+    /// could begin.
+    struct Looks {
+        link: Arc<Link>,
+        said: String,
+        could_begin: bool,
+    }
+
+    impl AsyncWrite for Looks {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.could_begin =
+                !*self.link.pairing_busy.borrow() && crate::link::lock(&self.link.window).is_none();
+            self.said.push_str(&String::from_utf8_lossy(bytes));
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl Looks {
+        fn is_told(&self, what: &str) {
+            assert!(self.said.contains(what), "{}", self.said);
+            assert!(self.could_begin, "too early: {}", self.said);
+        }
+    }
+
+    /// A link that is bound to nothing: no pairing of it goes far.
+    fn link() -> Arc<Link> {
+        let nowhere = PathBuf::from("/nonexistent/gypaete-link-pairing");
+        let runtime = RuntimeDir::new(&nowhere);
+        let daemon = Daemon {
+            directory: runtime.clone(),
+            program: PathBuf::new(),
+            appeared: tokio::sync::watch::Sender::new(()),
+        };
+        Link::new(
+            runtime,
+            crate::book::Files::new(nowhere),
+            iroh::SecretKey::from_bytes(&[7; 32]),
+            "desk".to_owned(),
+            daemon,
+            Kind::Computer,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pairing_is_over_before_the_user_is_told() {
+        let link = link();
+        let user = || Looks {
+            link: Arc::clone(&link),
+            said: String::new(),
+            could_begin: false,
+        };
+        // The user stays, and says nothing.
+        let (_stays, silent) = tokio::io::duplex(64);
+
+        let mut asked = user();
+        ask(
+            Arc::clone(&link),
+            BufReader::new(silent),
+            &mut asked,
+            None,
+            false,
+        )
+        .await;
+        asked.is_told("does not accept");
+
+        let line = Line {
+            key: link.public(),
+            addresses: Vec::new(),
+            relays: Vec::new(),
+            secret: code::secret().expect("a secret"),
+        };
+        let mut joining = user();
+        join(
+            Arc::clone(&link),
+            tokio::io::empty(),
+            &mut joining,
+            line,
+            None,
+        )
+        .await;
+        joining.is_told("this computer itself");
+
+        let mut clicked = user();
+        let (key, itself) = (link.public(), Vec::new());
+        request(
+            Arc::clone(&link),
+            tokio::io::empty(),
+            &mut clicked,
+            key,
+            itself,
+            None,
+        )
+        .await;
+        clicked.is_told("this computer itself");
+    }
+}

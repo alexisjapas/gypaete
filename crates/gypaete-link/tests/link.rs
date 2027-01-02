@@ -1594,19 +1594,6 @@ fn a_page_turns_away_who_was_refused_and_everyone_after_three_requests() {
     assert!(shown["code"].is_string(), "heard again: {shown}");
 }
 
-/// Whoever is told that a pairing is over can begin another one: it is over
-/// for the link before it is said.
-#[test]
-fn another_pairing_can_begin_as_soon_as_one_is_said_to_be_over() {
-    let laptop = Computer::new("over", "laptop");
-    let key = status(&laptop)["key"].clone();
-    for _ in 0..200 {
-        let request = serde_json::json!({"ask": "request", "key": key, "addresses": []});
-        let ended = Asked::of(&laptop, request).ended();
-        assert!(ended.contains("this computer itself"), "{ended}");
-    }
-}
-
 /// A page that is left refuses the request it showed, and a closed or an
 /// offline computer is not asked.
 #[test]
