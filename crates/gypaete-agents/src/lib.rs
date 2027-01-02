@@ -1115,7 +1115,7 @@ mod tests {
         }
         // Each conversation pays for it.
         let words = about_questions("gypaete");
-        assert!(words.split_whitespace().count() <= 125, "{words}");
+        assert!(words.split_whitespace().count() <= 110, "{words}");
         // The details are not asked, and what is has a measure.
         for part in [
             "Decide details yourself",
