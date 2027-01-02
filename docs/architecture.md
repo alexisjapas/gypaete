@@ -408,7 +408,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`agents-in-terminal off` or `on`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, whether the conversation was put away from it and its width, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, what was found by trying what their topics have one try, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, whether the conversation was put away from it and its width, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, what was found by trying what their topics have to try, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `leaks.json` | Whether leaks are looked for at all, before a merge or a push. Not there until a choice is made; they are then. Written beside itself and renamed. |
@@ -1793,9 +1793,10 @@ command line, and from the window for what is said at the end:
   could have opened and taken Enter for a yes. It is how an agent asks another
   one to change direction or to stop; it cannot stop it, and no session is
   closed without the user. The message says that what the user told that agent
-  directly comes first. In one try (Claude Code 2.1.358 without its
-  screen, a throwaway repository) the agent stopped after its second step of
-  nine. An agent that takes no other step is given it at rest. Tasks
+  directly comes first. Claude Code 2.1.358 was asked to stop so in two tries,
+  on throwaway repositories: without its screen it stopped after its second
+  step of nine, and in its terminal, with Haiku 5.5, after its fourth of nine.
+  An agent that takes no other step is given it at rest. Tasks
   it left in the background do not hold it, as they do not hold the comments
   of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
   to the user to start an agent in a worktree that has none, and `--name

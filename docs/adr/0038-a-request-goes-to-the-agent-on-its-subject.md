@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-24
+- Amended: 2027-01-02, for [what cannot wait](#amended-what-cannot-wait)
 - Refines: [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
   which had every such request go to a new worktree,
   [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md) and
@@ -55,7 +56,8 @@ and the rest is pasted after it, which Claude Code tells its model apart from
 what its user typed. It also says not to pass it on again, so that no request
 goes round.
 
-**An agent that works gets it afterwards.** The module that writes the
+**An agent that works gets it afterwards**, unless it
+[cannot wait](#amended-what-cannot-wait). The module that writes the
 updates of ADR-0033 holds it, with the same conditions: the agent is at rest,
 and its line is empty. One whose session is stopped gets it once it is
 started again, which only the user does.
@@ -132,6 +134,18 @@ the worktree it comes from too.
   for Claude Code, and Gypaete neither sees nor shows what goes through it.
 - **Refusing while the agent works**, as for comments. The user would have to
   come back for it, which is when things are forgotten.
+
+## Amended: what cannot wait
+
+On 2027-01-02 the owner decided that an agent may give another one a message
+at once, and ask it to stop cleanly. With `gypaete propose --to <session>
+--now`, an agent at work is given the request after the step it is at, and not
+once it is at rest. It is for what changes the direction of its work, or asks
+it to end there. Nothing is typed in its terminal: the hook that follows its
+tools is answered with the message.
+
+An agent at rest is given it as any other request. Stopping an agent by force,
+closing its session and deleting its worktree stay with the user.
 
 ## References
 
