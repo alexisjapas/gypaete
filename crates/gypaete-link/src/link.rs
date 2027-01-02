@@ -1163,7 +1163,9 @@ impl Link {
                 reason = connection.closed() => reason,
                 () = link.tell_and_hear(&key, &connection) => connection.closed().await,
             };
-            if way == Way::Out && is_refusal(&reason) {
+            // Whoever dialed: what it said on one connection is not to be
+            // undone by what comes late on another.
+            if is_refusal(&reason) {
                 let name = link
                     .book
                     .borrow()
@@ -1209,7 +1211,7 @@ impl Link {
         let hear = async {
             loop {
                 let stream = connection.accept_uni().await.ok()?;
-                self.is_let_in_by(key);
+                self.is_let_in_on(key, connection);
                 let mut said = BufReader::new(stream);
                 while let Ok(Some(line)) = lines::read(&mut said).await {
                     if line.get("relays").is_some() {
@@ -1493,15 +1495,17 @@ impl Link {
             };
             match bridge::open(&mut hello, &mut read, &connection.connection).await {
                 Ok(opened) => {
-                    self.is_let_in_by(&key);
+                    self.is_let_in_on(&key, &connection.connection);
                     return bridge::carry_out((read, write), opened, &connection.connection).await;
                 }
                 // The other end closed it, and it was not known here yet; or
                 // this one did, as when its endpoint is bound again: it is
-                // dialed as if there had been none.
+                // dialed as if there had been none. One that refused it before
+                // it could say why is asked again, for the reason.
                 Err(bridge::NotOpened::Closed(reason))
                     if (connection.kept && !waits
-                        || matches!(reason, ConnectionError::LocallyClosed))
+                        || matches!(reason, ConnectionError::LocallyClosed)
+                        || is_cut_short(&reason))
                         && !dialed_again
                         && !is_refusal(&reason) =>
                 {
@@ -1521,6 +1525,17 @@ impl Link {
             }
         };
         bridge::refuse(write, &why).await;
+    }
+
+    /// The computer of `key` let this one in on a connection, unless it has
+    /// closed it since: what it said before is still read after that, and the
+    /// last word is why it closed it.
+    fn is_let_in_on(&self, key: &PublicKey, connection: &Connection) {
+        let mut refusals = lock(&self.refusals);
+        if connection.close_reason().is_none() && refusals.remove(key).is_some() {
+            drop(refusals);
+            self.bump();
+        }
     }
 
     /// The computer of `key` let this one in: it answered. That a connection
@@ -1979,6 +1994,13 @@ fn is_refusal(reason: &ConnectionError) -> bool {
         .contains(&closed.error_code.into_inner()))
 }
 
+/// Whether the other end refused a connection while it was being made: its
+/// reason is only sent once both ends have their keys, and was left out.
+fn is_cut_short(reason: &ConnectionError) -> bool {
+    matches!(reason, ConnectionError::ConnectionClosed(closed)
+        if closed.error_code == TransportErrorCode::APPLICATION_ERROR)
+}
+
 /// Why a connection to `name` was closed, in words for the user.
 pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
     match reason {
@@ -2001,6 +2023,9 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
             }
         }
         ConnectionError::TimedOut => format!("{name} no longer answers"),
+        reason if is_cut_short(reason) => {
+            format!("{name} does not let this computer in, and did not say why")
+        }
         ConnectionError::LocallyClosed => "the link closed the connection".to_owned(),
         other => format!("the connection to {name} was lost: {other}"),
     }
