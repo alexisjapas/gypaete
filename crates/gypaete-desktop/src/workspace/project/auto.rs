@@ -9,6 +9,7 @@ use gypaete_client::{
 };
 
 use super::several::{Batches, Several};
+use crate::computers::computer_of;
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::Place;
@@ -92,6 +93,24 @@ impl Workspace {
         self.worktree(&Place::new(project, ""))?.auto.as_ref()
     }
 
+    /// The computer whose auto-mode is shown for a project, by the name the
+    /// project has there: the one that leads, or else the one of the page if
+    /// it has one that is over, or any other.
+    fn leading(&self, project: &str) -> Option<String> {
+        let run = |name: &String| self.auto_of(name)?.run.as_ref();
+        let names = self.computers_with(project);
+        let leads = names
+            .iter()
+            .find(|name| run(name).is_some_and(|run| run.step != AutoStep::Over));
+        let has_one = || {
+            let own = names
+                .iter()
+                .find(|name| *name == project && run(name).is_some());
+            own.or_else(|| names.iter().find(|name| run(name).is_some()))
+        };
+        leads.or_else(has_one).cloned()
+    }
+
     /// The most topics that are started at once in a project.
     pub(super) fn most_at_once(&self, project: &str) -> u32 {
         let most = self.auto_of(project).map(|auto| auto.most);
@@ -105,9 +124,10 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let run = self.auto_of(project).and_then(|auto| auto.run.as_ref());
+        let leads = self.leading(project);
+        let run = leads.and_then(|leads| self.auto_of(&leads)?.run.as_ref());
         if run.is_some_and(|run| run.step != AutoStep::Over)
-            || self.agent_to_start(project).is_none()
+            || self.where_to_start(project).is_none()
             || self.can_be_ticked(project).is_empty()
         {
             return None;
@@ -129,35 +149,33 @@ impl Workspace {
             self.reach_again(&project, window, cx);
             return;
         }
-        let refusal = |why: String| Said::Refusal {
-            what: "Auto-mode cannot start".to_owned(),
-            why,
-        };
-        if self.auto_of(&project).is_none() {
-            let why = self.older_gypaete(crate::computers::computer_of(&project));
-            self.say(refusal(why), window, cx);
-            return;
-        }
-        // One computer leads at a time.
-        let shown = self.others.shown_as(&project).to_owned();
-        let leads = self.worktrees.iter().find(|worktree| {
-            let run = worktree.auto.as_ref().and_then(|auto| auto.run.as_ref());
-            worktree.repository != project
-                && self.others.shown_as(&worktree.repository) == shown
-                && run.is_some_and(|run| run.step != AutoStep::Over)
-        });
-        if let Some(leads) = leads {
-            let on = crate::computers::computer_of(&leads.repository).unwrap_or("this computer");
-            let why = format!("It runs on {on} already: one computer leads at a time.");
-            self.say(refusal(why), window, cx);
-            return;
-        }
         let batches = Batches {
             keep_going: false,
             most: self.most_at_once(&project),
         };
         let rows = self.can_be_ticked(&project);
         self.ask_which_topics(project, rows, Some(batches), window, cx);
+    }
+
+    /// Why auto-mode cannot begin on the computer of a project.
+    fn why_no_auto(&self, project: &str) -> Option<Said> {
+        let refusal = |why: String| Said::Refusal {
+            what: "Auto-mode cannot start".to_owned(),
+            why,
+        };
+        if self.auto_of(project).is_none() {
+            return Some(refusal(self.older_gypaete(computer_of(project))));
+        }
+        // One computer leads at a time.
+        let leads = self.leading(project).filter(|leads| leads != project)?;
+        let run = self.auto_of(&leads)?.run.as_ref()?;
+        if run.step == AutoStep::Over {
+            return None;
+        }
+        let on = computer_of(&leads).unwrap_or("this computer");
+        Some(refusal(format!(
+            "It runs on {on} already: one computer leads at a time."
+        )))
     }
 
     /// Begins it: the user agreed.
@@ -168,9 +186,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(why) = self.why_no_auto(several.on()) {
+            self.say(why, window, cx);
+            return;
+        }
         let most = batches.most;
         let mut asked = Vec::new();
-        if most != self.most_at_once(several.project()) {
+        if most != self.most_at_once(several.on()) {
             asked.push(AutoRequest::SetMost(most));
         }
         asked.push(AutoRequest::Begin(BeginAuto {
@@ -179,7 +201,7 @@ impl Workspace {
             keep_going: batches.keep_going,
             start: start(),
         }));
-        self.ask_of_auto(several.project().to_owned(), asked, window, cx);
+        self.ask_of_auto(several.on().to_owned(), asked, window, cx);
     }
 
     /// Asks the daemon of a project for these, one after the other, away from
@@ -218,6 +240,8 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let leads = self.leading(project)?;
+        let project = leads.as_str();
         let run = self.auto_of(project)?.run.as_ref()?;
         let colors = look.colors;
         let ask = |id: &'static str, label: &'static str, asked: AutoRequest| {
@@ -239,7 +263,8 @@ impl Workspace {
         });
         let now = (!is_over).then(|| ask("auto-stop", "Stop now", AutoRequest::Stop { now: true }));
         let close = is_over.then(|| ask("auto-dismiss", "Close", AutoRequest::Dismiss));
-        let mut title = format!("Auto-mode: {}", step_in_words(run));
+        let on = computer_of(project).map_or_else(String::new, |name| format!(" on {name}"));
+        let mut title = format!("Auto-mode{on}: {}", step_in_words(run));
         if run.stopping && !is_over {
             title.push_str(", the last one");
         }
@@ -426,7 +451,7 @@ impl Workspace {
         };
         let here = (self.worktrees.iter())
             .filter(|one| one.auto.is_some())
-            .filter(|one| crate::computers::computer_of(&one.repository).is_none());
+            .filter(|one| computer_of(&one.repository).is_none());
         let notices: Vec<Notice> = here
             .filter_map(|main| {
                 let now = main.auto.as_ref()?.run.as_ref()?;

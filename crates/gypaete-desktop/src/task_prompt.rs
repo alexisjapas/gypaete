@@ -127,6 +127,9 @@ pub(crate) struct TaskPrompt {
     repositories: Vec<RepositoryInfo>,
     /// Which of them the task is for.
     chosen: usize,
+    /// The same repository on another computer, by the name the window gives
+    /// it, when the task is for that one.
+    elsewhere: Option<String>,
     line: Line,
 }
 
@@ -140,6 +143,14 @@ pub(crate) struct WorktreePrompt {
     pub(crate) runs: Runs,
     /// What its agent is asked as it starts; empty for nothing.
     pub(crate) request: String,
+    /// The topic it is for, by name: a computer that does not have its file
+    /// cannot be asked to work on it.
+    pub(crate) topic: Option<String>,
+    /// The branch that has the work it goes on with: the name of the
+    /// repository where it is, then its own.
+    pub(crate) goes_on_with: Option<(String, String)>,
+    /// It is for something only that computer has.
+    pub(crate) stays: bool,
     shown: Shown,
     line: Line,
     /// The line is the name that was proposed, as it was.
@@ -170,6 +181,9 @@ impl WorktreePrompt {
             repository,
             runs,
             request: String::new(),
+            topic: None,
+            goes_on_with: None,
+            stays: false,
             shown: Shown::default(),
             line: Line::holding(proposed),
             untouched: !proposed.is_empty(),
@@ -179,6 +193,21 @@ impl WorktreePrompt {
     /// The same, for an agent that is asked something as it starts.
     pub(crate) fn asking(self, request: String) -> Self {
         Self { request, ..self }
+    }
+
+    /// Makes it one of another computer, which has its own name for the
+    /// repository and its own agents.
+    pub(crate) fn go_to(&mut self, repository: String, runs: Runs) {
+        self.repository = repository;
+        self.runs = runs;
+    }
+
+    /// Takes another name to agree to, unless the user typed one meanwhile.
+    pub(crate) fn propose(&mut self, name: &str) {
+        if self.untouched {
+            self.line = Line::holding(name);
+            self.untouched = !name.is_empty();
+        }
     }
 
     /// Where the request is scrolled to.
@@ -348,7 +377,8 @@ impl RenamePrompt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Task {
     pub(crate) worktree: InWorktree,
-    /// The main working tree of the repository.
+    /// The main working tree of the repository. Empty on another computer,
+    /// where it is another one.
     pub(crate) directory: String,
     /// The program and its arguments; empty for the shell.
     pub(crate) program: Vec<String>,
@@ -384,6 +414,7 @@ impl TaskPrompt {
         Self {
             repositories,
             chosen,
+            elsewhere: None,
             line: Line::default(),
         }
     }
@@ -401,7 +432,21 @@ impl TaskPrompt {
     pub(crate) fn choose(&mut self, index: usize) {
         if index < self.repositories.len() {
             self.chosen = index;
+            self.elsewhere = None;
         }
+    }
+
+    /// What the window calls the repository on the computer it is for.
+    pub(crate) fn place(&self) -> Option<&str> {
+        let here = self.repository()?;
+        Some(self.elsewhere.as_deref().unwrap_or(&here.name))
+    }
+
+    /// Makes the task one for the same repository on another computer, or on
+    /// this one.
+    pub(crate) fn go_to(&mut self, name: String) {
+        let is_here = self.repository().is_some_and(|here| here.name == name);
+        self.elsewhere = (!is_here).then_some(name);
     }
 
     /// Whether there is another repository to choose.
@@ -434,11 +479,14 @@ impl TaskPrompt {
         let branch = words.next()?;
         Some(Task {
             worktree: InWorktree {
-                repository: repository.name.clone(),
+                repository: self.place()?.to_owned(),
                 branch,
                 base: String::new(),
             },
-            directory: repository.path.clone(),
+            directory: match self.elsewhere {
+                None => repository.path.clone(),
+                Some(_) => String::new(),
+            },
             program: words.collect(),
         })
     }
@@ -477,6 +525,7 @@ impl TaskPrompt {
                 let count = self.repositories.len();
                 let step = if held.shift { count - 1 } else { 1 };
                 self.chosen = (self.chosen + step) % count;
+                self.elsewhere = None;
             }
             _ if self.line.edit(keystroke) => {}
             _ if held.control || held.alt || held.platform => {}

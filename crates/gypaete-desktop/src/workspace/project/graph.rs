@@ -866,7 +866,7 @@ impl Workspace {
                 }));
             return Some(button);
         }
-        if topic.state != State::Ready || self.agent_to_start(project).is_none() {
+        if topic.state != State::Ready || self.where_to_start(project).is_none() {
             return None;
         }
         let name = topic.name.clone();

@@ -378,11 +378,14 @@ impl Workspace {
             let (_, agent) = shown.agent_of(shown.open_line()?)?;
             Some((agent.branch.clone(), shown.request.as_ref()?.text.clone()))
         });
-        let (Some((branch, text)), Some(runs)) = (asked, self.agent_to_start(&project)) else {
+        let (Some((branch, text)), Some(there)) = (asked, self.where_to_start(&project)) else {
+            return;
+        };
+        let Some(runs) = self.agent_to_start(&there) else {
             return;
         };
         let request = text.read(cx).text().trim().to_owned();
-        self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
+        self.ask_for_a_worktree(there, runs, &branch, request, window, cx);
     }
 
     pub(super) fn shown_project_mut(&mut self) -> Option<&mut Told> {
@@ -765,9 +768,9 @@ impl Workspace {
         let colors = look.colors;
         let (key, _) = shown.agent_of(line)?;
         let request = shown.request.as_ref().filter(|it| it.of == key)?;
-        if self.agent_to_start(project).is_none() {
+        if self.where_to_start(project).is_none() {
             let words = "An agent can do it, and none that can be asked as it starts is found on \
-                         this computer.";
+                         the computers that have this project.";
             return Some(small(words).text_color(colors.dim));
         }
         let text = request.text.clone();
@@ -816,7 +819,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         shown.agent_of(line)?;
-        self.agent_to_start(project)?;
+        self.where_to_start(project)?;
         let is_main = line.under_way.is_empty() && line.direct.is_none() && line.key != VERSIONS;
         let start = button("setup-start", "Start an agent", is_main, look)
             .named(&self.drawn, || "setup-start".to_owned())

@@ -100,6 +100,33 @@ fn with_agent(agent: &AgentInfo, choice: &AgentChoice, proposed: &AgentChoice) -
     }
 }
 
+/// What was chosen on one computer, on another that has these agents: the same
+/// agent if it can be started there, with its model if that one is listed, and
+/// otherwise what is `usual` there.
+pub(crate) fn carried(
+    agents: &[AgentInfo],
+    choice: &AgentChoice,
+    usual: &AgentChoice,
+) -> AgentChoice {
+    let same = find(agents, &choice.agent);
+    if !same.is_some_and(|agent| agent.offered && agent.installed && agent.takes_a_request) {
+        return usual.clone();
+    }
+    if choice.model.is_empty() {
+        return choice.clone();
+    }
+    match model_of(agents, choice) {
+        Some(model) => AgentChoice {
+            effort: effort_with(model, &choice.effort),
+            ..choice.clone()
+        },
+        None => AgentChoice {
+            agent: choice.agent.clone(),
+            ..AgentChoice::default()
+        },
+    }
+}
+
 /// What there is to choose from for one part, with what is chosen now. What
 /// is not listed and was proposed is there too: it can be come back to.
 pub(crate) fn entries(
@@ -290,6 +317,21 @@ mod tests {
         let unknown = [agents[0].clone(), agent("codex", true, Vec::new())];
         let entry = &entries(Part::Agent, &unknown, &proposed, &proposed)[1];
         assert_eq!(entry.then, choice("codex", "", ""));
+    }
+
+    #[test]
+    fn what_was_chosen_goes_to_a_computer_that_has_it() {
+        let (mut there, usual) = (agents(), choice("codex", "", ""));
+        let to = |there: &[AgentInfo], now: &AgentChoice| carried(there, now, &usual);
+        let now = choice("claude", "opus", "high");
+        assert_eq!(to(&there, &now), now);
+        // An effort, then a model, that it does not have.
+        let most = choice("claude", "opus", "max");
+        assert_eq!(to(&there, &most), choice("claude", "opus", "low"));
+        let newer = choice("claude", "sonnet", "high");
+        assert_eq!(to(&there, &newer), choice("claude", "", ""));
+        there[0].installed = false;
+        assert_eq!(to(&there, &now), usual);
     }
 
     #[test]

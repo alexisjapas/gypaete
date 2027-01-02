@@ -98,6 +98,11 @@ impl Other {
         Release::of(self.software.as_deref()?)
     }
 
+    /// Whether its daemon told which repositories it has.
+    pub(crate) fn told_its_projects(&self) -> bool {
+        !self.unlisted
+    }
+
     /// Whether its daemon can be asked now.
     pub(crate) fn answers(&self) -> bool {
         self.client.is_some()

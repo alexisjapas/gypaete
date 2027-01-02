@@ -799,7 +799,9 @@ client.
   paired computer, through `computers/<name>/daemon.sock`, and names what another computer tells by
   it: sessions `desktop/4`, repositories `desktop/gypaete`, what is in no
   repository there `desktop/`. Daemon names never hold a `/`, so this
-  computer is what has none. The numbers of questions, proposals, handovers,
+  computer is what has none. What the window starts can be started on any
+  computer that has the repository: the names it sends say which, and the agents
+  offered are those its daemon listed. The numbers of questions, proposals, handovers,
   sheets and follow-ups of another computer carry a mark of 16 bits from its
   name, above bit 48. Each request goes to the daemon of the names it
   carries, bare, and no environment, `PATH` or local directory goes to
@@ -1985,8 +1987,11 @@ one that is shown is brought into sight. From the list and the tabs:
   message. The button that starts it says
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
-  menu to change the agent, the model and the effort, for this proposal only,
-  which stays open while they are chosen. "Dismiss" forgets the proposal, and
+  menu to change the computer, the agent, the model and the effort, for this
+  proposal only, which stays open while they are chosen. On another computer, the
+  daemon there is asked for a session as for any other, in a branch whose name is
+  free (`CreateSession.fresh`), and the daemon here then forgets the proposal
+  without telling the agent that it was dismissed (`DismissProposal.started`). "Dismiss" forgets the proposal, and
   the box beside it, "Reason", says why to the agent that proposed it: it
   takes the keys once it is clicked, Enter dismisses with what is written
   there and Escape gives the keys back to the terminal. No other key does any

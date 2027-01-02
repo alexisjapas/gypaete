@@ -14,8 +14,10 @@ use gypaete_topics::roadmap::{Standing, State};
 
 use super::topics::stage_in_words;
 use crate::choice::{self, Entry, Part};
+use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::workspace::elsewhere::Can;
 use crate::workspace::look::{Look, asked, button, chip, main_button, small, tick_box};
 use crate::workspace::together::start;
 use crate::workspace::{Said, Workspace, session_to_create};
@@ -49,6 +51,8 @@ enum Together {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Several {
     project: String,
+    /// The same project on the computer they are started on.
+    on: String,
     rows: Vec<Row>,
     /// What they all run with, and what they would without another choice.
     choice: AgentChoice,
@@ -77,6 +81,10 @@ pub(super) struct Row {
     stage: Option<Stage>,
     /// What it needs first, by title: only auto-mode takes it then.
     needs: Vec<String>,
+    /// Its work is on a branch, which is on the computer of the page.
+    has_a_branch: bool,
+    /// The computer that is chosen does not have it yet.
+    is_not_there: bool,
     wanted: bool,
 }
 
@@ -90,8 +98,15 @@ impl Row {
             needs: (topic.missing.iter())
                 .map(|at| all[*at].title().to_owned())
                 .collect(),
+            has_a_branch: topic.from.is_some(),
+            is_not_there: false,
             wanted: false,
         }
+    }
+
+    /// It is ticked, and can be started where it would be.
+    fn is_wanted(&self) -> bool {
+        self.wanted && !self.is_not_there
     }
 
     fn is_idea(&self) -> bool {
@@ -118,6 +133,7 @@ impl Several {
         let decided = rows.iter_mut().filter(|row| !row.is_idea());
         decided.take(limit).for_each(|row| row.wanted = true);
         Self {
+            on: project.clone(),
             project,
             rows,
             choice: usual.clone(),
@@ -165,8 +181,12 @@ impl Several {
     /// Whether those that should merge without a conflict are not those that
     /// are ticked, and there are any.
     fn can_tick_together(&self) -> bool {
-        let goes = |row: &Row| self.foreseen(&row.name).is_some_and(|one| one.together);
-        self.rows.iter().any(goes) && self.rows.iter().any(|row| goes(row) != row.wanted)
+        let goes = |row: &&Row| self.foreseen(&row.name).is_some_and(|one| one.together);
+        let together: Vec<&str> = (self.there().filter(goes).take(self.limit))
+            .map(|row| row.name.as_str())
+            .collect();
+        let ticked = self.wanted().map(|row| row.name.as_str());
+        !together.is_empty() && !ticked.eq(together)
     }
 
     /// Ticks those that should merge without a conflict, and no other.
@@ -178,6 +198,7 @@ impl Several {
             let mut all = topics.iter();
             row.wanted = all.any(|topic| topic.together && topic.name == row.name);
         }
+        self.untick_what_is_too_many();
     }
 
     /// What could make a topic conflict with what is ticked, in a few words.
@@ -198,8 +219,32 @@ impl Several {
         }
     }
 
-    pub(super) fn project(&self) -> &str {
-        &self.project
+    /// The project where they are started.
+    pub(super) fn on(&self) -> &str {
+        &self.on
+    }
+
+    /// Makes them start on another computer, with what it has: `usual` is
+    /// the agent there, and `limit` the most it starts at once.
+    fn go_to(&mut self, on: String, choice: AgentChoice, usual: AgentChoice, limit: usize) {
+        self.on = on;
+        self.choice = choice;
+        self.usual = usual;
+        self.limit = limit;
+        self.untick_what_is_too_many();
+    }
+
+    /// Takes in which topics that computer does not have.
+    fn settle(&mut self, is_not_there: impl Fn(&str) -> bool) {
+        for row in &mut self.rows {
+            row.is_not_there = is_not_there(&row.name);
+        }
+        self.untick_what_is_too_many();
+    }
+
+    fn untick_what_is_too_many(&mut self) {
+        let wanted = self.rows.iter_mut().filter(|row| row.is_wanted());
+        wanted.skip(self.limit).for_each(|row| row.wanted = false);
     }
 
     pub(super) fn choice(&self) -> &AgentChoice {
@@ -216,16 +261,21 @@ impl Several {
     }
 
     fn wanted(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| row.wanted)
+        self.rows.iter().filter(|row| row.is_wanted())
     }
 
     pub(crate) fn can_start(&self) -> bool {
         self.wanted().next().is_some()
     }
 
+    /// Those the computer has.
+    fn there(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| !row.is_not_there)
+    }
+
     /// Whether as many are ticked as can be.
     fn is_full(&self) -> bool {
-        self.wanted().count() >= self.limit.min(self.rows.len())
+        self.wanted().count() >= self.limit.min(self.there().count())
     }
 
     /// Goes to the next box, or to the one before.
@@ -245,10 +295,12 @@ impl Several {
         self.is_changed = true;
         let full = self.is_full();
         match self.rows.get_mut(at) {
+            Some(row) if row.is_not_there => {}
             Some(row) if row.wanted => row.wanted = false,
             Some(row) => row.wanted = !full,
             None => {
-                for (at, row) in self.rows.iter_mut().enumerate() {
+                let there = self.rows.iter_mut().filter(|row| !row.is_not_there);
+                for (at, row) in there.enumerate() {
                     row.wanted = !full && at < self.limit;
                 }
             }
@@ -308,7 +360,7 @@ impl Workspace {
                     .named(&self.drawn, || "topics-starting".to_owned()),
             );
         }
-        if self.agent_to_start(project).is_none() || self.can_be_started(project).len() < 2 {
+        if self.where_to_start(project).is_none() || self.can_be_started(project).len() < 2 {
             return None;
         }
         let button = button("topics-several", "Start several", false, look)
@@ -343,29 +395,94 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(runs) = self.agent_to_start(&project) else {
+        // On this computer, unless no agent can be asked there.
+        let Some(there) = self.where_to_start(&project) else {
             return;
         };
-        let program = runs.program();
-        let agents = self.agents_of(&project);
-        let Some(agent) = (agents.iter()).find(|agent| Some(&agent.program) == program.first())
-        else {
+        let Some(usual) = self.usual_choice(&there) else {
             return;
         };
-        // Its model and its effort are those the user set for it.
-        let usual = AgentChoice {
-            agent: agent.name.clone(),
-            ..AgentChoice::default()
-        };
-        let limit = match batches {
-            Some(_) => usize::MAX,
-            None => self.most_at_once(&project) as usize,
-        };
+        let limit = self.most_ticked(&there, batches.is_some());
         let mut several = Several::new(project, rows, usual, limit, batches);
-        if batches.is_none() {
+        if there != several.on {
+            several.on.clone_from(&there);
+            self.read_project(there, window, cx);
+        } else if batches.is_none() {
             self.ask_which_go_together(&mut several, cx);
         }
         self.say(Said::Several(Box::new(several)), window, cx);
+    }
+
+    /// What an agent of a project is started with unless the user chooses:
+    /// its model and its effort are those they set for it on that computer.
+    pub(in crate::workspace) fn usual_choice(&self, project: &str) -> Option<AgentChoice> {
+        let program = self.agent_to_start(project)?.program();
+        let mut agents = self.agents_of(project).iter();
+        let agent = agents.find(|agent| Some(&agent.program) == program.first())?;
+        Some(AgentChoice {
+            agent: agent.name.clone(),
+            ..AgentChoice::default()
+        })
+    }
+
+    /// The most that are ticked: auto-mode takes any number.
+    fn most_ticked(&self, project: &str, in_batches: bool) -> usize {
+        if in_batches {
+            usize::MAX
+        } else {
+            self.most_at_once(project) as usize
+        }
+    }
+
+    /// Has the topics that are asked about started on another computer.
+    fn start_them_on(&mut self, there: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Said::Several(several)), Some(usual)) = (&self.said, self.usual_choice(&there))
+        else {
+            return;
+        };
+        if several.on == there {
+            return;
+        }
+        let choice = choice::carried(self.agents_of(&there), &several.choice, &usual);
+        let limit = self.most_ticked(&there, several.batches.is_some());
+        let most = self.most_at_once(&there);
+        if let Some(Said::Several(several)) = &mut self.said {
+            several.go_to(there.clone(), choice, usual, limit);
+            if let Some(batches) = &mut several.batches {
+                batches.most = most;
+            }
+        }
+        self.settle_the_topics_asked_about();
+        self.read_project(there, window, cx);
+        cx.notify();
+    }
+
+    /// The same for the next computer that can be chosen.
+    pub(in crate::workspace) fn start_them_on_the_next(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Said::Several(several)) = &self.said {
+            let candidates = self.candidates_for_an_agent(&several.on);
+            let next = self.next_computer(&candidates, &several.on);
+            self.start_them_on(next, window, cx);
+        }
+    }
+
+    /// A computer told its topics, or another one is chosen: what it does not
+    /// have cannot be started there.
+    pub(super) fn settle_the_topics_asked_about(&mut self) {
+        let Some(Said::Several(several)) = &self.said else {
+            return;
+        };
+        let lacking: HashSet<String> = (several.rows.iter())
+            .filter(|row| self.lacks_topic(&several.on, &row.name))
+            .map(|row| row.name.clone())
+            .collect();
+        if let Some(Said::Several(several)) = &mut self.said {
+            several.settle(|name| lacking.contains(name));
+        }
     }
 
     /// Has the daemon of a project say which of the topics should merge
@@ -494,9 +611,10 @@ impl Workspace {
             return;
         }
         let project = &several.project;
-        let agents = self.agents_of(project);
+        let on = &several.on;
+        let agents = self.agents_of(on);
         let agent = agents.iter().find(|one| one.name == several.choice.agent);
-        let main = self.worktree(&Place::new(project, ""));
+        let main = self.worktree(&Place::new(on, ""));
         let (Some(agent), Some(main)) = (agent, main) else {
             return;
         };
@@ -508,7 +626,7 @@ impl Workspace {
                 let create = CreateSession {
                     cwd: main.path.clone(),
                     worktree: Some(InWorktree {
-                        repository: project.clone(),
+                        repository: on.clone(),
                         branch: row.branch.clone(),
                         base: String::new(),
                     }),
@@ -519,7 +637,7 @@ impl Workspace {
                 (row.title.clone(), create)
             })
             .collect();
-        let computer = self.computer_of(project);
+        let computer = self.computer_of(on);
         let daemons = self.daemons();
         self.projects.starting = true;
         let starting = cx.background_spawn(async move {
@@ -587,19 +705,39 @@ impl Workspace {
                 }))
                 .child(tick_box(ticked, look))
         };
+        let there = computer_of(&several.on).unwrap_or("This computer");
+        let candidates = self.candidates_for_an_agent(&several.on);
+        let can_change = candidates
+            .iter()
+            .filter(|one| one.can == Can::Start)
+            .count()
+            > 1;
+        let computers =
+            self.computers_line(&candidates, &several.on, Self::start_them_on, look, cx);
+        let lacks = self.lacks_there(&several.project, &several.on).map(small);
         let rows: Vec<_> = (several.rows.iter().enumerate())
             .map(|(at, row)| {
                 let stage = row.stage.map_or("", stage_in_words);
-                let stage = match &row.needs[..] {
+                let mut said = match &row.needs[..] {
                     [] => stage.to_owned(),
                     needs => format!("{stage}, after {}", needs.join(", ")),
                 };
+                if row.is_not_there {
+                    said = format!("{there} does not have it yet");
+                } else if row.has_a_branch
+                    && several.on != several.project
+                    && !self.has_branch(&several.on, &row.branch)
+                {
+                    said.push_str(&format!(", without what its branch {} has", row.branch));
+                }
                 let stage = match several.may_conflict(row) {
-                    Some(why) if stage.is_empty() => why,
-                    Some(why) => format!("{stage}, {why}"),
-                    None => stage,
+                    _ if row.is_not_there => said,
+                    Some(why) if said.is_empty() => why,
+                    Some(why) => format!("{said}, {why}"),
+                    None => said,
                 };
-                line(at, format!("start:{}", row.name), row.wanted, cx).child(
+                let line = line(at, format!("start:{}", row.name), row.is_wanted(), cx);
+                line.when(row.is_not_there, |line| line.opacity(0.6)).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -612,7 +750,7 @@ impl Workspace {
                 )
             })
             .collect();
-        let all = if several.rows.len() > several.limit {
+        let all = if several.there().count() > several.limit {
             format!("The first {}, which is the most at once", several.limit)
         } else {
             "All of them".to_owned()
@@ -670,13 +808,15 @@ impl Workspace {
                 )
                 .child(all)
                 .children(self.together_line(several, look, cx))
+                .children(computers)
+                .children(lacks)
                 .children(self.runs_with(several, look, cx))
                 .children(batches.unwrap_or_default())
                 .child(div().text_color(colors.dim).child(text)),
-            if several.batches.is_some() {
-                "Enter starts it, Space ticks"
-            } else {
-                "Enter starts them, Space ticks"
+            match (several.batches.is_some(), can_change) {
+                (true, false) => "Enter starts it, Space ticks",
+                (false, false) => "Enter starts them, Space ticks",
+                (_, true) => "Enter starts, Space ticks, Tab: computer",
             },
             [Some(refuse), Some(agree)],
             look,
@@ -686,7 +826,7 @@ impl Workspace {
     /// What there is to choose from for all of them: a line for each part that
     /// leaves a choice.
     fn runs_with(&self, several: &Several, look: Look, cx: &mut Context<Self>) -> Vec<Div> {
-        let agents = self.agents_of(&several.project);
+        let agents = self.agents_of(&several.on);
         let mut lines = Vec::new();
         for part in Part::ALL {
             let entries = entries(part, agents, &several.choice, &several.usual);
@@ -772,6 +912,8 @@ mod tests {
             branch: format!("t{at}"),
             stage: Some(*stage),
             needs: Vec::new(),
+            has_a_branch: false,
+            is_not_there: false,
             wanted: false,
         });
         let usual = AgentChoice::default();
@@ -900,6 +1042,34 @@ mod tests {
         asked.take_foresight(None);
         assert!(matches!(asked.together, Together::Failed(_)));
         assert_eq!(ticked(&asked), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn what_the_other_computer_does_not_have_is_not_started_there() {
+        let mut asked = with_batches(&[Stage::Design; 4], 3, None);
+        assert_eq!(ticked(&asked), [0, 1, 2]);
+        asked.settle(|name| name == "t1");
+        assert_eq!(asked.names(), ["t0", "t2"]);
+        // It cannot be ticked, and the box of all of them leaves it out.
+        asked.toggle(4);
+        assert_eq!(asked.names(), ["t0", "t2", "t3"]);
+        asked.toggle(1);
+        assert_eq!(asked.names(), ["t0", "t2", "t3"]);
+        // That one starts fewer at once.
+        let choice = AgentChoice::default();
+        asked.go_to("desktop/app".to_owned(), choice.clone(), choice, 2);
+        assert_eq!((asked.on(), asked.names().len()), ("desktop/app", 2));
+    }
+
+    #[test]
+    fn what_should_merge_is_ticked_as_far_as_the_other_computer_has_it() {
+        let mut asked = looking(7);
+        let choice = AgentChoice::default();
+        asked.go_to("desktop/app".to_owned(), choice.clone(), choice, 2);
+        asked.settle(|name| name == "t0");
+        assert!(asked.take_foresight(Some(&foresight(&[0, 1, 2, 3], &[], 7))));
+        assert_eq!(asked.names(), ["t1", "t2"]);
+        assert!(!asked.can_tick_together());
     }
 
     #[test]

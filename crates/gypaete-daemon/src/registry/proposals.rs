@@ -178,7 +178,7 @@ impl Registry {
         Ok(())
     }
 
-    /// Forgets what was proposed: it was started.
+    /// Forgets what was proposed: it was started, here or on another computer.
     pub(super) fn forget_proposal(&mut self, id: u64) {
         let is_left = self.proposals.is_left(id);
         if let Some(session) = self.proposals.take(id) {
@@ -239,7 +239,8 @@ impl Registry {
             agent: agent.name().to_owned(),
             ..create
         };
-        self.create(request, create, false)
+        let fresh = create.fresh;
+        self.create(request, create, fresh)
     }
 
     /// Starts what an agent proposed: the user said so. It is started once,

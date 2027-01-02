@@ -168,7 +168,7 @@ pub(super) fn write_topic(top: &Path, name: &str, text: &str) {
     std::fs::write(folder.join(format!("{name}.md")), text).expect("it is written");
 }
 
-fn commit_topics(top: &Path) {
+pub(super) fn commit_topics(top: &Path) {
     git(top, &["add", "--all"]);
     git(
         top,

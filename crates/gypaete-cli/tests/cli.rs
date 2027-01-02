@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, CreateSession, QuestionStep, RemoteEvent, RemoteTerminal, SessionId,
-    SessionInfo, Status,
+    Client, ClientEvent, CreateSession, InWorktree, QuestionStep, RemoteEvent, RemoteTerminal,
+    SessionId, SessionInfo, Status,
 };
 use gypaete_daemon::DATA_DIR_VARIABLE;
 use gypaete_proto::handshake::{self, Protocol, Told};
@@ -2416,6 +2416,35 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
     assert!(turn.stdout.contains("Write"), "{turn:?}");
     let turn = sandbox.hook(&["hook", "claude"], Some("1"), prompt);
     assert_eq!(turn.stdout, "", "{turn:?}");
+
+    // Started on another computer, it is not proposed any more, and its agent
+    // is not told that it was dismissed.
+    let said = propose(
+        Some("1"),
+        &[&runs[..], &["-n", "far", "Far"]].concat(),
+        "Do it there.",
+    );
+    assert_eq!(said.code, Some(0), "{said:?}");
+    client
+        .started_elsewhere(proposed()[0].id)
+        .expect("it is forgotten");
+    assert_eq!(proposed(), []);
+    let turn = sandbox.hook(&["hook", "claude"], Some("1"), prompt);
+    assert_eq!(turn.stdout, "", "{turn:?}");
+    // The daemon that starts it knows nothing of it, and takes a free name.
+    let started = client
+        .create_session(CreateSession {
+            program: agent.clone(),
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: "bones".to_owned(),
+                base: String::new(),
+            }),
+            fresh: true,
+            ..CreateSession::default()
+        })
+        .expect("it starts");
+    assert_eq!(started.worktree, "bones-3");
 }
 
 #[test]

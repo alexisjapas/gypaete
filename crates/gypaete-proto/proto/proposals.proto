@@ -40,4 +40,8 @@ message DismissProposal {
   uint64 id = 1;
   // Why, in the words of the user. Empty when none is given.
   string reason = 2;
+  // It was started on another computer, whose daemon does not know of it: its
+  // agent is told nothing, as when it is started here. A daemon from before
+  // tells it that it was dismissed.
+  bool started = 3;
 }

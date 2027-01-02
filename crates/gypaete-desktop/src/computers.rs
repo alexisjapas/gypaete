@@ -688,6 +688,13 @@ impl Daemons {
         client.dismiss_proposal(id, reason)
     }
 
+    /// Forgets a proposal that was started on another computer than that of
+    /// its agent.
+    pub(crate) fn started_elsewhere(&self, id: u64) -> Result<(), ClientError> {
+        let (client, _, id) = self.of_number(id)?;
+        client.started_elsewhere(id)
+    }
+
     pub(crate) fn end_handover(&self, id: u64, withdraw: bool) -> Result<(), ClientError> {
         let (client, _, id) = self.of_number(id)?;
         client.end_handover(id, withdraw)

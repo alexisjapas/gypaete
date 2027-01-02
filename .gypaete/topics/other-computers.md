@@ -17,6 +17,7 @@ window of this one.
 - [x] The icon says what waits on every computer
 - [x] Another network: the choice of a relay
 - [ ] Used from another network than the one of the house
+- [x] The computer an agent starts on is chosen
 
 ## To try
 

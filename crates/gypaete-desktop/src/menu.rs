@@ -27,7 +27,7 @@ pub(crate) enum Runs {
 }
 
 impl Runs {
-    fn agent(agent: &AgentInfo) -> Self {
+    pub(crate) fn agent(agent: &AgentInfo) -> Self {
         Self::Agent {
             label: agent.label.clone(),
             program: agent.program.clone(),
@@ -226,10 +226,16 @@ impl Action {
     /// What the menu calls it.
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::NewTab { runs, .. } => match runs {
-                Runs::Terminal => "Terminal".to_owned(),
-                Runs::Agent { label, .. } => label.clone(),
-            },
+            Self::NewTab { place, runs } => {
+                let what = match runs {
+                    Runs::Terminal => "Terminal",
+                    Runs::Agent { label, .. } => label,
+                };
+                match computers::computer_of(&place.repository) {
+                    Some(computer) => format!("{what} on {computer}"),
+                    None => what.to_owned(),
+                }
+            }
             Self::NewWorktree { repository, runs } => {
                 let with = match runs {
                     Runs::Terminal => "New worktree with a terminal".to_owned(),
@@ -306,6 +312,17 @@ impl Action {
     /// words of the application.
     pub(crate) fn said(&self) -> Voices {
         match self {
+            Self::NewTab {
+                place: Place { repository, .. },
+                ..
+            }
+            | Self::NewWorktree { repository, .. }
+                if let Some(computer) = computers::computer_of(repository) =>
+            {
+                let label = self.label();
+                let what = label.strip_suffix(computer).unwrap_or(&label);
+                Voices::ours(what).and_theirs(computer)
+            }
             Self::GiveAnswer { label, .. } => Voices::theirs(label),
             Self::Push {
                 remote, commits: 0, ..
@@ -471,8 +488,8 @@ pub(crate) fn of_repository(
             runs,
         })
         .collect();
-    // The task that is asked for is one of this computer: the arrow
-    // beside the "+" starts one on another.
+    // A task is asked for from the repository of this computer: another one
+    // is chosen where it is typed.
     if computers::computer_of(&repository).is_none() {
         actions.push(Action::NewTask {
             repository: repository.clone(),

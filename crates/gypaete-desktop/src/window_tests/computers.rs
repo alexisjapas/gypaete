@@ -26,9 +26,9 @@ const DESKTOP: &str = "desktop";
 
 /// The other computer: its daemon, a client of it, and the stand-in for
 /// the link, to which what it says next is sent.
-struct Desktop {
+pub(super) struct Desktop {
     daemon: Option<Daemon>,
-    client: Client,
+    pub(super) client: Client,
     runtime_dir: RuntimeDir,
     data_dir: std::path::PathBuf,
     link: mpsc::Sender<String>,
@@ -85,7 +85,7 @@ impl Desktop {
     }
 
     /// The other computer stops answering, as when it is turned off.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if let Some(daemon) = self.daemon.take() {
             for session in self.client.list_sessions().unwrap_or_default() {
                 let _ = self.client.close_session(&session.id);
@@ -1267,7 +1267,7 @@ fn the_page_asks_once_to_reach_the_computers_from_anywhere_and_says_how_they_are
 
 /// Has both computers have the repository `app`: a client of this one, the
 /// other one, and the folder on each.
-fn both_have_app(harness: &mut Harness) -> (Client, Desktop, PathBuf, PathBuf) {
+pub(super) fn both_have_app(harness: &mut Harness) -> (Client, Desktop, PathBuf, PathBuf) {
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });

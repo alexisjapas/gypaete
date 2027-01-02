@@ -171,6 +171,9 @@ by side.
   with, among those that are ticked or at work. You do not have to wait for it, and
   it is asked again only once the main branch moved or a topic is new. It needs
   Claude Code, and uses your subscription.
+  With [another computer](#two-computers) paired, "Start an agent" and
+  "Start several" say on which one the agents start: this one, unless you choose
+  another.
 - **Auto-mode**, beside it, goes through topics without you. You tick them,
   those that need another one included, choose one batch or to keep going, and
   how many topics a batch has at most, from one to nine: that number is kept for
@@ -858,7 +861,8 @@ A proposal is shown at the top of the terminal of the agent that made it, as
 wide as that terminal, under its bar: when several share a page, the others
 keep all their room. While that terminal is not on the screen, its tab says
 "proposes". You see the message the new agent would get, with the agent, the
-model and the effort, which you can change. Nothing starts until you click
+model and the effort, which you can change, and [the computer](#two-computers)
+when another has the repository too. Nothing starts until you click
 "Start".
 "Dismiss" tells the agent that proposed it that it will not be started, if it
 is Claude Code. To say why, click "Reason" beside it and write it: Enter
@@ -1196,12 +1200,27 @@ Once they are paired, the window of each shows the other too:
   worktrees, with its name at the end of their line. A click on that main
   branch offers a terminal or an agent there, as on the one of this computer. A
   repository only the other has is shown with its name beside.
-- The "+" of a repository starts a worktree on this computer; the small arrow
-  beside it, on another that has the repository too. A worktree is merged on
-  its own computer, into the main branch there, whichever window asks: when its
-  tests have to run first, they run there, and this window shows them, what
-  comes of them, and "Merge", "Cancel" or "Ask an agent to fix it" as for its
-  own. Several are merged at once from the window of their computer only.
+- **Where an agent starts is yours to choose**, wherever the window starts one:
+  a topic or several of them on the page of a project, auto-mode, the "+" of a
+  repository, a task, a decision. The line "On" has this computer, chosen unless
+  you change it, and each other one that has the repository; Tab goes from one
+  to the next, except for a task, where you click. For what an agent proposes,
+  it is in the menu of the arrow beside "Start", and the button then says "on
+  desktop". The "+" of the tabs of a main working tree offers a terminal or an
+  agent on the other computers too. The small arrow beside the "+" of a
+  repository asks for a worktree on another directly.
+- What is offered is what the chosen computer has: its agents, their models, and
+  whether they can be drawn as a conversation. The work starts from the main
+  branch of that computer; when it lacks commits of this one, you are told so
+  first. A topic that computer does not have yet cannot be started there, and it
+  says so. So does a computer that does not answer, that does not have the
+  repository, or that has no agent.
+- Some work stays on its computer: a new tab in a worktree, what is proposed for
+  a worktree that exists, a topic or a decision that is only on a branch.
+- A worktree is merged on its own computer, into the main branch there,
+  whichever window asks: when its tests have to run first, they run there, and
+  this window shows them, what comes of them, and "Merge", "Cancel" or "Ask an
+  agent to fix it" as for its own. Several are merged at once from the window of their computer only.
 - The main branches of a repository that both have follow each other while
   the two are connected: what is merged on one is there on the other a moment
   later, and nothing goes through a forge. When both merged while they were
@@ -1252,8 +1271,7 @@ Once they are paired, the window of each shows the other too:
   update the one that is behind. What an older computer does not know how to do
   is said where you ask for it, with its version. `--version` says that of each
   program, with the commit it was built from.
-- The task asked for with Ctrl+Shift+N, and putting worktrees together, are
-  of this computer only.
+- Putting worktrees together is of this computer only.
 
 ## From your phone
 

@@ -71,6 +71,15 @@ impl Workspace {
                 }
                 _ => false,
             };
+            if event.keystroke.key == "tab"
+                && !held.control
+                && !held.alt
+                && matches!(self.said, Some(Said::Several(_)))
+            {
+                self.start_them_on_the_next(window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if stepped {
                 cx.stop_propagation();
                 cx.notify();
@@ -107,6 +116,8 @@ impl Workspace {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     prompt.insert(&text);
                 }
+            } else if event.keystroke.key == "tab" && !held.control && !held.alt {
+                self.name_it_on_the_next(window, cx);
             } else {
                 let named = prompt.key(&event.keystroke);
                 self.named(named, window, cx);
