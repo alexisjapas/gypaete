@@ -7,6 +7,7 @@ mod forge;
 mod handovers;
 mod hosts;
 mod mains;
+mod on_topic;
 mod proposals;
 mod questions;
 mod requests;
@@ -52,6 +53,7 @@ use forge::HeldFailure;
 pub(crate) use self::auto::AutoDone;
 use self::auto::Autos;
 use self::mains::Mains;
+use self::on_topic::Looked;
 use self::proposals::Proposed;
 pub(crate) use self::reviews::ReviewDone;
 use self::reviews::Reviews;
@@ -152,6 +154,13 @@ pub(crate) enum Event {
     },
     /// A thread looked up what a proposal is to be checked with.
     Proposed(Box<Proposed>),
+    /// A thread looked up who can be on the topics of a repository.
+    TopicsLookedAt {
+        repository: String,
+        looked: Box<Looked>,
+    },
+    /// An agent appeared on a paired computer, or may have.
+    AgentsElsewhere,
     /// A thread asks what runs, before it removes a worktree.
     Running {
         reply: mpsc::SyncSender<Running>,
@@ -496,6 +505,7 @@ impl Registry {
     pub(crate) fn run(mut self, inbox: &Inbox<Event>) {
         self.take_merges_up();
         self.watch_computers();
+        self.look_at_topics();
         while let Ok(event) = inbox.recv() {
             // What a terminal shows says nothing of what comes next.
             let is_shown = matches!(
@@ -557,6 +567,9 @@ impl Registry {
                     }
                     if let Some(proposal) = accepted {
                         self.forget_proposal(proposal);
+                    }
+                    if Self::is_on_a_worktree(&info) {
+                        self.look_at_topics();
                     }
                     // What its agent reported before it was there.
                     for (request, event) in self.take_early(&info.id) {
@@ -643,6 +656,10 @@ impl Registry {
                     self.tell_of_pull_request(request, *to_tell);
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
+                Event::TopicsLookedAt { repository, looked } => {
+                    self.topics_looked_at(&repository, &looked);
+                }
+                Event::AgentsElsewhere => self.look_at_topics(),
                 Event::Review(done) => self.take_review(*done),
                 Event::Auto {
                     repository,

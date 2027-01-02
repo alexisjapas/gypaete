@@ -1159,6 +1159,7 @@ impl Registry {
                 base: String::new(),
             }),
             choice: Some(run.choice.clone()),
+            topic: topic.name.clone(),
             ..CreateSession::default()
         };
         if !self.create_chosen(request, create) {

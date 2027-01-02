@@ -197,6 +197,9 @@ message CreateSession {
   // name already, the new one gets a number after it. Without it, and with a
   // daemon from before, that branch is gone on with.
   bool fresh = 16;
+  // The topic of the repository that the agent is started on, by its name.
+  // The daemon keeps that the worktree it starts in is for it. Empty for none.
+  string topic = 17;
 }
 
 // Goes on with the conversation of an agent that runs or is stopped, in its

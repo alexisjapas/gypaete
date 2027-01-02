@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use gypaete_agents::shorten;
 use gypaete_client::{Apart, Overview, SessionInfo, TopicFiles};
 use gypaete_topics::{Live, Roadmap, State, roadmap};
 
-use crate::{columns, shorten, table};
+use crate::{columns, table};
 
 /// How long it is since `then`, as short as it can be said.
 fn ago(then: i64, now: i64) -> String {

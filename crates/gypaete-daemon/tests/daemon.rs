@@ -5716,6 +5716,7 @@ fn a_request_goes_to_the_agent_that_is_on_its_subject() {
         to: to.clone(),
         summary: summary.to_owned(),
         message: "Slowly.\n/clear".to_owned(),
+        at_once: false,
     };
     let asked = || {
         let file = directory.data_dir().join("worktrees/app/there.asked");
@@ -9464,12 +9465,11 @@ impl OtherDaemon {
 struct FollowingDaemon {
     connection: UnixStream,
     requests: Mutex<Sender<UnixStream, ClientMessage>>,
-    replies: Mutex<mpsc::Receiver<Vec<MainBranch>>>,
+    replies: Mutex<mpsc::Receiver<ServerReply>>,
 }
 
-impl Following for FollowingDaemon {
-    fn mains(&self) -> Result<Vec<MainBranch>, String> {
-        let request = ClientRequest::ListMains { follow: true };
+impl FollowingDaemon {
+    fn ask(&self, request: ClientRequest) -> Result<ServerReply, String> {
         self.requests
             .lock()
             .expect("not poisoned")
@@ -9477,6 +9477,33 @@ impl Following for FollowingDaemon {
             .map_err(|error| error.to_string())?;
         let replies = self.replies.lock().expect("not poisoned");
         replies.recv().map_err(|error| error.to_string())
+    }
+}
+
+impl Following for FollowingDaemon {
+    fn mains(&self) -> Result<Vec<MainBranch>, String> {
+        match self.ask(ClientRequest::ListMains { follow: true })? {
+            ServerReply::Mains(mains) => Ok(mains),
+            other => panic!("expected the main branches, got {other:?}"),
+        }
+    }
+
+    fn place(&self, repository: &str) -> Result<(Vec<SessionInfo>, Vec<WorktreeInfo>), String> {
+        let repository = repository.to_owned();
+        let sessions = self.ask(ClientRequest::ListSessions)?;
+        let worktrees = self.ask(ClientRequest::ListWorktrees { repository })?;
+        match (sessions, worktrees) {
+            (ServerReply::Sessions(sessions), ServerReply::Worktrees(worktrees)) => {
+                Ok((sessions, worktrees))
+            }
+            other => panic!("expected who is there, got {other:?}"),
+        }
+    }
+
+    fn watch(&self) -> Result<(), String> {
+        let reply = self.ask(ClientRequest::Subscribe)?;
+        assert_eq!(reply, ServerReply::Ok);
+        Ok(())
     }
 }
 
@@ -9546,15 +9573,19 @@ impl Reaching for ReachingDaemon {
             let mut messages = Receiver::<_, ServerMessage>::new(BufReader::new(reading));
             while let Ok(message) = messages.receive() {
                 match message {
-                    ServerMessage::Reply {
-                        reply: ServerReply::Mains(mains),
-                        ..
-                    } => {
-                        let _ = answer.send(mains);
+                    ServerMessage::Reply { reply, .. } => {
+                        let _ = answer.send(reply);
                     }
                     ServerMessage::Event(ServerEvent::MainsChanged(mains)) => {
                         told(FromComputer::Mains(mains));
                     }
+                    ServerMessage::Event(ServerEvent::SessionAdded(info)) => {
+                        if !info.agent.is_empty() {
+                            told(FromComputer::Started);
+                        }
+                    }
+                    // What a daemon that subscribed is told besides.
+                    ServerMessage::Event(_) => {}
                     other => panic!("not what was asked for: {other:?}"),
                 }
             }
@@ -12006,4 +12037,253 @@ fn auto_mode_that_is_stopped_while_a_repair_is_reviewed_gives_it_up() {
         .join(FOLDER);
     wait_until("it is given up", || !folder.exists());
     assert!(!topics.is_in_main("fixed"));
+}
+
+/// A repository `app` with the topics `voice` and `phone`, and a stand-in for
+/// an agent.
+struct OnTopics {
+    directory: TestDir,
+    claude: String,
+}
+
+impl OnTopics {
+    fn write(app: &Path) {
+        git(app, &["config", "user.name", "Someone"]);
+        git(app, &["config", "user.email", "someone@example.invalid"]);
+        for name in ["voice", "phone"] {
+            let text = format!("# {name}\n\n- Stage: idea\n\nWhat for.\n");
+            write_in(app, &format!(".gypaete/topics/{name}.md"), &text);
+        }
+        commit_all(app);
+    }
+
+    fn claude(directory: &TestDir) -> String {
+        let program = directory.0.path().join("bin").join("claude");
+        text(&write_program(&program, FAKE_CLAUDE))
+    }
+
+    fn new() -> (Self, Daemon, TestClient) {
+        let directory = TestDir::new();
+        let daemon = directory.start();
+        let mut client = directory.client();
+        let app = directory.repository("app");
+        Self::write(&app);
+        client.add_repository(&app, "").expect("added");
+        client.expect_ok(ClientRequest::Subscribe);
+        let claude = Self::claude(&directory);
+        (Self { directory, claude }, daemon, client)
+    }
+
+    /// What was written to the agent of a worktree.
+    fn asked(&self, worktree: &str) -> String {
+        let file = format!("worktrees/app/{worktree}.asked");
+        std::fs::read_to_string(self.directory.data_dir().join(file)).unwrap_or_default()
+    }
+}
+
+/// Starts an agent in the worktree `name`, on a topic if one is given.
+fn agent_on(client: &mut TestClient, claude: &str, name: &str, topic: &str) -> SessionId {
+    let started = client.try_create(CreateSession {
+        program: claude.to_owned(),
+        env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+        cwd: "/".to_owned(),
+        size: GridSize::new(80, 8),
+        worktree: Some(branch("app", name)),
+        topic: topic.to_owned(),
+        ..CreateSession::default()
+    });
+    started.expect("the agent starts").id
+}
+
+fn propose_for(session: &SessionId, name: &str, topic: &str, beside: bool) -> ClientRequest {
+    ClientRequest::Propose {
+        session: session.clone(),
+        proposal: Proposal {
+            name: name.to_owned(),
+            summary: "Dictate to an agent".to_owned(),
+            message: "It has to be local.".to_owned(),
+            topic: topic.to_owned(),
+            beside,
+            ..Proposal::default()
+        },
+    }
+}
+
+fn proposed_by(client: &mut TestClient, session: &SessionId) -> Vec<Proposal> {
+    let mut sessions = client.list().into_iter();
+    let info = sessions.find(|info| info.id == *session);
+    info.expect("it is there").proposals
+}
+
+#[test]
+fn a_topic_that_an_agent_is_on_is_not_proposed_again() {
+    let (topics, _daemon, mut client) = OnTopics::new();
+    let here = agent_on(&mut client, &topics.claude, "here", "");
+    // Whatever the worktree is called: it is for what it was started on.
+    let there = agent_on(&mut client, &topics.claude, "local-speech", "voice");
+    let worktrees = client.worktrees("app");
+    let speech = worktrees.iter().find(|one| one.name == "local-speech");
+    assert_eq!(speech.expect("it is there").topic, "voice");
+
+    // By the name of the topic, or by that of the worktree alone.
+    for (name, topic) in [("dictation", "voice"), ("voice", "")] {
+        let refusal = client.expect_error(propose_for(&here, name, topic, false));
+        let who = format!("session {there} in the worktree local-speech");
+        assert!(refusal.message.contains(&who), "{}", refusal.message);
+        let to = format!("--to {there} gives");
+        assert!(refusal.message.contains(&to), "{}", refusal.message);
+    }
+    assert!(proposed_by(&mut client, &here).is_empty());
+    let refusal = client.expect_error(propose_for(&here, "bones", "bones", false));
+    assert!(
+        refusal.message.ends_with(": phone, voice"),
+        "{}",
+        refusal.message
+    );
+    let refusal = client.expect_error(propose_for(&there, "more", "voice", false));
+    assert!(
+        refusal.message.contains("your own work"),
+        "{}",
+        refusal.message
+    );
+
+    // On purpose, and the user sees beside whom.
+    client.expect_ok(propose_for(&here, "dictation", "voice", true));
+    let [proposal] = &proposed_by(&mut client, &here)[..] else {
+        panic!("one is proposed");
+    };
+    assert_eq!(proposal.topic, "voice");
+    assert_eq!(proposal.taken_by, "an agent in local-speech");
+
+    // What waits for the user counts as well, but not for who proposed it.
+    client.expect_ok(propose_for(&here, "phone", "", false));
+    client.expect_ok(propose_for(&here, "pocket", "phone", false));
+    assert_eq!(proposed_by(&mut client, &here).len(), 2);
+    let refusal = client.expect_error(propose_for(&there, "phone", "", false));
+    let to = format!("--to {here} has the agent that made it");
+    assert!(refusal.message.contains(&to), "{}", refusal.message);
+}
+
+#[test]
+fn a_proposal_goes_away_when_an_agent_comes_on_its_topic_first() {
+    let (topics, daemon, mut client) = OnTopics::new();
+    let here = agent_on(&mut client, &topics.claude, "here", "");
+    client.expect_ok(propose_for(&here, "voice", "", false));
+    client.expect_ok(propose_for(&here, "pocket", "phone", true));
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&here, Status::Working);
+    client.events.clear();
+
+    // The user starts one from its card, and another on the other topic.
+    let there = agent_on(&mut client, &topics.claude, "voice", "voice");
+    agent_on(&mut client, &topics.claude, "phone", "phone");
+    let is_settled = |event: &ServerEvent| {
+        matches!(event, ServerEvent::SessionChanged(info)
+            if info.id == here
+                && matches!(&info.proposals[..], [left] if !left.taken_by.is_empty()))
+    };
+    let ServerEvent::SessionChanged(info) = client.event(is_settled) else {
+        unreachable!();
+    };
+    // What was to be beside another one stays.
+    assert_eq!(info.proposals[0].topic, "phone");
+    assert_eq!(info.proposals[0].taken_by, "an agent in phone");
+
+    // Its agent is told once it is at rest, also by another daemon.
+    assert_eq!(topics.asked("here"), "");
+    drop(client);
+    drop(daemon);
+    let _daemon = topics.directory.start();
+    let mut client = topics.directory.client();
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnEnded));
+    wait_until("it was not told", || topics.asked("here").ends_with("\r\n"));
+    let told = topics.asked("here");
+    for part in [
+        "The session you proposed in Gypaete is not proposed any more",
+        &format!("session {there} in the worktree voice"),
+        &format!("--to {there} gives"),
+        "Dictate to an agent\n\nIt has to be local.",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+}
+
+#[test]
+fn an_agent_on_the_topic_on_another_computer_counts_too() {
+    let mut both = TwoComputers::new();
+    let app = both.laptop.0.path().join("app");
+    OnTopics::write(&app);
+    let head = git(&app, &["rev-parse", "HEAD"]);
+    main_until(&mut both.at_laptop, |main| main.head == head);
+    main_until(&mut both.at_desktop, |main| main.head == head);
+    let (on_laptop, on_desktop) = (
+        OnTopics::claude(&both.laptop),
+        OnTopics::claude(&both.desktop),
+    );
+    let here = agent_on(&mut both.at_desktop, &on_desktop, "here", "");
+    agent_on(&mut both.at_laptop, &on_laptop, "local-speech", "voice");
+    let refusal = both
+        .at_desktop
+        .expect_error(propose_for(&here, "voice", "", false));
+    let who = "on the computer laptop, session ";
+    assert!(refusal.message.contains(who), "{}", refusal.message);
+    assert!(!refusal.message.contains("--to"), "{}", refusal.message);
+
+    // One that appears there while a proposal waits here.
+    both.at_desktop
+        .expect_ok(propose_for(&here, "phone", "", false));
+    both.at_desktop.events.clear();
+    agent_on(&mut both.at_laptop, &on_laptop, "pocket", "phone");
+    both.at_desktop.event(|event| {
+        matches!(event, ServerEvent::SessionChanged(info)
+            if info.id == here && info.proposals.is_empty())
+    });
+
+    // One that does not answer is not waited for without end.
+    both.apart();
+    both.at_desktop
+        .expect_ok(propose_for(&here, "voice", "", false));
+}
+
+#[test]
+fn an_agent_at_work_is_told_after_its_step_what_cannot_wait() {
+    let (topics, _daemon, mut client) = OnTopics::new();
+    let here = agent_on(&mut client, &topics.claude, "here", "");
+    let there = agent_on(&mut client, &topics.claude, "voice", "voice");
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&there, Status::Working);
+    client.expect_ok(ClientRequest::HandOver {
+        from: here.clone(),
+        to: there.clone(),
+        summary: "Stop here".to_owned(),
+        message: "The other one has it.".to_owned(),
+        at_once: true,
+    });
+    let held = HandoverStep::Held("its agent takes it after the step it is at".to_owned());
+    wait_for_handover(&mut client, &there, &held);
+
+    let mut step = |takes_note| {
+        client.request(ClientRequest::AgentEvent {
+            session: there.clone(),
+            event: AgentEvent::new(AgentEventKind::Unblocked),
+            takes_note,
+        })
+    };
+    // A step of one of its sub-agents, or a program of before.
+    assert_eq!(step(false), ServerReply::Ok);
+    let ServerReply::Note(note) = step(true) else {
+        panic!("it is told");
+    };
+    assert!(
+        note.ends_with("Stop here\n\nThe other one has it."),
+        "{note}"
+    );
+    assert!(note.contains("directly comes first"), "{note}");
+    assert_eq!(step(true), ServerReply::Ok);
+    // Both sides see it, and nothing is typed in its terminal.
+    wait_for_handover(&mut client, &there, &HandoverStep::Given);
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&there, Status::Done);
+    assert_eq!(topics.asked("voice"), "");
+    assert!(client.list().iter().any(|info| info.id == there));
 }

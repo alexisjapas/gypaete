@@ -535,6 +535,7 @@ impl Registry {
             agent: Some(agent),
             agent_dir,
             worktree: None,
+            topic: String::new(),
             conversation: None,
             setup: None,
             fresh: false,
@@ -549,6 +550,7 @@ impl Registry {
         let pending = crate::repositories::Pending {
             cwd: path.to_string_lossy().into_owned(),
             branch: None,
+            topic: String::new(),
         };
         self.reviews.next_request += 1;
         let request = Request {

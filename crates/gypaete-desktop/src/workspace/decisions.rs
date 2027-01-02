@@ -1033,8 +1033,9 @@ impl Workspace {
             Some(told) => told.clone(),
             None => replies::request(&decision, choice, &words),
         };
-        let mut prompt =
-            WorktreePrompt::new(repository.clone(), runs, &branch).asking(request.clone());
+        let mut prompt = WorktreePrompt::new(repository.clone(), runs, &branch)
+            .asking(request.clone())
+            .on_topic(decision.topic.clone());
         // What is only on a branch is on that computer alone.
         prompt.stays = !decision.worktree.is_empty();
         self.prompt = None;

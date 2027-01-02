@@ -21,6 +21,7 @@ use crate::drawn::Named as _;
 use crate::marks::{self, MARK, Sign};
 use crate::places::Place;
 use crate::status::Mark;
+use crate::task_prompt::WorktreePrompt;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::voices::Voices;
@@ -385,7 +386,8 @@ impl Workspace {
             return;
         };
         let request = text.read(cx).text().trim().to_owned();
-        self.ask_for_a_worktree(there, runs, &branch, request, window, cx);
+        let prompt = WorktreePrompt::new(there, runs, &branch).asking(request);
+        self.ask_for_a_worktree(prompt, window, cx);
     }
 
     pub(super) fn shown_project_mut(&mut self) -> Option<&mut Told> {

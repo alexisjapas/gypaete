@@ -51,6 +51,9 @@ pub(crate) enum Topic {
     /// The user dismissed sessions the agent proposed: all of those that
     /// were not told yet, in one message.
     Dismissed,
+    /// Other agents came on the topics of what the agent proposed, which is
+    /// not proposed any more: all that it was not told yet, in one message.
+    Overtaken,
     /// The blocking points that the reviewer of its worktree found (ADR
     /// 0058).
     Review,
@@ -71,6 +74,7 @@ impl Topic {
             | Topic::Answer(_)
             | Topic::Decision(_)
             | Topic::Dismissed
+            | Topic::Overtaken
             | Topic::PullRequest(_) => false,
         }
     }

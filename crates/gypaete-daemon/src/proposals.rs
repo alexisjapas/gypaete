@@ -44,11 +44,16 @@ const REASON_CHARACTERS: usize = 2000;
 /// proposed it, what it was about and why, which can be empty.
 type Dismissed = (SessionId, String, String);
 
+/// A proposal for a topic that an agent came on first, which its agent is not
+/// told of yet: the session that proposed it, and what it is told.
+type Overtaken = (SessionId, String);
+
 /// What was proposed and not answered.
 pub(crate) struct Proposals {
     next: u64,
     waiting: Vec<Waiting>,
     dismissed: Vec<Dismissed>,
+    overtaken: Vec<Overtaken>,
     /// `None` for what is kept nowhere, in tests.
     file: Option<Keeper>,
 }
@@ -59,6 +64,7 @@ impl std::fmt::Debug for Proposals {
             .field("next", &self.next)
             .field("waiting", &self.waiting)
             .field("dismissed", &self.dismissed)
+            .field("overtaken", &self.overtaken)
             .finish_non_exhaustive()
     }
 }
@@ -85,6 +91,7 @@ struct Kept {
     next: u64,
     waiting: Vec<Waiting>,
     dismissed: Vec<Dismissed>,
+    overtaken: Vec<Overtaken>,
 }
 
 impl Proposals {
@@ -97,6 +104,7 @@ impl Proposals {
             next: first.max(1),
             waiting: Vec::new(),
             dismissed: Vec::new(),
+            overtaken: Vec::new(),
             file: None,
         }
     }
@@ -110,6 +118,7 @@ impl Proposals {
             next: first.max(kept.next).max(1),
             waiting: kept.waiting,
             dismissed: kept.dismissed,
+            overtaken: kept.overtaken,
             file: Some(Keeper::new(directory, FILE_NAME)),
         }
     }
@@ -125,6 +134,7 @@ impl Proposals {
             .filter(|waiting| !waiting.closed)
             .map(|waiting| &waiting.by)
             .chain(self.dismissed.iter().map(|(by, ..)| by))
+            .chain(self.overtaken.iter().map(|(by, _)| by))
             .filter(|by| !known(by))
             .cloned()
             .collect();
@@ -145,11 +155,19 @@ impl Proposals {
             let (words, besides) = self.told_of(&session, false);
             messages.post_with(&session, Topic::Dismissed, &words, &besides);
         }
+        for (session, _) in &self.overtaken {
+            self.tell_overtaken(session, messages);
+        }
     }
 
     fn write(&self) {
         if let Some(file) = &self.file {
-            file.write(render(self.next, &self.waiting, &self.dismissed));
+            file.write(render(
+                self.next,
+                &self.waiting,
+                &self.dismissed,
+                &self.overtaken,
+            ));
         }
     }
 
@@ -166,10 +184,7 @@ impl Proposals {
         let mut proposal = checked(proposal)?;
         proposal.id = self.next;
         let same = self.waiting.iter_mut().find(|known| {
-            known.by == *session
-                && !known.closed
-                && (&known.proposal.name, &known.proposal.worktree)
-                    == (&proposal.name, &proposal.worktree)
+            known.by == *session && !known.closed && is_instead_of(&proposal, &known.proposal)
         });
         if let Some(known) = same {
             known.proposal = proposal;
@@ -322,6 +337,53 @@ impl Proposals {
         }
     }
 
+    /// What waits for the user and is for a topic, in any repository.
+    pub(crate) fn for_topics(&self) -> impl Iterator<Item = &Waiting> {
+        let waiting = self.waiting.iter();
+        waiting.filter(|known| !known.proposal.topic.is_empty())
+    }
+
+    /// Takes note of who is on the topic of a proposal, in words for the user.
+    /// Returns whether that is something else than before.
+    pub(crate) fn note_taken_by(&mut self, id: u64, words: &str) -> bool {
+        let mut waiting = self.waiting.iter_mut();
+        let known = waiting.find(|known| known.proposal.id == id);
+        let Some(known) = known.filter(|known| known.proposal.taken_by != words) else {
+            return false;
+        };
+        words.clone_into(&mut known.proposal.taken_by);
+        true
+    }
+
+    /// An agent came on the topic of a proposal before the user answered it:
+    /// it is not proposed any more, and its agent is told `words` as soon as
+    /// it is at rest. What it had written is in them: it is for that agent to
+    /// say what becomes of it.
+    pub(crate) fn overtake(&mut self, id: u64, words: &str, messages: &mut Messages) {
+        let Some(by) = self.take(id) else {
+            return;
+        };
+        self.overtaken.push((by.clone(), words.to_owned()));
+        self.tell_overtaken(&by, messages);
+        self.write();
+    }
+
+    fn tell_overtaken(&self, session: &SessionId, messages: &mut Messages) {
+        let of_it = self.overtaken.iter().filter(|(by, _)| by == session);
+        let of_it: Vec<&str> = of_it.map(|(_, words)| words.as_str()).collect();
+        let words = Agent::overtaken(of_it.len());
+        messages.post_with(session, Topic::Overtaken, &words, &of_it.join("\n\n"));
+    }
+
+    /// The agent of a session was told that others came first.
+    pub(crate) fn told_overtaken(&mut self, session: &SessionId) {
+        let before = self.overtaken.len();
+        self.overtaken.retain(|(by, _)| by != session);
+        if self.overtaken.len() != before {
+            self.write();
+        }
+    }
+
     /// A session was closed: what it proposed waits in the main working tree
     /// of its repository, and what its agent was to be told is forgotten. One
     /// that is only stopped keeps both. Returns whether anything of it waits
@@ -339,11 +401,26 @@ impl Proposals {
         }
         self.told(session);
         messages.withdraw(session, Topic::Dismissed);
+        self.told_overtaken(session);
+        messages.withdraw(session, Topic::Overtaken);
         left
     }
 }
 
-fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
+/// Whether what a session proposes takes the place of what it proposed before:
+/// under the same name, or for the same topic unless one is to be beside the
+/// other.
+pub(crate) fn is_instead_of(new: &Proposal, old: &Proposal) -> bool {
+    (&old.name, &old.worktree) == (&new.name, &new.worktree)
+        || (!new.topic.is_empty() && new.topic == old.topic && !new.beside && !old.beside)
+}
+
+fn render(
+    next: u64,
+    waiting: &[Waiting],
+    dismissed: &[Dismissed],
+    overtaken: &[Overtaken],
+) -> String {
     let waiting: Vec<Value> = waiting
         .iter()
         .map(|known| {
@@ -362,6 +439,8 @@ fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
                 "model": proposal.model,
                 "effort": proposal.effort,
                 "worktree": proposal.worktree,
+                "topic": proposal.topic,
+                "beside": proposal.beside,
             })
         })
         .collect();
@@ -371,6 +450,10 @@ fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
             json!({ "by": by.as_str(), "summary": summary, "reason": reason })
         })
         .collect();
+    let overtaken: Vec<Value> = overtaken
+        .iter()
+        .map(|(by, words)| json!({ "by": by.as_str(), "words": words }))
+        .collect();
     let mut text = format!(
         "{:#}",
         json!({
@@ -378,6 +461,7 @@ fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
             "next": next,
             "waiting": waiting,
             "dismissed": dismissed,
+            "overtaken": overtaken,
         })
     );
     text.push('\n');
@@ -426,6 +510,13 @@ fn parse(text: &str) -> Result<Kept, String> {
                     effort: string(entry, "effort"),
                     worktree: string(entry, "worktree"),
                     from_worktree: String::new(),
+                    topic: string(entry, "topic"),
+                    beside: entry
+                        .get("beside")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    // It is looked at again.
+                    taken_by: String::new(),
                 },
             })
         })
@@ -437,6 +528,13 @@ fn parse(text: &str) -> Result<Kept, String> {
             Ok((by, string(entry, "summary"), string(entry, "reason")))
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // A daemon from before kept none.
+    let overtaken = value.get("overtaken").and_then(Value::as_array);
+    let overtaken = overtaken
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((session(entry)?, string(entry, "words"))))
+        .collect();
     // Whatever the file says, no number is given twice.
     let after = waiting.iter().map(|known| known.proposal.id + 1).max();
     let next = value.get("next").and_then(Value::as_u64).unwrap_or(1);
@@ -444,6 +542,7 @@ fn parse(text: &str) -> Result<Kept, String> {
         next: next.max(after.unwrap_or(1)),
         waiting,
         dismissed,
+        overtaken,
     })
 }
 
@@ -544,6 +643,9 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         model,
         effort,
         worktree,
+        topic,
+        beside,
+        taken_by,
         ..
     } = proposal;
     // One that is there is called as it is.
@@ -587,6 +689,9 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         effort,
         worktree,
         from_worktree: String::new(),
+        topic,
+        beside,
+        taken_by,
     })
 }
 

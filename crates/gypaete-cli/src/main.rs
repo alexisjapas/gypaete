@@ -27,7 +27,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
-use gypaete_agents::{Agent, foresee, review};
+use gypaete_agents::{Agent, foresee, review, shorten};
 use gypaete_client::{
     AgentEventKind, Card, Client, ClientError, ClientEvent, Comparison, CreateSession, Document,
     ErrorCode, ForeseenTopic, InWorktree, JoinedMain, OtherMain, PointAnswer, Proposal, Readiness,
@@ -390,6 +390,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Propose {
             destination,
+            topic,
+            beside,
+            now,
             choice,
             summary,
         } => {
@@ -404,8 +407,17 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let (name, worktree) = match destination {
                 Destination::Session(to) => {
                     client
-                        .hand_over(&session, &SessionId::new(to), &summary, &message)
+                        .hand_over(&session, &SessionId::new(to), &summary, &message, now)
                         .map_err(explain)?;
+                    if now {
+                        print(
+                            "Handed over: Gypaete gives it to that agent after the step it is at, \
+                             or at once when it is at rest, and shows the user what becomes of it. \
+                             Tell them in one line which agent it went to and why it could not \
+                             wait, and go on with the work here.",
+                        );
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     print(
                         "Handed over: Gypaete gives it to that agent once it is at rest, and \
                          shows the user what becomes of it. Tell them in one line which agent it \
@@ -424,6 +436,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 model: choice.model,
                 effort: choice.effort,
                 worktree,
+                topic,
+                beside,
                 ..Proposal::default()
             };
             client.propose(&session, proposal).map_err(explain)?;
@@ -989,10 +1003,12 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         return Ok(());
     };
     // What the daemon kept for the next turn is given with it, and what it
-    // finds out as a turn ends with that end.
+    // finds out as a turn ends with that end. What cannot wait for it is given
+    // after a step.
     let takes_note = match event.kind {
         AgentEventKind::TurnStarted => agent.told_at_turn("").is_some(),
         AgentEventKind::TurnEnded => agent.told_at_end(&said, "").is_some(),
+        AgentEventKind::Unblocked => agent.told_at_step(&said, "").is_some(),
         _ => false,
     };
     let kind = event.kind;
@@ -1007,6 +1023,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     .map_err(|error| Unreported::Failed(explain(error)))?;
     let told = note.and_then(|note| match kind {
         AgentEventKind::TurnEnded => agent.told_at_end(&said, &note),
+        AgentEventKind::Unblocked => agent.told_at_step(&said, &note),
         _ => agent.told_at_turn(&note),
     });
     if let Some(told) = told {
@@ -1759,18 +1776,6 @@ fn shown(word: &std::ffi::OsStr) -> String {
     }
 }
 
-/// Cuts a text to `length` characters, ending it with an ellipsis, and
-/// leaves out what would break a line.
-fn shorten(text: &str, length: usize) -> String {
-    let text: String = text.chars().filter(|ch| !ch.is_control()).collect();
-    if text.chars().count() <= length {
-        return text;
-    }
-    let mut short: String = text.chars().take(length.saturating_sub(1)).collect();
-    short.push('…');
-    short
-}
-
 /// Minimal logger, to standard error: for the daemon and the hosts, whose
 /// warnings would otherwise be lost.
 mod logger {
@@ -2177,13 +2182,5 @@ app         wren      wren    -         /data/wren   to update after ibex
             Some("merged")
         );
         assert_eq!(remains_in_words(&left(2, 1), &["4"]), None);
-    }
-
-    #[test]
-    fn long_or_odd_texts_do_not_break_the_table() {
-        assert_eq!(shorten("short", 8), "short");
-        assert_eq!(shorten("exactly8", 8), "exactly8");
-        assert_eq!(shorten("more than eight", 8), "more th…");
-        assert_eq!(shorten("two\nlines\x1b[31m", 20), "twolines[31m");
     }
 }

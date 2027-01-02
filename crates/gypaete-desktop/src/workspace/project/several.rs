@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 use gypaete_client::{
     AgentChoice, AgentInfo, AutoRequest, CreateSession, ForeseeTopics, Foresight, InWorktree,
-    SessionInfo, TopicForesight,
+    SessionInfo, TopicForesight, WorktreeInfo,
 };
 use gypaete_topics::Stage;
 use gypaete_topics::first_request;
@@ -333,9 +333,13 @@ impl Workspace {
         };
         let mut taken: HashSet<String> = (self.sessions.iter().filter(is_there))
             .filter_map(|tab| {
-                let known = self.worktree(&Place::of(tab));
-                let branch = known.map_or(&tab.worktree, |known| &known.branch);
-                Some(told.topics.of_branch(branch)?.name.clone())
+                let known = self.worktree(&Place::of(tab)).cloned();
+                // It is not listed yet: its branch has its name.
+                let known = known.unwrap_or_else(|| WorktreeInfo {
+                    branch: tab.worktree.clone(),
+                    ..WorktreeInfo::default()
+                });
+                Some(told.topics.of_worktree(&known)?.name.clone())
             })
             .collect();
         taken.extend(self.agents_on_topics(project, &told.topics).into_keys());
@@ -631,6 +635,7 @@ impl Workspace {
                         base: String::new(),
                     }),
                     choice: Some(several.choice.clone()),
+                    topic: row.name.clone(),
                     conversation: agent.converses && settings::current(cx).conversations,
                     ..session_to_create(&[agent.program.clone(), row.request()])
                 };

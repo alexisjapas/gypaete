@@ -151,6 +151,7 @@ impl Registry {
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Repair | Topic::Auto) => {}
                 Some(Topic::Dismissed) => self.proposals.told(&id),
+                Some(Topic::Overtaken) => self.proposals.told_overtaken(&id),
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
                 Some(Topic::Answer(number)) => {
                     self.questions.written(number, now_ms());

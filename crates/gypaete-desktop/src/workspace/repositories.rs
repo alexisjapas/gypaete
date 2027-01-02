@@ -219,10 +219,12 @@ impl Workspace {
     /// Makes a worktree of a repository, on the branch `name`, and opens a
     /// tab there. A branch that is new starts from what the main working
     /// tree has checked out. Without a name, the daemon gives one.
+    /// `topic` is the one it is for, by its name, if it is for one.
     pub(super) fn new_worktree(
         &mut self,
         repository: String,
         name: String,
+        topic: String,
         program: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -237,6 +239,7 @@ impl Workspace {
                 branch: name,
                 base: String::new(),
             }),
+            topic,
             ..session_to_create(program)
         };
         self.start_for(create, None, Some(repository), window, cx);

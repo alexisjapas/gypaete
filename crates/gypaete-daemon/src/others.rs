@@ -7,15 +7,17 @@
 //! How they are reached is not known here: it goes through the link, which
 //! only a client of it knows.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_git::Source;
-use gypaete_proto::MainBranch;
+use gypaete_proto::{MainBranch, SessionInfo, WorktreeInfo};
 
 use crate::mains::same;
+use crate::on_topic::Place;
 use crate::registry::Event;
 use crate::repositories::Repositories;
 
@@ -37,6 +39,8 @@ pub struct PairedComputer {
 pub enum FromComputer {
     /// Where all its main branches are now.
     Mains(Vec<MainBranch>),
+    /// An agent appeared there: told once [`Following::watch`] was asked.
+    Started,
     /// The connection to it is lost.
     Gone,
 }
@@ -60,6 +64,13 @@ pub trait Reaching: Send + Sync {
 pub trait Following: Send {
     /// Asks where its main branches are.
     fn mains(&self) -> Result<Vec<MainBranch>, String>;
+
+    /// The sessions there, and the worktrees of one of its repositories, by
+    /// the name it has there.
+    fn place(&self, repository: &str) -> Result<(Vec<SessionInfo>, Vec<WorktreeInfo>), String>;
+
+    /// Has it tell when an agent appears there, from now on.
+    fn watch(&self) -> Result<(), String>;
 }
 
 /// The paired computers, and how the daemon reaches them.
@@ -91,6 +102,12 @@ pub(crate) enum Word {
     Moved,
     /// Ask it again: whoever waits is hung up on once that is done.
     Refresh(SyncSender<()>),
+    /// Who is at work there on the repository that is at this path here.
+    /// Whoever waits is hung up on when that cannot be told.
+    Who(PathBuf, SyncSender<Place>),
+    /// Have it tell when an agent appears there, now and each time it is
+    /// connected again.
+    Watch,
     /// The user wants no connection with it for now, or no link runs.
     Closed,
     /// The connection of this number is there, or could not be.
@@ -127,6 +144,34 @@ impl Refresher {
     }
 }
 
+/// Asks the paired computers who is at work there.
+pub(crate) struct Asker(pub(crate) Vec<Sender<Word>>);
+
+impl Asker {
+    /// What those that answer say of the repository that is at `path` here.
+    /// The others are waited for as long as a new worktree waits for them.
+    pub(crate) fn ask(self, path: &Path) -> Vec<Place> {
+        let (answer, answers) = mpsc::sync_channel(self.0.len());
+        for words in self.0 {
+            let _ = words.send(Word::Who(path.to_owned(), answer.clone()));
+        }
+        drop(answer);
+        let deadline = Instant::now() + REFRESH;
+        let mut places = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match answers.recv_timeout(left) {
+                Ok(place) => places.push(place),
+                Err(RecvTimeoutError::Disconnected) => return places,
+                Err(RecvTimeoutError::Timeout) => {
+                    log::info!("a computer takes too long to say who is at work there");
+                    return places;
+                }
+            }
+        }
+    }
+}
+
 /// Starts the thread that follows a computer. Returns how it is told things.
 pub(crate) fn start(
     computer: String,
@@ -148,6 +193,7 @@ pub(crate) fn start(
         following: None,
         answered: false,
         theirs: Vec::new(),
+        watches: false,
     };
     thread::Builder::new()
         .name("gypaete-other".to_owned())
@@ -176,6 +222,8 @@ struct Follower {
     answered: bool,
     /// Where its main branches are, as it last told.
     theirs: Vec<MainBranch>,
+    /// It is to tell when an agent appears there.
+    watches: bool,
 }
 
 impl Drop for Follower {
@@ -195,6 +243,8 @@ struct Batch {
     /// It told something meanwhile.
     told: bool,
     waiting: Vec<SyncSender<()>>,
+    asked: Vec<(PathBuf, SyncSender<Place>)>,
+    watch: bool,
 }
 
 impl Follower {
@@ -217,8 +267,17 @@ impl Follower {
             if batch.reach && self.following.is_none() {
                 self.reach();
             }
+            // Before anything is fetched, which can take long.
+            for (path, answer) in batch.asked.drain(..) {
+                if let Some(place) = self.place(&path) {
+                    let _ = answer.try_send(place);
+                }
+            }
             if batch.look && self.following.is_some() {
                 self.look();
+            }
+            if batch.ask || batch.watch {
+                self.watch();
             }
             // Whoever waits is hung up on here.
         }
@@ -243,6 +302,11 @@ impl Follower {
             }
             Word::Moved => batch.look = true,
             Word::Refresh(done) => batch.waiting.push(done),
+            Word::Who(path, answer) => batch.asked.push((path, answer)),
+            Word::Watch => {
+                self.watches = true;
+                batch.watch = true;
+            }
             Word::Reached(number, _) | Word::Told(number, _) if number != self.number => {}
             Word::Reached(_, reached) => {
                 self.reaching = None;
@@ -264,6 +328,9 @@ impl Follower {
                 self.theirs = mains;
                 batch.look = true;
                 batch.told = true;
+            }
+            Word::Told(_, FromComputer::Started) => {
+                let _ = self.events.send(Event::AgentsElsewhere);
             }
             Word::Told(_, FromComputer::Gone) => batch.reach |= self.lose(),
             Word::Stop => batch.stop = true,
@@ -359,6 +426,41 @@ impl Follower {
         }
     }
 
+    /// Has it tell when an agent appears there, if that is wanted and it is
+    /// connected. Some may have appeared before.
+    fn watch(&self) {
+        let Some(following) = self.following.as_ref().filter(|_| self.watches) else {
+            return;
+        };
+        match following.watch() {
+            Ok(()) => drop(self.events.send(Event::AgentsElsewhere)),
+            Err(error) => log::info!("{} does not tell its sessions: {error}", self.computer),
+        }
+    }
+
+    /// Who is at work there on the repository that is at `path` here.
+    fn place(&self, path: &Path) -> Option<Place> {
+        let following = self.following.as_ref()?;
+        let known = self.repositories.load().ok()?;
+        let both = same(&known, &self.theirs);
+        let (_, theirs) = both.iter().find(|(here, _)| here.path == path)?;
+        let (sessions, worktrees) = following
+            .place(&theirs.repository)
+            .inspect_err(|error| {
+                log::info!(
+                    "{} does not say who is at work there: {error}",
+                    self.computer
+                );
+            })
+            .ok()?;
+        Some(Place {
+            computer: self.computer.clone(),
+            repository: theirs.repository.clone(),
+            sessions,
+            worktrees,
+        })
+    }
+
     /// Follows each repository that both computers have.
     fn look(&self) {
         let known = match self.repositories.load() {
@@ -395,7 +497,6 @@ impl Follower {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Mutex;
 
     use gypaete_git::{GhCli, GitCli};
@@ -471,6 +572,14 @@ mod tests {
             let _ = self.asked.send(());
             let answers = self.tells.then(Vec::new);
             answers.ok_or_else(|| "it is too old".to_owned())
+        }
+
+        fn place(&self, _: &str) -> Result<(Vec<SessionInfo>, Vec<WorktreeInfo>), String> {
+            Err("it is too old".to_owned())
+        }
+
+        fn watch(&self) -> Result<(), String> {
+            Ok(())
         }
     }
 

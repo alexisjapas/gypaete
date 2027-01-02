@@ -7,21 +7,17 @@ use std::path::{Path, PathBuf};
 
 use gypaete_git::{Against, Change, Changes, Extent, Worktree};
 use gypaete_proto::{Candidate, Combination, ErrorReply};
-use gypaete_topics::roadmap::{self, Live, Roadmap, State};
+use gypaete_topics::roadmap::{self, Live, Roadmap, State, topic_of_worktree};
 use gypaete_topics::{DIRECTORY, RECORDS, Record, Stage, Topic, Topics};
 
 use crate::combine::{CHECK_SCRIPT, by_pull_request, has_check};
 use crate::repositories::{Repositories, called, failed, git_error, name_of, usable};
 use crate::together::Merge;
-use crate::topics::{self, Places};
 
 /// A file that work under way changed by so many lines is taken. On the
 /// merges that ADR 0070 tells of, two branches that changed a same file by as
 /// many conflicted there 10 times of 12.
 const MANY_LINES: u64 = 20;
-
-/// The most branches whose topics are read, as for the page of a project.
-const BRANCHES: usize = 60;
 
 /// The most of a decision record that is read.
 const RECORD_BYTES: u64 = 256 << 10;
@@ -116,20 +112,8 @@ impl Repositories {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
-        let told = self
-            .git
-            .branches(&known.path, &main.head, BRANCHES)
-            .map_err(git_error)?;
-        let files = topics::read(&Places {
-            git: self.git.as_ref(),
-            directory: &known.path,
-            worktrees: &listed,
-            head: &main.head,
-            branches: &told.branches,
-        });
-        let files = files.files.iter();
-        let topics =
-            roadmap::gather(files.map(|it| (it.name.as_str(), it.branch.as_str(), &*it.text)));
+        let topics = self.topics_among(&known.path, &listed)?;
+        let started_on = self.started_on.load();
         // What work under way holds: the topics, and the files.
         let marks = self.marks()?;
         let mut live = HashMap::new();
@@ -143,8 +127,8 @@ impl Repositories {
                 continue;
             }
             let branch = worktree.branch.as_deref().unwrap_or_default();
-            let mut all = topics.iter();
-            if let Some(topic) = all.find(|topic| topic.is_worked_on_by(branch)) {
+            let started_on = started_on.get(&worktree.path).map_or("", String::as_str);
+            if let Some(topic) = topic_of_worktree(&topics, branch, started_on) {
                 if has_agent {
                     live.insert(topic.name.clone(), Live::Working);
                 } else {

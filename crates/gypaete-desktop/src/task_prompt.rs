@@ -143,8 +143,8 @@ pub(crate) struct WorktreePrompt {
     pub(crate) runs: Runs,
     /// What its agent is asked as it starts; empty for nothing.
     pub(crate) request: String,
-    /// The topic it is for, by name: a computer that does not have its file
-    /// cannot be asked to work on it.
+    /// The topic its agent is for, by name: a computer that does not have its
+    /// file cannot be asked to work on it.
     pub(crate) topic: Option<String>,
     /// The branch that has the work it goes on with: the name of the
     /// repository where it is, then its own.
@@ -193,6 +193,12 @@ impl WorktreePrompt {
     /// The same, for an agent that is asked something as it starts.
     pub(crate) fn asking(self, request: String) -> Self {
         Self { request, ..self }
+    }
+
+    /// The same, for an agent that is started on a topic; empty for none.
+    pub(crate) fn on_topic(self, topic: String) -> Self {
+        let topic = Some(topic).filter(|topic| !topic.is_empty());
+        Self { topic, ..self }
     }
 
     /// Makes it one of another computer, which has its own name for the

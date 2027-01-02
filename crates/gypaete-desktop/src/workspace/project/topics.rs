@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{Context, ScrollHandle, Window, point};
-use gypaete_client::{SessionInfo, TopicFiles};
+use gypaete_client::{SessionInfo, TopicFiles, WorktreeInfo};
 use gypaete_topics::first_request;
 use gypaete_topics::layout::{CARD, GUTTER, Layout, Way};
 use gypaete_topics::roadmap::{self, Known, Live, Roadmap, Standing, State};
@@ -119,11 +119,10 @@ impl Topics {
         Some(tries.collect())
     }
 
-    /// The topic a branch works on, if it does on one.
-    pub(super) fn of_branch(&self, branch: &str) -> Option<&Known> {
-        let known = self.known.iter().flatten();
-        let mut theirs = known.filter(|topic| !branch.is_empty() && topic.is_worked_on_by(branch));
-        theirs.next()
+    /// The topic a worktree is for, if it is for one.
+    pub(super) fn of_worktree(&self, worktree: &WorktreeInfo) -> Option<&Known> {
+        let known = self.known.as_deref()?;
+        roadmap::topic_of_worktree(known, &worktree.branch, &worktree.topic)
     }
 }
 
@@ -358,8 +357,8 @@ impl Workspace {
     ) -> HashMap<String, Vec<&SessionInfo>> {
         let mut found: HashMap<String, Vec<&SessionInfo>> = HashMap::new();
         for tab in self.agents_of_project(project) {
-            let branch = self.worktree(&Place::of(tab)).map(|known| &known.branch);
-            if let Some(topic) = branch.and_then(|branch| topics.of_branch(branch)) {
+            let worktree = self.worktree(&Place::of(tab));
+            if let Some(topic) = worktree.and_then(|known| topics.of_worktree(known)) {
                 found.entry(topic.name.clone()).or_default().push(tab);
             }
         }
@@ -543,8 +542,8 @@ impl Workspace {
 
     /// The title of the topic a working tree is about.
     pub(super) fn topic_of(&self, told: &Told, place: &Place) -> Option<String> {
-        let branch = &self.worktree(place).filter(|_| place.is_attached())?.branch;
-        let known = told.topics.of_branch(branch)?;
+        let worktree = self.worktree(place).filter(|_| place.is_attached())?;
+        let known = told.topics.of_worktree(worktree)?;
         let topic = known.branches.first().map(|(_, topic)| topic);
         let title = topic.or(known.main.as_ref())?.title();
         Some(if title.is_empty() {
@@ -561,11 +560,12 @@ impl Workspace {
         project: &str,
         place: &Place,
     ) -> Option<String> {
-        let branch = &self.worktree(place).filter(|_| place.is_attached())?.branch;
+        let worktree = self.worktree(place).filter(|_| place.is_attached())?;
         let told = self.projects.told.get(project);
         match told.filter(|told| told.topics.known.is_some()) {
-            Some(told) => Some(told.topics.of_branch(branch)?.name.clone()),
-            None => Some(branch.replace('/', "-")),
+            Some(told) => Some(told.topics.of_worktree(worktree)?.name.clone()),
+            None if !worktree.topic.is_empty() => Some(worktree.topic.clone()),
+            None => Some(worktree.branch.replace('/', "-")),
         }
     }
 
@@ -631,32 +631,24 @@ impl Workspace {
             .filter(|title| !title.is_empty());
         let request = first_request(name, title.unwrap_or(name), false);
         let goes_on_with = branch.map(|branch| (project.clone(), branch.to_owned()));
-        let mut prompt =
-            WorktreePrompt::new(there.clone(), runs, branch.unwrap_or(name)).asking(request);
-        prompt.topic = Some(name.to_owned());
+        let mut prompt = WorktreePrompt::new(there.clone(), runs, branch.unwrap_or(name))
+            .asking(request)
+            .on_topic(name.to_owned());
         prompt.goes_on_with = goes_on_with;
         if there != project {
             self.read_project(there, window, cx);
         }
-        self.ask_with(prompt, window, cx);
+        self.ask_for_a_worktree(prompt, window, cx);
     }
 
     /// Asks what to call the worktree of an agent that is asked something as
     /// it starts.
     pub(super) fn ask_for_a_worktree(
         &mut self,
-        project: String,
-        runs: Runs,
-        branch: &str,
-        request: String,
+        prompt: WorktreePrompt,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prompt = WorktreePrompt::new(project, runs, branch).asking(request);
-        self.ask_with(prompt, window, cx);
-    }
-
-    fn ask_with(&mut self, prompt: WorktreePrompt, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.renaming = None;
         self.said = None;

@@ -108,7 +108,8 @@ impl Workspace {
             && self.can_start_for(&prompt.request, window, cx)
         {
             let program = prompt.program();
-            self.new_worktree(prompt.repository, name, &program, window, cx);
+            let (repository, topic) = (prompt.repository, prompt.topic.unwrap_or_default());
+            self.new_worktree(repository, name, topic, &program, window, cx);
         }
         self.show_selection(window, cx);
     }

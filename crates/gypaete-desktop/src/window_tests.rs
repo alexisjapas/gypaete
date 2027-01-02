@@ -4178,7 +4178,7 @@ fn what_is_handed_over_is_shown_on_both_sides_and_can_be_withdrawn() {
                        It has to be possible to turn it off, in the settings of the window, and \
                        nothing moves when nothing happens.";
         client
-            .hand_over(from, to, summary, message)
+            .hand_over(from, to, summary, message, false)
             .expect("it is handed over");
     };
     let told = |window: &Workspace, count: usize| {
