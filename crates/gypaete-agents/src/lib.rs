@@ -329,6 +329,9 @@ impl Agent {
             });
             if has_topics() {
                 parts.push(about_topics(program));
+                if !in_a_worktree {
+                    parts.push(about_leading(program));
+                }
             }
             parts.push(about_other_work(program));
         }
@@ -772,6 +775,24 @@ fn about_topics(program: &str) -> String {
     )
 }
 
+/// What the agent of the main working tree is told besides, where there are
+/// topics: its user leads the project by talking to it, beside the graph. It
+/// writes down what they want at once, and that alone: the rest of this
+/// working tree can be the work of somebody else.
+fn about_leading(program: &str) -> String {
+    let program = shell_word(program);
+    format!(
+        "You are in the main working tree: its user can lead the project by talking to you, \
+         beside that graph. What they want later, or otherwise, goes in the topics at once: see \
+         `{program} topic list --all` first, then write a new one with `{program} topic new` or \
+         change the one there is. Then commit by yourself the files of `.gypaete/topics` that \
+         you changed, those alone (`git add` for a new one, then `git commit -m <message> -- \
+         <files>`), never anything else that is there, and do not push. What they want done now \
+         is for an agent in a worktree of its own, named after its topic: propose it with \
+         `{program} propose`."
+    )
+}
+
 /// What an agent is told to do with what has nothing to do with its work:
 /// pass it on to who is on that subject (ADR 0038), or propose a session of
 /// its own for it (ADR 0031). How is what the command answers, with who is
@@ -1149,6 +1170,19 @@ mod tests {
             let told = agent.told_at_start(other, program, Some(true), || unreachable!());
             assert_eq!(told, None);
         }
+        // Only the one of the main working tree writes them down by itself.
+        for (in_a_worktree, has_topics, leads) in [
+            (false, true, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let told =
+                Agent::Claude.told_at_start(start, program, Some(in_a_worktree), || has_topics);
+            let told = told.expect("it is told something");
+            assert_eq!(told.contains("`/bin/gypaete topic new`"), leads);
+        }
+        let words = about_leading("gypaete");
+        assert!(words.split_whitespace().count() <= 130, "{words}");
         // Each conversation there pays for it.
         let words = about_topics("gypaete");
         assert!(words.split_whitespace().count() <= 110, "{words}");
