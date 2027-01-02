@@ -786,6 +786,16 @@ impl Workspace {
              its file first and to keep it up to date. On an idea, it first asks you what there is \
              to decide."
         };
+        // The computers take some of the room.
+        let rows_shown = match (&computers, several.batches) {
+            (Some(_), _) => px(130.),
+            (None, Some(_)) => px(185.),
+            (None, None) => px(300.),
+        };
+        let text = match &computers {
+            Some(_) => small(text),
+            None => div().child(text),
+        };
         let batches = several.batches;
         let batches = batches.map(|batches| self.batches_lines(batches, look, cx));
         Self::dialog_content(
@@ -795,11 +805,7 @@ impl Workspace {
                     // As many as there are, without the buttons going away.
                     div()
                         .id("topics-to-start")
-                        .max_h(if several.batches.is_some() {
-                            px(185.)
-                        } else {
-                            px(300.)
-                        })
+                        .max_h(rows_shown)
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
@@ -812,7 +818,7 @@ impl Workspace {
                 .children(lacks)
                 .children(self.runs_with(several, look, cx))
                 .children(batches.unwrap_or_default())
-                .child(div().text_color(colors.dim).child(text)),
+                .child(text.text_color(colors.dim)),
             match (several.batches.is_some(), can_change) {
                 (true, false) => "Enter starts it, Space ticks",
                 (false, false) => "Enter starts them, Space ticks",

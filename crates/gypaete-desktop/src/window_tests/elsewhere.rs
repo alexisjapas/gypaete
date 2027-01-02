@@ -124,28 +124,35 @@ fn several_topics_are_started_on_the_computer_that_is_chosen() {
     open_the_page(&mut harness, "app");
     wait_for_topics(&mut harness, "late");
     harness.click_on("topics-several");
-    harness.click_on("start:more");
+    harness.click_on("start:look");
     harness.click_on("start-with-Model:Sonnet");
     harness.press("tab");
     has_topics_there(&mut harness);
     show(&mut harness, "several-elsewhere", WIDE_AND_NARROW);
+    harness.resize(600., 640.);
+    let start = harness.part("agree");
+    assert!(start.bottom() < gpui::px(640.), "{start:?}");
+    harness.resize(1160., 720.);
     // What it lacks cannot be ticked.
     harness.click_on("start:late");
     harness.press("enter");
     wait_for_a_worktree(&mut harness, "desktop/app", "fix");
-    wait_for_a_worktree(&mut harness, "desktop/app", "look");
+    wait_for_a_worktree(&mut harness, "desktop/app", "more");
     harness.wait_for_window("it is over", |window| {
         window.drawn.at("topics-starting").is_none()
     });
     let mut started = started_there(&desktop);
     started.sort();
     let names: Vec<&str> = started.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["fix", "look"]);
+    assert_eq!(names, ["fix", "more"]);
     assert!(
         started[0].1.iter().any(|arg| arg == "sonnet"),
         "{started:?}"
     );
-    assert_eq!(here.list_sessions().expect("those here").len(), 1);
+    // Only the one that looks at which should merge together runs here.
+    let sessions = here.list_sessions().expect("those here");
+    let others = sessions.iter().filter(|tab| tab.name != "Foresees");
+    assert_eq!(others.count(), 1, "{sessions:?}");
 }
 
 #[test]
@@ -331,6 +338,7 @@ fn auto_mode_runs_on_the_computer_that_is_chosen() {
     harness.click_on("topics-auto");
     harness.click_on("start-on:desktop");
     has_topics_there(&mut harness);
+    show(&mut harness, "auto-elsewhere-asked", WIDE_AND_NARROW);
     harness.press("enter");
     harness.wait_for_window("it runs there", move |window| {
         run_of(window, "desktop/app").is_some() && window.drawn.at("auto-strip").is_some()
