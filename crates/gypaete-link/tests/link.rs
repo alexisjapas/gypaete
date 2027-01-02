@@ -28,18 +28,42 @@ const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
 /// The longest a test waits for something that comes at once.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// A hundred ports for the tests of this process, below those the system
-/// gives to who asks for any. The first one, of TCP, is what claims them
-/// from the same tests when they run elsewhere at the same time.
+/// How many ports the tests of one process have. They take about 140.
+const PORTS_OF_A_RUN: u16 = 300;
+
+/// The ports for the tests of this process, below those the system gives to
+/// who asks for any. The first one, of TCP, is what claims them from the same
+/// tests when they run elsewhere at the same time.
 static PORTS: LazyLock<(TcpListener, u16)> = LazyLock::new(|| {
-    (200..320)
-        .map(|hundred| hundred * 100)
+    (20_000..32_000)
+        .step_by(usize::from(PORTS_OF_A_RUN))
         .find_map(|first| Some((TcpListener::bind(("127.0.0.1", first)).ok()?, first)))
         .expect("ports for the tests")
 });
 
-/// Each computer of each test listens on a port of its own.
-static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+static NEXT_PORT: AtomicU16 = AtomicU16::new(1);
+
+/// A port for a computer or a relay of a test, which no other has: neither
+/// one of this run, nor another program, nor a link that a run that was
+/// killed left behind.
+fn next_port() -> u16 {
+    loop {
+        let next = NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        assert!(next < PORTS_OF_A_RUN, "a run has more ports to take");
+        let port = PORTS.1 + next;
+        if is_free(port) {
+            return port;
+        }
+    }
+}
+
+fn is_free(port: u16) -> bool {
+    let in_use = |error: std::io::Error| error.kind() == std::io::ErrorKind::AddrInUse;
+    ["127.0.0.1", "::1"].into_iter().all(|ip| {
+        let held = UdpSocket::bind((ip, port)).is_err_and(in_use);
+        !held && !TcpListener::bind((ip, port)).is_err_and(in_use)
+    })
+}
 
 /// A computer: directories of its own, and a link that is stopped, its
 /// daemon too, when the test ends.
@@ -74,7 +98,7 @@ impl Computer {
             fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o700))
                 .expect("keep them to the user");
         }
-        let port = PORTS.1 + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port = next_port();
         let computer = Computer {
             root,
             port,
@@ -1416,6 +1440,15 @@ impl Asked {
         page
     }
 
+    /// Leaves the page of `computer`, and waits until it is: what it says of
+    /// itself before that would be taken for the next page that is opened.
+    fn leave(self, computer: &Computer) {
+        drop(self);
+        wait_for_status(computer, "the port is closed", |status| {
+            status["accepting"] == false
+        });
+    }
+
     /// `computer` asks `other` to pair, as with a click on it in the list:
     /// what mDNS would tell of it is given instead.
     fn request(computer: &Computer, other: &Computer) -> Asked {
@@ -1478,11 +1511,7 @@ fn a_computer_whose_page_is_shown_is_asked_to_pair_without_a_line() {
     let laptop = Computer::new("page", "laptop");
     let desktop = Computer::new("page", "desktop");
     assert_eq!(status(&desktop)["accepting"], false);
-    let page = Asked::page(&desktop);
-    drop(page);
-    wait_for_status(&desktop, "the port is closed", |status| {
-        status["accepting"] == false
-    });
+    Asked::page(&desktop).leave(&desktop);
 
     let mut page = Asked::page(&desktop);
     let mut request = Asked::request(&laptop, &desktop);
@@ -1545,7 +1574,7 @@ fn a_page_turns_away_who_was_refused_and_everyone_after_three_requests() {
     // Nobody said no to it here: it may ask again, and it is the third.
     page.say(&serde_json::json!({"request": 2, "answer": false}));
     page.ended();
-    drop(page);
+    page.leave(&desktop);
     let mut page = Asked::page(&desktop);
     for _ in 0..3 {
         let mut request = Asked::request(&tower, &desktop);

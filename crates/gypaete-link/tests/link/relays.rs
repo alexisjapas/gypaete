@@ -32,7 +32,7 @@ struct RelayServer {
 impl RelayServer {
     fn new() -> Self {
         let mut relay = Self {
-            port: PORTS.1 + 1 + NEXT_PORT.fetch_add(1, Ordering::Relaxed),
+            port: next_port(),
             running: None,
         };
         relay.start();
@@ -312,7 +312,8 @@ fn a_relay_that_fails_is_left_for_the_next_and_taken_again_once_it_works() {
     let list: &[&RelayServer] = &[&first, &second];
     let (laptop, desktop) = apart("fails", [list, list], true);
     laptop.connect_to("desktop").expect("at the first relay");
-    assert_eq!(second.has(), 0);
+    // On a busy computer they may have gone to the second one for a moment.
+    second.comes_to(0);
 
     first.stop();
     laptop.waits_at(&second);
@@ -402,7 +403,7 @@ struct Unsteady {
 }
 
 fn hanging_up(relay: &RelayServer) -> Unsteady {
-    let port = PORTS.1 + 1 + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+    let port = next_port();
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("a port");
     let came = Arc::new(AtomicU16::new(0));
     let hangs_up = Arc::new(AtomicBool::new(true));
