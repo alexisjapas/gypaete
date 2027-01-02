@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::decisions::{agent_that_listens, read_and_start, told_to};
-use super::gallery::{Size, WIDE_AND_NARROW, path_of, show, show_zoomed, turn};
+use super::gallery::{Size, WIDE_AND_NARROW, client, path_of, show, show_zoomed, turn};
 use super::project::{agent_in, is_drawn, open_the_page};
 use super::review::{print_draws, type_words};
 use super::*;
@@ -596,6 +596,28 @@ fn several_topics_are_started_at_once() {
     write_topic(&app, "later", "# Later\n\n- Stage: design\n- Needs: fix\n");
     commit_topics(&app);
     harness.install_agent("claude");
+    // An agent proposed one of them, and waits for the user.
+    let client = client(&harness);
+    let create = CreateSession {
+        worktree: Some(InWorktree {
+            repository: "app".to_owned(),
+            branch: "work".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    let by = client.create_session(create).expect("it starts").id;
+    let proposal = Proposal {
+        name: "fix".to_owned(),
+        summary: "Fix it".to_owned(),
+        message: "As it says.".to_owned(),
+        agent: "claude".to_owned(),
+        ..Proposal::default()
+    };
+    client.propose(&by, proposal).expect("it is proposed");
+    harness.wait_for_window("it is proposed", |window| {
+        window.sessions.iter().any(|tab| !tab.proposals.is_empty())
+    });
     open_the_page(&mut harness, "app");
     wait_for_topics(&mut harness, "fix");
 
@@ -611,6 +633,12 @@ fn several_topics_are_started_at_once() {
     harness.wait_for_window("two are started, in worktrees of their own", |window| {
         let started = |name: &str| window.sessions.iter().any(|tab| tab.worktree == name);
         started("fix") && started("maybe") && !started("look")
+    });
+    // What was proposed for one of them is not any more, or says who has it:
+    // a program that is no agent cannot be told.
+    harness.wait_for_window("the proposal follows", |window| {
+        let mut proposals = window.sessions.iter().flat_map(|tab| &tab.proposals);
+        proposals.all(|one| one.taken_by == "an agent in fix")
     });
     // The page stays, and each was asked with what was chosen.
     assert!(harness.act_for(|window| window.project_shown().is_some()));

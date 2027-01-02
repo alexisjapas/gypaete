@@ -11520,6 +11520,20 @@ fn a_topic_that_waits_for_the_user_holds_no_other_back() {
 }
 
 #[test]
+fn what_was_proposed_for_a_topic_goes_away_when_auto_mode_starts_it() {
+    let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+    let claude = text(&topics.directory.0.path().join("bin/claude"));
+    let here = agent_on(&mut topics.client, &claude, "here", "");
+    for name in ["one", "two"] {
+        topics.client.expect_ok(propose_for(&here, name, "", false));
+    }
+    let begin = topics.begin(&["one"], false);
+    topics.client.expect_ok(begin);
+    topics.agent_of("one");
+    taken_until(&mut topics.client, &here, |it| it == [("two", "")]);
+}
+
+#[test]
 fn what_guards_the_merges_stays_for_the_user() {
     let mut topics = Topics::new(&["one"], "exit 0", FAKE_AGENT);
     let begin = topics.begin(&["one"], true);
