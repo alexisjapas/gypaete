@@ -5,8 +5,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Hsla, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window, div, list, prelude::*, relative,
+    AnyElement, ClickEvent, Context, Div, Focusable as _, Hsla, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window, div, list,
+    prelude::*, relative,
 };
 use gypaete_client::{
     AgentChoice, AgentRequest, AskedQuestion, Block, ChangedLine, EntryKind, LineChange,
@@ -16,6 +17,7 @@ use gypaete_client::{
 
 use super::super::look::{Look, TEXT_SIZE, Tip, button, chip, main_button, small, tick_box};
 use super::super::questions::now_unix_ms;
+use super::super::voice::KEY;
 use super::rows::{self, Row, Shown};
 use super::{COMMANDS_SHOWN, Choosing, Output, TalkEvent, TalkView, Whole};
 use crate::drawn::Named as _;
@@ -1424,6 +1426,20 @@ impl TalkView {
         chips.push(
             chip("add-file", words.to_owned(), false)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_for_files(cx))),
+        );
+        let dictates = self.text.read(cx).is_dictated();
+        let words = if dictates { "Dictating" } else { "Dictate" };
+        let tip = format!("Say it, and read it before you send it ({KEY})");
+        chips.push(
+            chip("dictate", words.to_owned(), dictates)
+                .when(dictates, |chip| {
+                    chip.named(&self.drawn, || "dictation".to_owned())
+                })
+                .tooltip(Tip::ours(tip, look))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    window.focus(&this.text.focus_handle(cx), cx);
+                    cx.emit(TalkEvent::Dictate(this.text.clone()));
+                })),
         );
         chips
     }

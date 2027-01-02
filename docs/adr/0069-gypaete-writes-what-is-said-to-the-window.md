@@ -97,7 +97,9 @@ on, which is when the model is downloaded, after its size was said.
 2. The dictation of the window: the key, the sign that it records, the
    text in the field that has the keys, the page of the menu where a model is
    downloaded, chosen and removed, the words of code the user wants known
-   where the model takes such a list.
+   where the model takes such a list. Built on 2027-01-02, but for these
+   words, before the owner said which model is good enough: local dictation had
+   become a priority, and it is off until a model is chosen.
 3. If no model is good enough, this record is taken up again, with the
    microphone carried to Claude Code as the other way, since it is known to
    work.

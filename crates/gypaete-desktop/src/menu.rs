@@ -179,6 +179,12 @@ pub(crate) enum Action {
     },
     /// Forgets a paired computer, after a question (ADR 0051).
     ForgetComputer(String),
+    /// Takes a model that writes what is said away from this computer, after
+    /// a question (ADR 0069).
+    RemoveVoice {
+        name: String,
+        title: String,
+    },
     /// Shows the pull request of a worktree, or what opening one would send
     /// (ADR 0065).
     ShowPullRequest(Place),
@@ -275,6 +281,7 @@ impl Action {
                 ..
             } => "Connect".to_owned(),
             Self::ForgetComputer(_) => "Forget".to_owned(),
+            Self::RemoveVoice { .. } => "Remove from this computer".to_owned(),
             Self::ShowPullRequest(_) => "Show pull request".to_owned(),
             Self::SetPullRequests { on: true, .. } => "Merge by pull request".to_owned(),
             Self::SetPullRequests { on: false, .. } => "Merge without a pull request".to_owned(),
@@ -370,7 +377,8 @@ impl Action {
             | Self::ClosePage(_)
             | Self::RemoveWorktree { .. }
             | Self::ForgetRepository { .. }
-            | Self::ForgetComputer(_) => true,
+            | Self::ForgetComputer(_)
+            | Self::RemoveVoice { .. } => true,
         }
     }
 }

@@ -476,9 +476,10 @@ have the command line alone first.
    either computer
    ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
    Built: `gypaete voice`, which lists models, downloads them, and compares on
-   the voice of the user what they write. Left: the owner says which are good
-   enough, then the key, the sign that it records and the page of the models,
-   in the window.
+   the voice of the user what they write; and in the window the key, the sign
+   that it records, and the models in the settings. Left: the owner says which
+   models are good enough, and what makes them better at words of code: see
+   [the topic](../.gypaete/topics/voice.md).
 
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.

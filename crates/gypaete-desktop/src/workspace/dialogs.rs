@@ -59,6 +59,9 @@ pub(crate) enum Said {
     /// A paired computer is about to be forgotten (ADR 0051): Enter does
     /// it, any other key does not.
     ForgettingComputer(String),
+    /// A model that writes what is said is about to be taken away: Enter
+    /// does it, any other key does not.
+    RemovingVoice { name: String, title: String },
     /// Worktrees are about to be merged at once: Enter does it, any other
     /// key does not.
     Together(Box<Picks>),
@@ -142,6 +145,7 @@ impl Workspace {
             Some(Said::ForgettingComputer(name)) if agreed => {
                 self.forget_other_computer(name, window, cx);
             }
+            Some(Said::RemovingVoice { name, .. }) if agreed => self.remove_voice(name, window, cx),
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
             Some(Said::ClosingPage(tabs)) if agreed => {
                 for tab in &tabs {
@@ -443,6 +447,17 @@ impl Workspace {
                      instead."
                 ),
                 agree: Some("Forget computer"),
+                takes_away: true,
+                refuse: "Keep it",
+                tick: None,
+            },
+            Said::RemovingVoice { title, .. } => Question {
+                title: format!("Remove {title}?"),
+                first: None,
+                text: "It no longer takes room on this computer. To dictate with it again, it is \
+                       downloaded again."
+                    .to_owned(),
+                agree: Some("Remove model"),
                 takes_away: true,
                 refuse: "Keep it",
                 tick: None,

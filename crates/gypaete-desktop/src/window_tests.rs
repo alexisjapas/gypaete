@@ -23,6 +23,7 @@ mod talk;
 mod together;
 mod topics;
 mod updates;
+mod voice;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -127,6 +128,7 @@ impl Harness {
             // No agent of the machine the tests run on is found, and none
             // is started: only those a test puts there.
             agents_path: Some(directory.join("agents").to_string_lossy().into_owned()),
+            voice_program: directory.join("agents/gypaete-voice"),
             runtime_dir: RuntimeDir::new(directory),
             // The daemon of a test is started by the test.
             daemon_program: None,

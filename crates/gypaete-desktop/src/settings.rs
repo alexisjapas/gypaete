@@ -58,6 +58,12 @@ pub(crate) struct Settings {
     /// Whether the agents that can are started without their terminal, as
     /// conversations that the window draws (ADR 0072).
     pub(crate) conversations: bool,
+    /// The model that writes what is said (ADR 0069): without one, nothing is
+    /// dictated.
+    pub(crate) dictation: Option<String>,
+    /// The language one speaks, or `any`; that of the desktop until another
+    /// one is chosen.
+    pub(crate) dictation_language: Option<String>,
     /// The computers where the user was told that nothing looks for what
     /// should not leave them: it is only said once for each. This one has an
     /// empty name.
@@ -73,6 +79,8 @@ impl Default for Settings {
             animations: true,
             fetches: true,
             conversations: false,
+            dictation: None,
+            dictation_language: None,
             knows_no_scanner: BTreeSet::new(),
             zoom: Zoom::default(),
         }
@@ -93,6 +101,10 @@ impl Settings {
                 }
                 Some(("fetches", value)) => settings.fetches = value != "off",
                 Some(("conversations", value)) => settings.conversations = value == "on",
+                Some(("dictation", model)) => settings.dictation = Some(model.to_owned()),
+                Some(("dictation-language", code)) => {
+                    settings.dictation_language = Some(code.to_owned());
+                }
                 Some(("knows-no-scanner", computer)) => {
                     settings.knows_no_scanner.insert(computer.to_owned());
                 }
@@ -117,6 +129,15 @@ impl Settings {
             word(self.conversations),
             self.zoom.in_percent()
         );
+        let dictation = [
+            ("dictation", &self.dictation),
+            ("dictation-language", &self.dictation_language),
+        ];
+        for (name, chosen) in dictation {
+            if let Some(chosen) = chosen {
+                words.push_str(&format!("{name} {chosen}\n"));
+            }
+        }
         for computer in &self.knows_no_scanner {
             words.push_str(&format!("knows-no-scanner {computer}\n"));
         }
@@ -186,6 +207,8 @@ mod tests {
                     animations,
                     fetches,
                     conversations: animations,
+                    dictation: animations.then(|| "qwen3".to_owned()),
+                    dictation_language: fetches.then(|| "fr".to_owned()),
                     knows_no_scanner: ["", "loft"].map(str::to_owned).into(),
                     zoom: Zoom::percent(125),
                 };

@@ -542,6 +542,7 @@ impl Render for Workspace {
         self.note_what_is_reviewed(window, cx);
         self.be_seen_on_the_page(window, cx);
         self.try_groups(cx);
+        self.watch_the_microphone(window, cx);
         self.look_at_folds();
         if let Some(project) = self.project_shown().map(str::to_owned) {
             self.ask_what_is_done(&project);
@@ -722,6 +723,7 @@ impl Render for Workspace {
             .font_family(TEXT_FONT)
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::on_key_down))
+            .capture_key_up(cx.listener(Self::on_key_up))
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
                 this.note_an_act();
             }))
