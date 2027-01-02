@@ -113,7 +113,7 @@ fun QuestionPage(
                 Press(if (readsIt) "Opening…" else "Read it") { readsIt = true }
             }
             question.session?.let { session ->
-                Press("Its terminal") { open(Shown.Session(session)) }
+                Press("Its agent") { open(Shown.Session(session)) }
             }
         }
         question.queries.forEachIndexed { at, query ->

@@ -123,6 +123,18 @@ impl Store {
     }
 }
 
+/// Writes a file that only its user reads.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)
+}
+
 /// Takes in what the file has already, and says how much that is.
 fn take_in(file: &mut File, hash: &mut Sha256) -> io::Result<u64> {
     let mut bytes = vec![0; 1 << 16];

@@ -138,7 +138,7 @@ private fun WaitSlab(
             ) {
                 Dim(where(session.place, session.computer), color = stone.goldText)
                 Text(
-                    session.detail.ifEmpty { "An answer in its terminal" },
+                    session.detail.ifEmpty { "It waits for an answer" },
                     style = letters.strong,
                     color = stone.text,
                 )

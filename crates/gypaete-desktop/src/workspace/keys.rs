@@ -24,6 +24,10 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.dictation_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.client.is_none() {
             // Nothing can be typed into a session we cannot reach: any key
             // asks to try again.

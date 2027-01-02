@@ -1,10 +1,10 @@
 {
-  "looked_at": "2026-12-26",
+  "looked_at": "2027-01-02",
   "models": [
     {
       "name": "cohere-2",
       "title": "Cohere Transcribe 2",
-      "best_for": "The fewest wrong words, in French and in English.",
+      "best_for": "The fewest wrong words, in French, in English and in French with words of code.",
       "needs": "No graphics card: it is fast enough without one.",
       "file": "cohere-transcribe-2.0-Q4_K_M.gguf",
       "from": "handy-computer/cohere-transcribe-2.0-gguf",
@@ -56,13 +56,13 @@
       "wrong_english": 1.6,
       "speed_processor": 23.3,
       "takes_words": false,
-      "compared": false
+      "compared": true
     },
     {
       "name": "qwen3",
       "title": "Qwen3-ASR 1.7B",
-      "best_for": "The words of code: it is told beforehand those you give, and heeds them well.",
-      "needs": "A graphics card is better: it is the slowest of the first three without one.",
+      "best_for": "The words of code, which it is told beforehand and heeds well. A whole sentence of English in the middle of French is often translated.",
+      "needs": "A graphics card is better: it is slow without one.",
       "file": "Qwen3-ASR-1.7B-Q4_K_M.gguf",
       "from": "handy-computer/Qwen3-ASR-1.7B-gguf",
       "revision": "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
@@ -75,7 +75,7 @@
       "wrong_english": 1.8,
       "speed_processor": 3.1,
       "takes_words": true,
-      "compared": true
+      "compared": false
     },
     {
       "name": "gigaam",

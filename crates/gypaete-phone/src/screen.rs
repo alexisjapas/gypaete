@@ -9,13 +9,13 @@ use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Rgb, Snapshot};
 use parking_lot::Mutex;
 
 use crate::follow::{Hub, in_words};
-use crate::phone::Trouble;
 use crate::view::computer_of_session;
 
-/// Told of a terminal, on a thread of its own: it returns quickly.
+/// Told of a terminal or of a conversation, on a thread of its own: it returns
+/// quickly.
 #[uniffi::export(with_foreign)]
 pub trait ScreenWatcher: Send + Sync {
-    /// There is something to draw: [`Screen::draw`].
+    /// There is something to draw: [`Screen::draw`], or [`crate::Talk::draw`].
     fn changed(&self);
     /// The program asks for the attention of the user.
     fn bell(&self);
@@ -95,6 +95,7 @@ pub struct Cursor {
 #[derive(uniffi::Object)]
 pub struct Screen {
     attached: Arc<Attached>,
+    drawn: Mutex<Drawn>,
 }
 
 impl std::fmt::Debug for Screen {
@@ -103,7 +104,7 @@ impl std::fmt::Debug for Screen {
     }
 }
 
-/// The terminal of a session, over one connection after the other.
+/// A session that is open on the phone, over one connection after the other.
 pub(crate) struct Attached {
     computer: String,
     /// The session, by the name its daemon gives it.
@@ -114,7 +115,6 @@ pub(crate) struct Attached {
     /// was lost.
     held: Mutex<Option<Holding>>,
     room: Mutex<Option<(GridSize, (u16, u16))>>,
-    drawn: Mutex<Drawn>,
 }
 
 /// What was last drawn, and what is to be: both keep their allocations.
@@ -125,12 +125,42 @@ struct Drawn {
 }
 
 impl Attached {
+    /// Attaches to a session, by the name it has here, now and each time its
+    /// computer answers again.
+    pub(crate) fn open(hub: &Hub, session: &str, watcher: Arc<dyn ScreenWatcher>) -> Arc<Self> {
+        let attached = Arc::new(Self {
+            computer: computer_of_session(session).unwrap_or_default().to_owned(),
+            session: SessionId::new(gypaete_client::names::bare(session)),
+            watcher,
+            terminal: Mutex::new(None),
+            held: Mutex::new(None),
+            room: Mutex::new(None),
+        });
+        hub.keep_attached(&attached);
+        match hub.client(&attached.computer) {
+            Ok(client) => attached.attach(&client),
+            Err(error) => attached.watcher.said(in_words(&error)),
+        }
+        attached
+    }
+
+    pub(crate) fn session(&self) -> &SessionId {
+        &self.session
+    }
+
     pub(crate) fn computer(&self) -> &str {
         &self.computer
     }
 
     /// Attaches to the session over `client`.
     pub(crate) fn attach(self: &Arc<Self>, client: &Client) {
+        // First, for the whole screen is sent once: what was attached before
+        // would take it, were it drawn meanwhile.
+        let before = self.terminal.lock().take();
+        if let Some(before) = before {
+            let mut held = self.held.lock();
+            held.get_or_insert_with(|| before.holding());
+        }
         let weak = Arc::downgrade(self);
         let attached = client.attach(&self.session, move |event| {
             if let Some(attached) = weak.upgrade() {
@@ -145,8 +175,7 @@ impl Attached {
                 if let Some((size, cell)) = *self.room.lock() {
                     terminal.resize(size, cell);
                 }
-                let before = self.terminal.lock().replace(terminal);
-                drop(before);
+                *self.terminal.lock() = Some(terminal);
                 self.watcher.said(String::new());
                 self.watcher.changed();
             }
@@ -156,10 +185,7 @@ impl Attached {
 
     fn heard(&self, event: RemoteEvent) {
         match event {
-            RemoteEvent::Screen => self.watcher.changed(),
-            RemoteEvent::Conversation => self
-                .watcher
-                .said("It runs without its terminal, which is not shown here yet.".to_owned()),
+            RemoteEvent::Screen | RemoteEvent::Conversation => self.watcher.changed(),
             RemoteEvent::Bell => self.watcher.bell(),
             RemoteEvent::Exited(exit) => self.watcher.said(match exit.code {
                 Some(0) => "Its program ended.".to_owned(),
@@ -181,33 +207,17 @@ impl Attached {
         }
     }
 
-    fn with<T>(&self, act: impl FnOnce(&RemoteTerminal) -> T) -> Option<T> {
+    pub(crate) fn with<T>(&self, act: impl FnOnce(&RemoteTerminal) -> T) -> Option<T> {
         self.terminal.lock().as_ref().map(act)
     }
 }
 
 impl Screen {
-    pub(crate) fn open(
-        hub: &Hub,
-        session: &str,
-        watcher: Arc<dyn ScreenWatcher>,
-    ) -> Result<Arc<Self>, Trouble> {
-        let computer = computer_of_session(session).unwrap_or_default().to_owned();
-        let attached = Arc::new(Attached {
-            session: SessionId::new(gypaete_client::names::bare(session)),
-            watcher,
-            terminal: Mutex::new(None),
-            held: Mutex::new(None),
-            room: Mutex::new(None),
+    pub(crate) fn open(hub: &Hub, session: &str, watcher: Arc<dyn ScreenWatcher>) -> Arc<Self> {
+        Arc::new(Self {
+            attached: Attached::open(hub, session, watcher),
             drawn: Mutex::new(Drawn::default()),
-            computer,
-        });
-        hub.keep_attached(&attached);
-        match hub.client(&attached.computer) {
-            Ok(client) => attached.attach(&client),
-            Err(error) => attached.watcher.said(in_words(&error)),
-        }
-        Ok(Arc::new(Self { attached }))
+        })
     }
 }
 
@@ -216,7 +226,7 @@ impl Screen {
     /// What changed since the last time; `None` when nothing did, or before
     /// the first screen came.
     pub fn draw(&self) -> Option<Drawing> {
-        let mut drawn = self.attached.drawn.lock();
+        let mut drawn = self.drawn.lock();
         let Drawn { before, now } = &mut *drawn;
         let taken = self.attached.with(|terminal| {
             terminal.snapshot(now);

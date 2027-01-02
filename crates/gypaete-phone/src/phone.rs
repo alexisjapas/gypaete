@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 
 use crate::follow::{Hub, in_words};
 use crate::screen::{Screen, ScreenWatcher};
+use crate::talk::Talk;
 use crate::view::{Answer, Document, Now, why_not_from_here};
 
 /// How the phone names itself to the daemons.
@@ -305,12 +306,13 @@ impl Phone {
     }
 
     /// Opens the terminal of a session.
-    pub fn open(
-        &self,
-        session: String,
-        watcher: Arc<dyn ScreenWatcher>,
-    ) -> Result<Arc<Screen>, Trouble> {
+    pub fn open(&self, session: String, watcher: Arc<dyn ScreenWatcher>) -> Arc<Screen> {
         Screen::open(&self.hub, &session, watcher)
+    }
+
+    /// Opens the conversation of a session ([`crate::SessionView::talks`]).
+    pub fn talk(&self, session: String, watcher: Arc<dyn ScreenWatcher>) -> Arc<Talk> {
+        Talk::open(&self.hub, &session, watcher)
     }
 }
 

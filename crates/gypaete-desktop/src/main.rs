@@ -9,6 +9,7 @@ mod choice;
 mod cli;
 mod comments;
 mod computers;
+mod dictated;
 mod drafts;
 mod drawn;
 mod environment;
@@ -52,7 +53,7 @@ use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, size};
 use gypaete_client::{
     ClientError, OwnProgram, RuntimeDir, WindowSocket, daemon_program, data_dir_from_env,
-    settings_file, software, start_tray, tray_program,
+    settings_file, software, start_tray, tray_program, voice_program,
 };
 
 use crate::cli::{Invocation, Options};
@@ -169,6 +170,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         starts_daemon: true,
         reopen: own.map(|own| reopener(own, options.no_tray)),
         agents_path: None,
+        voice_program: voice_program(),
     };
     let connection = connector.connect().map_err(|error| {
         let hint = match &error {
