@@ -349,7 +349,7 @@ impl Workspace {
     /// How wide the graph of the topics can be, without zoom: it is drawn with
     /// it.
     pub(super) fn room_of_topics(&self) -> f32 {
-        let room = (self.beside.room() - AROUND * 2.).min(WIDE.on_screen());
+        let room = (self.room_of_page() - AROUND * 2.).min(WIDE.on_screen());
         zoom::without(room).as_f32()
     }
 
@@ -433,7 +433,7 @@ impl Workspace {
     ) -> Option<Div> {
         let around = if look.compact { Px(14.) } else { AROUND };
         let width = if told.topics.are_there() { WIDE } else { WIDTH };
-        let room = (self.beside.room() - around * 2.).min(width.on_screen());
+        let room = (self.room_of_page() - around * 2.).min(width.on_screen());
         let blocks = self.blocks_of_what_waits(Some(project), room, look, cx)?;
         Some(
             div()

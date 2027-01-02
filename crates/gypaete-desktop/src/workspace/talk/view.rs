@@ -37,6 +37,8 @@ const CODE_SIZE: Px = Px(13.);
 const OUTPUT_HEIGHT: Px = Px(320.);
 const SAID_HEIGHT: Px = Px(300.);
 const WRITTEN_HEIGHT: Px = Px(220.);
+/// The same where the box is all there is of the conversation.
+const LINE_HEIGHT: Px = Px(84.);
 /// How much of an output is laid out at once.
 const OUTPUT_SHOWN: usize = 24_000;
 /// From how full on what the agent holds is said.
@@ -77,7 +79,7 @@ fn link(id: &'static str, words: &'static str, look: Look) -> Stateful<Div> {
 
 impl Render for TalkView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.take_news();
+        self.take_news(cx);
         self.keep_counting(cx);
         self.zoom.again_if_zoomed(&self.list);
         let turn = if settings::current(cx).animations {
@@ -89,6 +91,10 @@ impl Render for TalkView {
         let colors = look.colors;
         let part = window.viewport_size().height * 0.36;
         self.asked_height = part.min(OUTPUT_HEIGHT.on_screen());
+        if self.in_a_line {
+            return self.line(look, cx).into_any_element();
+        }
+        let above = self.above.clone().and_then(|above| above(window, cx));
         let page = list(
             self.list.clone(),
             cx.processor(move |this, at: usize, _, cx| this.row(at, look, cx)),
@@ -111,12 +117,14 @@ impl Render for TalkView {
                     .min_h_0()
                     .child(page.size_full()),
             )
+            .children(above)
             .child(
                 column(self.below(look, cx))
                     .flex_shrink_0()
                     .pt(px(6.))
                     .pb(px(14.)),
             )
+            .into_any_element()
     }
 }
 
@@ -1281,8 +1289,52 @@ impl TalkView {
         }
     }
 
-    fn write_box(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = look.colors;
+    /// The box alone, as low as it can be: what is written there is what is
+    /// written in the other.
+    fn line(&self, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.fit_box(look, cx);
+        let problem = self.problem.as_ref().map(|problem| {
+            small(format!("{problem}."))
+                .named(&self.drawn, || "problem".to_owned())
+                .relative()
+                .text_color(look.colors.failed)
+        });
+        div()
+            .id("conversation")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .text_color(look.colors.text)
+            .text_size(TEXT_SIZE)
+            .line_height(relative(1.45))
+            .capture_key_down(cx.listener(Self::on_key_down))
+            .children(problem)
+            .children(self.commands(look, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .child(
+                        boxed(look)
+                            .id("written")
+                            .named(&self.drawn, || "write".to_owned())
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(12.))
+                            .py(px(5.))
+                            .max_h(LINE_HEIGHT)
+                            .overflow_y_scroll()
+                            .child(self.text.clone()),
+                    )
+                    .child(self.send_button(look, cx)),
+            )
+    }
+
+    /// Has the box say what is written in it for, in the colors there are.
+    fn fit_box(&self, look: Look, cx: &mut Context<Self>) {
         let hint = match self.state.requests.first().map(|request| &request.what) {
             _ if !self.state.over.is_empty() => "Nothing more can be said here".to_owned(),
             Some(RequestKind::Questions(_)) => "Something else".to_owned(),
@@ -1293,6 +1345,11 @@ impl TalkView {
             text.fit(super::box_inks(look));
             text.hint(hint);
         });
+    }
+
+    fn write_box(&self, look: Look, cx: &mut Context<Self>) -> Div {
+        let colors = look.colors;
+        self.fit_box(look, cx);
         let pictures = self.pictures.iter().enumerate().map(|(index, picture)| {
             chip(("picture", index), false, look)
                 .named(&self.drawn, || format!("picture:{index}"))

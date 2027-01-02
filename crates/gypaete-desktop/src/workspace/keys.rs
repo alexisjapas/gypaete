@@ -206,6 +206,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // What is beside the page of a project has the plain keys while it is
+        // written in, and Escape goes back to the page from there.
+        if self.project_shown().is_some()
+            && self.conversation_key(&event.keystroke.key, held, window, cx)
+        {
+            return;
+        }
         if closes && self.project_shown().is_some() {
             self.close_project(window, cx);
             cx.stop_propagation();

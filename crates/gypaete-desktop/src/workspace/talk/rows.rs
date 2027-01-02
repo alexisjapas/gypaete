@@ -50,6 +50,61 @@ impl PartialEq for Row {
     }
 }
 
+/// The last step that is done and that did something to the topics of the
+/// project, by its number and when it ended: their files were written, or a
+/// command was given that names them.
+pub(super) fn last_on_topics(rows: &[Row]) -> Option<(u64, u64)> {
+    let steps = |row: &Row| match row {
+        Row::Block(Shown {
+            block: Block::Steps(steps),
+            ..
+        }) => steps.0.iter().rev().find_map(|one| {
+            let step = one.step().filter(|step| is_on_topics(step))?;
+            Some((one.entry.id, step.ended_unix_ms))
+        }),
+        _ => None,
+    };
+    rows.iter().rev().find_map(steps)
+}
+
+fn is_on_topics(step: &Step) -> bool {
+    let over = matches!(step.state, StepState::Done | StepState::Failed);
+    over && match step.kind {
+        StepKind::Change => {
+            let change = step.change.as_ref();
+            change.is_some_and(|change| change.path.contains(".gypaete/topics/"))
+        }
+        StepKind::Command => [&step.what, &step.detail]
+            .iter()
+            .any(|words| words.contains(".gypaete/topics") || words.contains("gypaete topic")),
+        _ => false,
+    }
+}
+
+/// The last line of what the agent last said.
+pub(super) fn last_words(rows: &[Row]) -> Option<String> {
+    rows.iter().rev().find_map(|row| {
+        let Row::Block(Shown {
+            block: Block::Entry(entry),
+            ..
+        }) = row
+        else {
+            return None;
+        };
+        let EntryKind::Words { text, .. } = &entry.what else {
+            return None;
+        };
+        let lines = text.lines().rev().map(str::trim);
+        let mut said = lines.filter(|line| line.chars().any(char::is_alphanumeric));
+        let signs = ['#', '-', '*', '>', ' '];
+        Some(
+            said.next()?
+                .trim_start_matches(signs)
+                .replace(['*', '`'], ""),
+        )
+    })
+}
+
 /// What is on the page, given what was. `folds` is what the user folded or
 /// unfolded by hand, by the first step: what they did not, is unfolded while
 /// it is what goes on.

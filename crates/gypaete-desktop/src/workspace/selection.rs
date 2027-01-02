@@ -312,23 +312,15 @@ impl Workspace {
     }
 
     /// Shows a session in a view that is not attached to it yet.
-    fn show_in_a_new_view(
+    pub(super) fn show_in_a_new_view(
         &mut self,
         session: SessionId,
         open: Open,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (daemons, drawn) = (self.daemons(), (self.metrics.clone(), self.drawn.clone()));
-        let view = cx.new(|cx| TerminalView::new(daemons, open, None, drawn, window, cx));
-        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
-        self.views.insert(
-            session,
-            Shown {
-                view,
-                _subscription: subscription,
-            },
-        );
+        let shown = self.new_view(open, window, cx);
+        self.views.insert(session, shown);
         self.show_selection(window, cx);
     }
 
@@ -477,32 +469,8 @@ impl Workspace {
     pub(super) fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_about_pushes(cx);
         self.follow();
-        let daemons = self.daemons();
         for session in self.on_screen() {
-            // What a computer that does not answer has is shown as it was
-            // last known, without its terminal.
-            if !self.answers(session.as_str()) {
-                continue;
-            }
-            if self.views.contains_key(&session)
-                // A stopped session has no terminal to attach to: it is
-                // shown as stopped until it is started again.
-                || self.session(&session).is_some_and(|known| known.stopped)
-            {
-                continue;
-            }
-            let drawn = (self.metrics.clone(), self.drawn.clone());
-            let open = Open::Attach(session.clone());
-            let daemons = daemons.clone();
-            let view = cx.new(|cx| TerminalView::new(daemons, open, None, drawn, window, cx));
-            let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
-            self.views.insert(
-                session,
-                Shown {
-                    view,
-                    _subscription: subscription,
-                },
-            );
+            self.attach(session, window, cx);
         }
         self.attend(window, cx);
         // Another terminal comes on the screen, since the one before it is
@@ -520,20 +488,66 @@ impl Workspace {
         if self.keep_what_is_told(window, cx) {
             return;
         }
-        let asking = self.prompt.is_some()
-            || self.naming.is_some()
-            || self.renaming.is_some()
-            || (self.said.is_some() && !self.leaves_the_keys())
-            || self.menu.is_some()
-            || self.in_page();
-        let terminal = || Some(self.shown_view()?.focus_handle(cx));
-        let focus = (!asking)
-            .then(|| self.focus_of_side(cx).or_else(terminal))
+        let shown = || {
+            if self.in_page() {
+                return self.focus_on_page(cx);
+            }
+            let terminal = || Some(self.shown_view()?.focus_handle(cx));
+            self.focus_of_side(cx).or_else(terminal)
+        };
+        let focus = (!self.is_asking())
+            .then(shown)
             .flatten()
             .unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&focus, cx);
         self.show_title(window);
         cx.notify();
+    }
+
+    /// Whether the window asks something, or has a menu open: what is typed is
+    /// for that.
+    pub(super) fn is_asking(&self) -> bool {
+        self.prompt.is_some()
+            || self.naming.is_some()
+            || self.renaming.is_some()
+            || (self.said.is_some() && !self.leaves_the_keys())
+            || self.menu.is_some()
+    }
+
+    /// Opens the view of a session that runs, if it has none yet.
+    pub(super) fn attach(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What a computer that does not answer has is shown as it was last
+        // known, without its terminal. A stopped session has none to attach
+        // to: it is shown as stopped until it is started again.
+        if !self.answers(session.as_str())
+            || self.views.contains_key(&session)
+            || self.session(&session).is_some_and(|known| known.stopped)
+        {
+            return;
+        }
+        let shown = self.new_view(Open::Attach(session.clone()), window, cx);
+        self.views.insert(session, shown);
+    }
+
+    /// A view that the window listens to.
+    pub(super) fn new_view(
+        &self,
+        open: Open,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Shown {
+        let (daemons, drawn) = (self.daemons(), (self.metrics.clone(), self.drawn.clone()));
+        let view = cx.new(|cx| TerminalView::new(daemons, open, None, drawn, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        Shown {
+            view,
+            _subscription: subscription,
+        }
     }
 
     pub(super) fn show_title(&self, window: &mut Window) {

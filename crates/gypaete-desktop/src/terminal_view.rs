@@ -107,6 +107,9 @@ pub(crate) enum ViewEvent {
     NotSwitched(String),
     /// The user wants to see what changed where the session works.
     ShowChanges,
+    /// The agent of a conversation did something to the topics of its project,
+    /// at this time.
+    TopicsTouched(u64),
     /// The user wants to dictate in a box, or is done.
     Dictate(Entity<TextBox>),
     /// What was heard was not what the user sent: they corrected it.
@@ -271,7 +274,6 @@ impl TerminalView {
     }
 
     /// The conversation it shows, if it is not a terminal.
-    #[cfg(test)]
     pub(crate) fn talk(&self) -> Option<&Entity<TalkView>> {
         self.talk.as_ref().map(|(talk, _)| talk)
     }
@@ -503,6 +505,7 @@ impl TerminalView {
             cx.new(|cx| TalkView::new((terminal, elsewhere), &typed, family, drawn, window, cx));
         let heard = cx.subscribe(&talk, |_, _, event, cx| match event {
             TalkEvent::ShowChanges => cx.emit(ViewEvent::ShowChanges),
+            TalkEvent::TopicsTouched(at) => cx.emit(ViewEvent::TopicsTouched(*at)),
             TalkEvent::Dictate(text) => cx.emit(ViewEvent::Dictate(text.clone())),
             TalkEvent::Corrected { heard, sent } => cx.emit(ViewEvent::Corrected {
                 heard: heard.clone(),
@@ -960,6 +963,7 @@ impl Render for TerminalView {
             return self.trust_question(cx);
         }
         if let Some((talk, _)) = &self.talk {
+            talk.update(cx, |talk, _| talk.draw_in_a_line(false));
             return div()
                 .size_full()
                 .track_focus(&self.focus_handle)

@@ -73,6 +73,20 @@ impl Topics {
         }
     }
 
+    /// What they are called. `None` when that is not known.
+    pub(super) fn names(&self) -> Option<Vec<String>> {
+        let known = self.known.as_ref()?.iter();
+        Some(known.map(|topic| topic.name.clone()).collect())
+    }
+
+    /// One that was not among those of `before`, when that was known.
+    pub(super) fn added_to(&self, before: Option<&[String]>) -> Option<String> {
+        let before = before?;
+        self.names()?
+            .into_iter()
+            .find(|name| !before.contains(name))
+    }
+
     /// Whether there is any. Not known is none.
     pub(super) fn are_there(&self) -> bool {
         self.known.as_ref().is_some_and(|known| !known.is_empty())
@@ -440,6 +454,38 @@ impl Workspace {
             told.remeasure(Section::Topic);
         }
         cx.notify();
+    }
+
+    /// The page was told of its topics, of which one may be `added`. The one
+    /// the user had their agent write is looked at, and scrolled to. What the
+    /// agent did can be heard of after the page was told for another reason.
+    pub(super) fn look_for_a_new_topic(
+        &mut self,
+        added: Option<String>,
+        again: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let conversation = &mut self.projects.conversation;
+        if added.is_some() {
+            conversation.added = added;
+        }
+        if !conversation.looks_for_topics {
+            return;
+        }
+        conversation.looks_for_topics = again;
+        let added = conversation.added.take();
+        let (Some(name), Some(project)) = (added, self.project_open().map(str::to_owned)) else {
+            return;
+        };
+        let name = name.as_str();
+        self.choose_topic(name, cx);
+        let told = self.projects.told.get(&project);
+        let picture = told.and_then(|told| self.picture_of(&project, told, self.room_of_topics()));
+        if let Some(picture) = picture
+            && let Some(at) = picture.roadmap.find(name)
+        {
+            self.reveal_topic(&project, &picture, at);
+        }
     }
 
     pub(super) fn unfold_topics(&mut self, unfolded: bool, cx: &mut Context<Self>) {

@@ -14,6 +14,7 @@ use gypaete_client::SessionId;
 use super::beside::Side;
 use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, Tip, button, plus, small};
 use super::panes::DraggedTab;
+use super::project::Spot;
 use super::{End, Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::marks::{self, EDGE, MARK};
@@ -543,8 +544,46 @@ impl Workspace {
                     .text_color(colors.dim_on_stone),
             );
         }
-        bar.children(self.switch_button(look, cx))
+        bar.children(self.conversation_button(look, cx))
+            .children(self.switch_button(look, cx))
             .children(self.window_buttons(window.window_controls(), look))
+    }
+
+    /// What brings back the conversation that was put away from the page of a
+    /// project.
+    fn conversation_button(&self, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        if self.conversation_spot() != Some(Spot::Away) {
+            return None;
+        }
+        let waits = self.main_agent().map(|tab| self.mark_of_tab(tab)) == Some(Mark::Waiting);
+        let ground = Ground::of(false, waits, &look.colors);
+        let accent = look.colors.accent.opacity(0.45);
+        let button = div()
+            .id("conversation-button")
+            .named(&self.drawn, || "conversation-button".to_owned())
+            .relative()
+            .cursor_pointer()
+            .tooltip(Tip::ours(
+                "Talk with the agent of the main working tree".to_owned(),
+                look,
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_conversation(window, cx);
+            }))
+            .child(
+                tab_face(&ground, false, look)
+                    .hover(move |style| style.border_color(accent))
+                    .child(tab_label(Voices::ours("Conversation"), waits)),
+            );
+        Some(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .pl(px(6.))
+                .pr(px(14.))
+                .child(button),
+        )
     }
 
     /// What shows the terminal of an agent whose conversation is drawn, and

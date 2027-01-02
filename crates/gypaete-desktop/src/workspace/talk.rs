@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, PathPromptOptions, Pixels,
     SharedString, Subscription, Task, Window,
 };
@@ -30,6 +30,7 @@ use super::questions::{box_inks, now_unix_ms};
 use crate::describe;
 use crate::drawn::Drawn;
 use crate::prose::Selectable;
+use crate::status::Mark;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::zoom;
 
@@ -57,11 +58,16 @@ const COMMANDS_SHOWN: usize = 8;
 pub(crate) enum TalkEvent {
     /// The user wants to see what changed where the agent works.
     ShowChanges,
+    /// The agent did something to the topics of its project, at this time.
+    TopicsTouched(u64),
     /// The user wants to dictate in the box, or is done.
     Dictate(Entity<TextBox>),
     /// What was heard was not what the user sent: they corrected it.
     Corrected { heard: String, sent: String },
 }
+
+/// What is drawn between the conversation and its box, by whoever shows it.
+pub(crate) type Above = Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
 /// What the user chooses above the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +119,12 @@ pub(crate) struct TalkView {
     state: ConversationState,
     abilities: ConversationAbilities,
     rows: Vec<Row>,
+    /// The last step that did something to the topics, among those that were
+    /// seen.
+    touched: Option<u64>,
+    /// Only its box is drawn, on one line: whoever shows it says the rest.
+    in_a_line: bool,
+    above: Option<Above>,
     list: ListState,
     zoom: zoom::Measured,
     /// What was folded or unfolded by hand, by the first of the steps.
@@ -194,6 +206,9 @@ impl TalkView {
             state: ConversationState::default(),
             abilities: ConversationAbilities::default(),
             rows: Vec::new(),
+            touched: None,
+            in_a_line: false,
+            above: None,
             list: ListState::new(0, ListAlignment::Bottom, BEYOND),
             zoom: zoom::Measured::default(),
             folds: HashMap::new(),
@@ -251,7 +266,7 @@ impl TalkView {
     }
 
     /// Takes what is new, which has what comes after it asked for.
-    fn take_news(&mut self) {
+    fn take_news(&mut self, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.stale) {
             return;
         }
@@ -266,6 +281,12 @@ impl TalkView {
             let rows = rows::rows(conversation, folds, before);
             (conversation.is_known(), rows)
         });
+        if let Some((step, ended)) = rows::last_on_topics(&rows)
+            && self.touched < Some(step)
+        {
+            self.touched = Some(step);
+            cx.emit(TalkEvent::TopicsTouched(ended));
+        }
         self.known = known;
         if let Some((replaced, by)) = rows::replaced(&self.rows, &rows) {
             if replaced.len() == by {
@@ -284,6 +305,42 @@ impl TalkView {
             };
             self.answers = (request.id.clone(), vec![ChosenAnswer::default(); questions]);
         }
+    }
+
+    /// How it is drawn in this frame: whole, or its box alone on one line.
+    /// Whoever draws it says so, as it can be drawn elsewhere in the next one.
+    pub(crate) fn draw_in_a_line(&mut self, in_a_line: bool) {
+        self.in_a_line = in_a_line;
+    }
+
+    /// What is drawn over its box, where there is something to.
+    pub(crate) fn put_above(&mut self, above: Above) {
+        self.above = Some(above);
+    }
+
+    /// Where the conversation is, in one line: what its agent last said, or
+    /// what it waits for.
+    pub(crate) fn now_in_a_line(&mut self, cx: &mut Context<Self>) -> (Mark, String) {
+        self.take_news(cx);
+        let said = rows::last_words(&self.rows);
+        let works = self.state.turn_unix_ms != 0;
+        if !self.state.over.is_empty() {
+            (Mark::Failed, self.state.over.clone())
+        } else if !self.state.requests.is_empty() {
+            (Mark::Waiting, "It waits for your answer".to_owned())
+        } else if works || !self.known || !self.state.ready {
+            let words = if works { "Working" } else { "Starting" };
+            (Mark::Working, said.unwrap_or_else(|| words.to_owned()))
+        } else {
+            let nothing = || "Nothing was said yet".to_owned();
+            (Mark::Over, said.unwrap_or_else(nothing))
+        }
+    }
+
+    /// Whether Escape is for the conversation: something goes on that it
+    /// stops, or a list is open that it puts away.
+    pub(crate) fn takes_escape(&self, cx: &App) -> bool {
+        self.state.turn_unix_ms != 0 || self.choosing.is_some() || !self.listed(cx).is_empty()
     }
 
     /// Lays out again the row a step is in.
