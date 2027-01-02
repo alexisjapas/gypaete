@@ -14,7 +14,7 @@ use gpui::{
     UnderlineStyle, WeakEntity, Window, WrappedLine, div, fill, point, prelude::*, relative, size,
 };
 
-use crate::dictated::Sign;
+use crate::dictated::{Heard, Sign};
 use crate::theme;
 use crate::zoom::{Px, px};
 
@@ -238,6 +238,8 @@ pub(crate) struct TextBox {
     column: Option<Pixels>,
     /// What is being said, to be written here.
     dictation: Option<Sign>,
+    /// What was dictated in what is written.
+    heard: Heard,
 }
 
 impl EventEmitter<TextBoxEvent> for TextBox {}
@@ -263,6 +265,7 @@ impl TextBox {
             drawn: None,
             column: None,
             dictation: None,
+            heard: Heard::default(),
         }
     }
 
@@ -273,12 +276,26 @@ impl TextBox {
     /// Empties it, once what it had was taken.
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.text = Text::holding("");
+        self.heard = Heard::default();
         self.changed(cx);
+    }
+
+    /// Empties it, and gives what was dictated of what it had.
+    pub(crate) fn take_heard(&mut self, cx: &mut Context<Self>) -> Heard {
+        let heard = std::mem::take(&mut self.heard);
+        self.clear(cx);
+        heard
+    }
+
+    /// Has it know again what was dictated of what it has.
+    pub(crate) fn put_heard(&mut self, heard: Heard) {
+        self.heard = heard;
     }
 
     /// Puts something in the place of what is written.
     pub(crate) fn write(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = Text::holding("");
+        self.heard = Heard::default();
         self.text.insert(None, text);
         self.changed(cx);
     }
@@ -286,6 +303,7 @@ impl TextBox {
     /// Puts what was said where typing goes.
     pub(crate) fn dictate(&mut self, words: &str, cx: &mut Context<Self>) {
         self.text.dictate(words);
+        self.heard.add(words);
         self.changed(cx);
     }
 

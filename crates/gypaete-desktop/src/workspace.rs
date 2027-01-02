@@ -1181,6 +1181,7 @@ impl Workspace {
                 self.open_review(&place, window, cx);
             }
             ViewEvent::Dictate(text) => self.dictate(Some(text.clone()), None, window, cx),
+            ViewEvent::Corrected { heard, sent } => self.learn_from(heard, sent, cx),
             ViewEvent::BenchDone => {
                 self.report_metrics();
                 // The session was only there to be typed into.

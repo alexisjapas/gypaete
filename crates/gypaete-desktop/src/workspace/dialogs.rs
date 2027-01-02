@@ -62,6 +62,9 @@ pub(crate) enum Said {
     /// A model that writes what is said is about to be taken away: Enter
     /// does it, any other key does not.
     RemovingVoice { name: String, title: String },
+    /// All that was learned from what the user corrected is about to be
+    /// forgotten: Enter does it, any other key does not.
+    ForgettingCorrections,
     /// Worktrees are about to be merged at once: Enter does it, any other
     /// key does not.
     Together(Box<Picks>),
@@ -146,6 +149,9 @@ impl Workspace {
                 self.forget_other_computer(name, window, cx);
             }
             Some(Said::RemovingVoice { name, .. }) if agreed => self.remove_voice(name, window, cx),
+            Some(Said::ForgettingCorrections) if agreed => {
+                self.forget_corrections(None, window, cx);
+            }
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
             Some(Said::ClosingPage(tabs)) if agreed => {
                 for tab in &tabs {
@@ -460,6 +466,17 @@ impl Workspace {
                 agree: Some("Remove model"),
                 takes_away: true,
                 refuse: "Keep it",
+                tick: None,
+            },
+            Said::ForgettingCorrections => Question {
+                title: "Forget all corrections?".to_owned(),
+                first: None,
+                text: "What was heard wrong is written as it is heard again, until you correct \
+                       it."
+                .to_owned(),
+                agree: Some("Forget them"),
+                takes_away: true,
+                refuse: "Keep them",
                 tick: None,
             },
             // They have a dialog of their own.

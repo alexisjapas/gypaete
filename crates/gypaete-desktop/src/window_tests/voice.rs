@@ -3,6 +3,7 @@
 
 use super::gallery::{WIDE, WIDE_AND_NARROW, show};
 use super::*;
+use serde_json::Value;
 
 /// Hears a voice as soon as it listens, and writes what `said` has next to
 /// it. Its models are the files of a directory.
@@ -23,6 +24,11 @@ fetch)
   while [ ! -e "$here/go" ]; do sleep 0.01; done
   touch "$here/$2";;
 remove) rm "$here/$2";;
+learn) cat >> "$here/learned";;
+corrections)
+  if [ -e "$here/forgotten" ]; then echo '{"corrections": []}'
+  else echo '{"corrections": [["or tri", "worktree"], ["mine", "main"]]}'; fi;;
+forget) echo "$2" >> "$here/forgotten";;
 serve)
   echo '{"ready": true}'
   while read -r what number; do case $what in
@@ -234,4 +240,96 @@ fn what_cannot_be_dictated_is_said() {
         matches!(&window.said, Some(Said::Refusal { why, .. }) if why.contains("no memory")
             || why.contains("is gone"))
     });
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn a_dictated_message_says_so_and_a_corrected_one_is_learned_from() {
+    let mut harness = Harness::on_a_conversation(&[]);
+    harness.has_a_voice(Some("small"), "un or tri");
+    harness.start_the_conversation();
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.wait_for_part("write");
+    let dictate = |harness: &mut Harness| {
+        harness.click_on("dictate");
+        harness.wait_for_part("dictation");
+        harness.press("enter");
+        harness.wait_without("dictation");
+        assert_eq!(harness.written(), "un or tri");
+    };
+    let sent = |harness: &mut Harness, text: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let told = harness.told("told");
+            if told.iter().any(|told| told.to_string().contains(text)) {
+                return told;
+            }
+            assert!(Instant::now() < deadline, "it was told {told:?}");
+            harness.draw();
+        }
+    };
+    dictate(&mut harness);
+    harness.press("enter");
+    sent(&mut harness, r"un or tri\n\n(Dictated: some words may have");
+    assert!(!harness.of_the_voice("learned").exists(), "nothing changed");
+
+    dictate(&mut harness);
+    for _ in 0.."or tri".len() {
+        harness.press("backspace");
+    }
+    harness.press("w o r k t r e e enter");
+    let told = sent(&mut harness, "un worktree");
+    let corrected = told.iter().map(Value::to_string);
+    let mut corrected = corrected.filter(|told| told.contains("un worktree"));
+    assert!(corrected.all(|told| !told.contains("Dictated")));
+    let deadline = Instant::now() + TIMEOUT;
+    let learned = loop {
+        let text = std::fs::read_to_string(harness.of_the_voice("learned")).unwrap_or_default();
+        if let Ok(learned) = serde_json::from_str::<Value>(&text) {
+            break learned;
+        }
+        assert!(Instant::now() < deadline, "nothing was learned");
+        harness.draw();
+    };
+    assert_eq!(learned["wrote"], "un or tri");
+    assert_eq!(learned["sent"], "un worktree");
+    assert!(learned["directory"].is_string(), "{learned}");
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn what_is_corrected_is_shown_in_the_settings_and_forgotten() {
+    let mut harness = Harness::start("exec cat");
+    harness.has_a_voice(None, "");
+    harness.resize(1160., 900.);
+    harness.wait_until("the program", |_| true);
+    // Without a model, the key brings this part of the settings into sight.
+    harness.press("ctrl-shift-space");
+    harness.wait_for_part("voice-correction:or tri");
+    for _ in 0..3 {
+        harness.draw();
+    }
+    show(&mut harness, "voice-corrections", WIDE_AND_NARROW);
+    let forgotten = |harness: &Harness| {
+        std::fs::read_to_string(harness.of_the_voice("forgotten")).unwrap_or_default()
+    };
+    harness.act(|window, w, cx| window.choose(Action::ForgetCorrection(None), w, cx));
+    harness.draw();
+    assert_eq!(forgotten(&harness), "", "it is asked first");
+    harness.press("escape");
+    harness.act(|window, w, cx| {
+        let one = Action::ForgetCorrection(Some("or tri".to_owned()));
+        window.choose(one, w, cx);
+    });
+    harness.wait_without("voice-correction:or tri");
+    assert_eq!(forgotten(&harness), "or tri\n");
+    harness.act(|window, w, cx| window.choose(Action::ForgetCorrection(None), w, cx));
+    harness.draw();
+    harness.press("enter");
+    let deadline = Instant::now() + TIMEOUT;
+    while forgotten(&harness) != "or tri\n--all\n" {
+        assert!(Instant::now() < deadline, "not forgotten");
+        harness.draw();
+    }
 }

@@ -989,6 +989,18 @@ and is not kept unless you ask for it with `gypaete voice keep`, below.
   it, when you go to something else or to another window, and after five minutes.
 - **You send it.** What you said is put where the cursor is, on one line, and
   never sent by itself: read it first.
+- **The agent is told.** In a conversation, a message that you dictated and did
+  not correct ends with "(Dictated: some words may have been misheard.)", which
+  you see in it: the agent then wonders about a strange word rather than take it
+  as it is.
+- **Your corrections are learned.** When you put a word of code right in the box
+  of a conversation before you send it, such as "worktree" for "or tri", it is
+  written right the next time. Only words of code are learned: the usual ones,
+  what looks like code, and the names of the directories of the project. Put
+  the word back once, and it is forgotten. The pairs are kept on this computer,
+  without the sentences they were in, and are under "Corrections" in
+  "Settings", where a right click forgets one or all of them. What is heard in
+  another way is learned apart.
 - **Language** is that of your desktop until you choose another one, or have the
   model find it.
 
@@ -1016,6 +1028,8 @@ voice:
   sentence a line. Ended in the middle, it goes on where it was.
 - `gypaete voice measure` gives these recordings to the models that are on this
   computer, or to those you name, and counts the wrong words of each.
+- `gypaete voice corrections` lists what is put right by itself, and `gypaete
+  voice forget` takes what was heard wrong, or `--all`.
 - `gypaete voice download` and `gypaete voice remove` take the name of a
   model. The models are in `voice` of the data directory.
 

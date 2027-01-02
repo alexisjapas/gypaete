@@ -93,6 +93,39 @@ impl Sign {
     }
 }
 
+/// Put at the end of a message that was dictated: an agent takes a word that
+/// was heard wrong for what was meant, unless it is told that it can be.
+pub(crate) const NOTICE: &str = "(Dictated: some words may have been misheard.)";
+
+/// What was dictated in a box since it was empty, as it was put there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Heard(Vec<String>);
+
+impl Heard {
+    pub(crate) fn add(&mut self, words: &str) {
+        self.0.push(words.to_owned());
+    }
+
+    /// Whether the user left all of it as it was heard in what they wrote.
+    fn is_whole_in(&self, text: &str) -> bool {
+        self.0.iter().all(|words| text.contains(words.as_str()))
+    }
+
+    /// The message as it is sent: with the notice when it was dictated and
+    /// not corrected. A command of the agent is left as it is.
+    pub(crate) fn told_in(&self, text: &str) -> String {
+        if self.0.is_empty() || !self.is_whole_in(text) || text.starts_with('/') {
+            return text.to_owned();
+        }
+        format!("{text}\n\n{NOTICE}")
+    }
+
+    /// What was heard, when the user corrected it.
+    pub(crate) fn corrected_in(&self, text: &str) -> Option<String> {
+        (!self.is_whole_in(text)).then(|| self.0.join(" "))
+    }
+}
+
 /// What was said, as it is put where one writes: on one line, since a new
 /// line is an Enter for a program that runs in a terminal, and nothing that
 /// was dictated is sent by itself.
@@ -107,6 +140,25 @@ pub(crate) fn on_one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_says_that_it_was_dictated_unless_it_was_corrected() {
+        let mut heard = Heard::default();
+        assert_eq!(heard.told_in("typed"), "typed");
+        assert_eq!(heard.corrected_in("typed"), None);
+        heard.add("crée un or tri");
+        heard.add("et lance un agent");
+        let whole = "D'abord, crée un or tri et lance un agent dedans";
+        assert_eq!(heard.told_in(whole), format!("{whole}\n\n{NOTICE}"));
+        assert_eq!(heard.corrected_in(whole), None);
+        let corrected = "crée un worktree et lance un agent";
+        assert_eq!(heard.told_in(corrected), corrected);
+        let all = "crée un or tri et lance un agent";
+        assert_eq!(heard.corrected_in(corrected).as_deref(), Some(all));
+        let mut command = Heard::default();
+        command.add("compact");
+        assert_eq!(command.told_in("/compact"), "/compact");
+    }
 
     #[test]
     fn what_was_said_has_no_enter_in_it() {

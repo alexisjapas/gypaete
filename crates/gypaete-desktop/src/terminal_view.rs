@@ -109,6 +109,8 @@ pub(crate) enum ViewEvent {
     ShowChanges,
     /// The user wants to dictate in a box, or is done.
     Dictate(Entity<TextBox>),
+    /// What was heard was not what the user sent: they corrected it.
+    Corrected { heard: String, sent: String },
     /// `--bench-typing` has typed its last character.
     BenchDone,
 }
@@ -502,6 +504,10 @@ impl TerminalView {
         let heard = cx.subscribe(&talk, |_, _, event, cx| match event {
             TalkEvent::ShowChanges => cx.emit(ViewEvent::ShowChanges),
             TalkEvent::Dictate(text) => cx.emit(ViewEvent::Dictate(text.clone())),
+            TalkEvent::Corrected { heard, sent } => cx.emit(ViewEvent::Corrected {
+                heard: heard.clone(),
+                sent: sent.clone(),
+            }),
         });
         if self.focus_handle.is_focused(window) {
             window.focus(&talk.focus_handle(cx), cx);

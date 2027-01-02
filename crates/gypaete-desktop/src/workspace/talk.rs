@@ -59,6 +59,8 @@ pub(crate) enum TalkEvent {
     ShowChanges,
     /// The user wants to dictate in the box, or is done.
     Dictate(Entity<TextBox>),
+    /// What was heard was not what the user sent: they corrected it.
+    Corrected { heard: String, sent: String },
 }
 
 /// What the user chooses above the box.
@@ -357,19 +359,22 @@ impl TalkView {
         }
         let text = self.text.read(cx).text().trim().to_owned();
         let request = self.state.requests.first().cloned();
+        let heard = self.text.update(cx, TextBox::take_heard);
+        if let Some(heard) = heard.corrected_in(&text) {
+            let sent = text.clone();
+            cx.emit(TalkEvent::Corrected { heard, sent });
+        }
         if let Some(request) = request.filter(|_| !text.is_empty()) {
-            self.text.update(cx, TextBox::clear);
             self.answer_in_words(&request, text, cx);
             return;
         }
         let pictures = std::mem::take(&mut self.pictures);
-        self.text.update(cx, TextBox::clear);
         // What was read before is left for what comes now.
         self.list.scroll_to_end();
         self.problem = None;
         let say = Say {
             key: new_key(),
-            text: text.clone(),
+            text: heard.told_in(&text),
             pictures: pictures
                 .iter()
                 .map(|picture| picture.said.clone())
@@ -384,7 +389,10 @@ impl TalkView {
             let _ = this.update(cx, |this, cx| {
                 // Nothing that was written is lost.
                 if this.text.read(cx).text().is_empty() && this.pictures.is_empty() {
-                    this.text.update(cx, |box_, cx| box_.write(&text, cx));
+                    this.text.update(cx, |box_, cx| {
+                        box_.write(&text, cx);
+                        box_.put_heard(heard);
+                    });
                     this.pictures = pictures;
                 }
                 this.refused("It was not sent", &error, cx);

@@ -177,7 +177,11 @@ The X11 backend is compiled in but has not been tried.
   6 others, in about 3 s each. Claude Opus did the right
   thing on 7 of 10 sentences heard wrong, and on 9 when a line said that the
   message was dictated; on 12 that were right, the line led it nowhere wrong,
-  and made it check more on two or three of them. Long work was not tried.
+  and made it check more on two or three of them. Long work was not tried. That line is now in the window, in English,
+  which was as good on the same 10 sentences. The list is too: tried in window
+  tests, and with Cohere Transcribe 2 Nano on one synthetic sentence, written
+  right once it had been corrected. The same word can be heard in several ways,
+  "ortri" and "hors-tri" for one recording, and each is to be corrected once.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

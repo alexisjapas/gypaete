@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A model that writes what is said.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,11 +52,66 @@ pub fn remove_voice_model(program: &Path, name: &str) -> Result<(), String> {
     ask(program, &["remove", name]).map(|_| ())
 }
 
+/// Words that are often heard wrong, and what is written in their place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceCorrection {
+    pub wrong: String,
+    pub right: String,
+}
+
+/// What was learned from what the user corrected, the first one first.
+pub fn voice_corrections(program: &Path) -> Result<Vec<VoiceCorrection>, String> {
+    let said = ask(program, &["corrections", "--json"])?;
+    let list: Value = serde_json::from_str(&said).map_err(|error| error.to_string())?;
+    let pairs = list["corrections"].as_array().into_iter().flatten();
+    Ok(pairs
+        .filter_map(|pair| {
+            Some(VoiceCorrection {
+                wrong: pair[0].as_str()?.to_owned(),
+                right: pair[1].as_str()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+/// Has the program learn from what was dictated and what the user made of it
+/// before they sent it. It keeps pairs of words of code, those of the project
+/// in `directory` included, and nothing of the rest.
+pub fn learn_voice_corrections(
+    program: &Path,
+    wrote: &str,
+    sent: &str,
+    directory: Option<&str>,
+) -> Result<(), String> {
+    let told = json!({ "wrote": wrote, "sent": sent, "directory": directory });
+    ask_with(program, &["learn"], &told.to_string()).map(|_| ())
+}
+
+/// Forgets a correction, by what was heard wrong, or all of them.
+pub fn forget_voice_corrections(program: &Path, wrong: Option<&str>) -> Result<(), String> {
+    ask(program, &["forget", wrong.unwrap_or("--all")]).map(|_| ())
+}
+
 fn ask(program: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(program)
+    ask_with(program, args, "")
+}
+
+/// Runs it with something on its input: what was said is not in its
+/// arguments, which every program of the computer can read.
+fn ask_with(program: &Path, args: &[&str], told: &str) -> Result<String, String> {
+    let mut child = Command::new(program)
         .args(args)
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| not_run(program, &error))?;
+    if let Some(mut input) = child.stdin.take() {
+        // One that ends without reading it says why by itself.
+        let _ = input.write_all(told.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
         .map_err(|error| not_run(program, &error))?;
     if !output.status.success() {
         return Err(reason(&String::from_utf8_lossy(&output.stderr)));
@@ -343,6 +398,32 @@ esac"#;
         assert_eq!(refused, Err("no model is called large".to_owned()));
         clean(&program);
         assert!(voice_models(&program).is_err_and(|why| why.contains("cannot run")));
+    }
+
+    #[test]
+    fn corrections_are_learned_listed_and_forgotten() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let script = r#"here=${0%/*}
+case $1 in
+learn) cat > "$here/learned";;
+corrections) echo '{"corrections": [["or tri", "worktree"], ["odd"]]}';;
+forget) echo "$2" >> "$here/forgotten";;
+esac"#;
+        let program = program("corrections", script);
+        let of = |name: &str| fs::read_to_string(program.with_file_name(name)).expect("told");
+        learn_voice_corrections(&program, "un or tri", "un worktree", Some("/p")).expect("told");
+        let told: Value = serde_json::from_str(&of("learned")).expect("an object");
+        let expected = json!({"wrote": "un or tri", "sent": "un worktree", "directory": "/p"});
+        assert_eq!(told, expected);
+        let pair = VoiceCorrection {
+            wrong: "or tri".to_owned(),
+            right: "worktree".to_owned(),
+        };
+        assert_eq!(voice_corrections(&program), Ok(vec![pair]));
+        forget_voice_corrections(&program, Some("or tri")).expect("forgotten");
+        forget_voice_corrections(&program, None).expect("forgotten");
+        assert_eq!(of("forgotten"), "or tri\n--all\n");
+        clean(&program);
     }
 
     #[test]

@@ -333,7 +333,10 @@ that comes of it instead of a screen
   them. `gypaete voice keep` is the exception, asked for by name: it writes what
   was read aloud in `voice/sentences` of the data directory, in files of their
   user only, and `gypaete voice measure` gives them to the models again to
-  count the wrong words. The models run in the process, by transcribe.cpp, on a graphics card
+  count the wrong words. What a model wrote for the window is put right with
+  `voice/corrections` before it is told. When a dictated message was corrected
+  before it was sent, the window hands both texts to `gypaete-voice learn`, on
+  its input, which keeps the pairs of words of code that changed. The models run in the process, by transcribe.cpp, on a graphics card
   if there is one and on the processor otherwise. The network is used by
   `gypaete voice download` alone, over HTTPS, for the files of the list that
   is in the program: one that is not the file of the list, by its size or its
@@ -429,6 +432,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `voice/` | The models that write what is said, each under the name of its file once all of it was checked, and `.part` until then ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). |
 | `voice/sentences/` | What `gypaete voice keep` recorded, a WAV file and its text for each sentence. Made only by that command, readable by its user only. |
+| `voice/corrections` | What is put right once it is written: a line for each pair of words, what is heard and what is meant, with a tab in between, 500 at most. Learned from what the user corrects in a conversation, readable by its user only. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, whether it uses the local network, whether it is reached from anywhere, its relays, and those each computer said it is at. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
 

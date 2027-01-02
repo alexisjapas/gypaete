@@ -7,6 +7,7 @@
 //! done. What it hears stays in memory, for as long as it takes to write it.
 //! It is what `gypaete voice` runs, and what the window does.
 
+mod corrections;
 mod engine;
 mod measure;
 mod models;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::local::data_dir_from_env;
 
+use crate::corrections::Corrections;
 use crate::engine::Recognizer;
 use crate::models::{Model, size};
 use crate::record::Recording;
@@ -49,6 +51,11 @@ kept unless you ask for it with `keep`.
   measure [options] [<model>...]
                             Give the sentences that were kept to models, and
                             count the wrong words
+
+  corrections               List what is put right by itself: the words of code
+                            you corrected after you dictated them
+  forget <words>            Forget one of them, by what was heard wrong, or
+                            all of them with --all
 
 Options of try, keep and measure:
   --language <code>         The language you speak, such as fr; the one of
@@ -94,6 +101,29 @@ fn main() -> ExitCode {
         }
         ["fetch", name] => {
             models::find(name).and_then(|model| serve::fetch(&store, model, &mut io::stdout()))
+        }
+        ["learn"] => learn(&store),
+        ["corrections"] => {
+            for pair in Corrections::new(store.directory()).all() {
+                println!("{} -> {}", pair.wrong, pair.right);
+            }
+            Ok(())
+        }
+        ["corrections", "--json"] => {
+            let pairs = Corrections::new(store.directory()).all();
+            println!("{}", serve::pairs("corrections", &pairs));
+            Ok(())
+        }
+        ["forget", "--all"] => Corrections::new(store.directory())
+            .forget_all()
+            .map_err(|error| error.to_string()),
+        ["forget", wrong @ ..] if !wrong.is_empty() => {
+            let wrong = wrong.join(" ");
+            match Corrections::new(store.directory()).forget(&wrong) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("no correction is known for {wrong}")),
+                Err(error) => Err(error.to_string()),
+            }
         }
         ["serve", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
             .and_then(|asked| serve_the_window(&store, asked)),
@@ -278,12 +308,29 @@ fn serve_the_window(store: &Store, asked: Asked) -> Result<(), String> {
         path: std::env::var_os("PATH").unwrap_or_default(),
         language: asked.language,
         words: asked.words,
+        corrections: Corrections::new(store.directory()),
     };
     serves.run(
         move || Recognizer::load(&path, asked.processor),
         io::BufReader::new(io::stdin()),
         &mut io::stdout(),
     )
+}
+
+/// Learns from what the window tells on the input: what was dictated, what the
+/// user sent, and the directory of the project.
+fn learn(store: &Store) -> Result<(), String> {
+    let told: serde_json::Value =
+        serde_json::from_reader(io::stdin().lock()).map_err(|error| error.to_string())?;
+    let text = |name: &str| told[name].as_str().unwrap_or_default();
+    let words = Asked::read(&[], None)?.words;
+    let project = told["directory"].as_str().map(std::path::Path::new);
+    let code = corrections::words_of_code(&words, project);
+    let learned = Corrections::new(store.directory())
+        .learn(text("wrote"), text("sent"), &code)
+        .map_err(|error| error.to_string())?;
+    println!("{}", serve::pairs("learned", &learned));
+    Ok(())
 }
 
 fn try_models(store: &Store, asked: &Asked) -> Result<(), String> {

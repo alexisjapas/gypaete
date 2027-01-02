@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, ScrollHandle, Task, WeakEntity, Window, canvas, point, prelude::*,
+    MouseButton, MouseDownEvent, ScrollHandle, Task, WeakEntity, Window, canvas, div, point,
+    prelude::*,
 };
 use gypaete_client::{
-    Dictation, DictationNews, DownloadNews, VoiceDownload, VoiceModel, language_of,
-    remove_voice_model, voice_models,
+    Dictation, DictationNews, DownloadNews, VoiceCorrection, VoiceDownload, VoiceModel,
+    forget_voice_corrections, language_of, learn_voice_corrections, remove_voice_model,
+    voice_corrections, voice_models,
 };
 
 use super::look::{Look, chip, small};
@@ -47,6 +49,8 @@ pub(super) struct Voice {
     /// The models that can be had, and why they are not known.
     models: Vec<VoiceModel>,
     unknown: Option<String>,
+    /// What was learned from what the user corrected.
+    corrections: Vec<VoiceCorrection>,
     /// They were asked for, and the answer came.
     listed: bool,
     fetching: Option<Fetching>,
@@ -378,16 +382,66 @@ impl Workspace {
     /// Asks which models there are, away from the UI thread.
     pub(super) fn list_voice_models(&mut self, cx: &mut Context<Self>) {
         let program = self.connector.voice_program.clone();
-        let listing = cx.background_spawn(async move { voice_models(&program) });
+        let listing = cx.background_spawn(async move {
+            let corrections = voice_corrections(&program).unwrap_or_else(|why| {
+                log::warn!("the corrections cannot be listed: {why}");
+                Vec::new()
+            });
+            (voice_models(&program), corrections)
+        });
         cx.spawn(async move |this, cx| {
-            let listed = listing.await;
+            let (listed, corrections) = listing.await;
             let _ = this.update(cx, |this, cx| {
                 this.voice.listed = true;
+                this.voice.corrections = corrections;
                 match listed {
                     Ok(models) => (this.voice.models, this.voice.unknown) = (models, None),
                     Err(why) => this.voice.unknown = Some(why),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Learns from what the user corrected before they sent it. Only pairs of
+    /// words of code are kept, on this computer.
+    pub(super) fn learn_from(&mut self, heard: &str, sent: &str, cx: &mut Context<Self>) {
+        let session = self.selected().cloned();
+        let shown = self
+            .sessions
+            .iter()
+            .find(|one| Some(&one.id) == session.as_ref());
+        let directory = shown.map(|session| session.cwd.clone());
+        let program = self.connector.voice_program.clone();
+        let (heard, sent) = (heard.to_owned(), sent.to_owned());
+        cx.background_spawn(async move {
+            let directory = directory.as_deref();
+            if let Err(why) = learn_voice_corrections(&program, &heard, &sent, directory) {
+                log::warn!("nothing was learned from a correction: {why}");
+            }
+        })
+        .detach();
+    }
+
+    /// Forgets a correction, or all of them.
+    pub(super) fn forget_corrections(
+        &mut self,
+        wrong: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let program = self.connector.voice_program.clone();
+        let forgetting = cx
+            .background_spawn(async move { forget_voice_corrections(&program, wrong.as_deref()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let forgotten = forgetting.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.list_voice_models(cx);
+                if let Err(why) = forgotten {
+                    let what = "It is still corrected".to_owned();
+                    this.say(Said::Refusal { what, why }, window, cx);
+                }
             });
         })
         .detach();
@@ -556,6 +610,7 @@ impl Workspace {
             let models = self.voice.models.iter().enumerate();
             lines.extend(models.map(|(index, model)| self.voice_model(index, model, look, cx)));
             lines.push(self.voice_language(look, cx));
+            lines.push(self.voice_corrections(look, cx));
         }
         settings_group(
             "Dictation",
@@ -644,6 +699,40 @@ impl Workspace {
                     }),
                 )
             })
+            .into_any_element()
+    }
+
+    /// What is put right by itself, for the user to read and to take away.
+    fn voice_corrections(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let pairs = self
+            .voice
+            .corrections
+            .iter()
+            .enumerate()
+            .map(|(index, pair)| {
+                let wrong = pair.wrong.clone();
+                chip(("voice-correction", index), false, look)
+                    .named(&self.drawn, || format!("voice-correction:{}", pair.wrong))
+                    .py(px(1.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            let one = Action::ForgetCorrection(Some(wrong.clone()));
+                            let actions = vec![one, Action::ForgetCorrection(None)];
+                            this.open_menu(event.position, actions, window, cx);
+                        }),
+                    )
+                    .child(small(format!("{} → {}", pair.wrong, pair.right)))
+            });
+        let about = if self.voice.corrections.is_empty() {
+            "A word of code that you correct in a conversation, before you send it, is written \
+             right the next time. Only such pairs of words are kept, on this computer."
+        } else {
+            "Learned from the words of code you corrected before you sent them. Kept on this \
+             computer. A right click forgets one, or all of them."
+        };
+        setting("Corrections", about, look)
+            .child(div().flex().flex_wrap().gap(px(6.)).children(pairs))
             .into_any_element()
     }
 

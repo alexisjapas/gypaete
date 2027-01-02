@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::corrections::{Corrections, Pair, put_right};
 use crate::engine::{Writes, Written};
 use crate::models::{self, Model};
 use crate::record::{LONGEST, RATE, Recording, is_silent, seconds};
@@ -40,6 +41,12 @@ pub(crate) fn list(store: &Store) -> Value {
         })
     });
     json!({ "models": models.collect::<Vec<_>>() })
+}
+
+/// Pairs of words, under a name.
+pub(crate) fn pairs(name: &str, pairs: &[Pair]) -> Value {
+    let pairs = pairs.iter().map(|pair| json!([pair.wrong, pair.right]));
+    json!({ name: pairs.collect::<Vec<_>>() })
 }
 
 /// Downloads a model, and says how far it is at each hundredth.
@@ -82,6 +89,8 @@ pub(crate) struct Serves {
     pub(crate) path: OsString,
     pub(crate) language: Option<String>,
     pub(crate) words: Vec<String>,
+    /// What is put right once it is written.
+    pub(crate) corrections: Corrections,
 }
 
 impl Serves {
@@ -106,8 +115,16 @@ impl Serves {
         });
         let writes = events.clone();
         let (language, words) = (self.language, self.words);
+        let corrections = self.corrections;
         let model = thread::spawn(move || {
-            write_all(load, &to_write, &writes, language.as_deref(), &words);
+            write_all(
+                load,
+                &to_write,
+                &writes,
+                language.as_deref(),
+                &words,
+                &corrections,
+            );
         });
         let ended = serve(&self.path, &events, &happens, &voices, out);
         // The model is let go of before the program ends: what a graphics
@@ -125,6 +142,7 @@ fn write_all<W: Writes>(
     events: &Sender<Event>,
     language: Option<&str>,
     words: &[String],
+    corrections: &Corrections,
 ) {
     let mut model = match load() {
         Ok(model) => model,
@@ -137,7 +155,11 @@ fn write_all<W: Writes>(
         return;
     }
     for (number, voice) in voices {
-        let written = model.write(&voice, language, words);
+        // Read each time: the user may have corrected something since.
+        let written = model.write(&voice, language, words).map(|mut written| {
+            written.text = put_right(&written.text, &corrections.all());
+            written
+        });
         if events.send(Event::Wrote(number, written)).is_err() {
             return;
         }
@@ -338,10 +360,12 @@ mod tests {
             let (mut out, from) = UnixStream::pair().expect("a pair");
             let patience = Some(Duration::from_secs(20));
             from.set_read_timeout(patience).expect("a limit");
+            let corrections = Corrections::new(&path);
             let serves = Serves {
                 path: path.into(),
                 language: Some("fr".to_owned()),
                 words: vec!["crate".to_owned()],
+                corrections,
             };
             Window {
                 to,

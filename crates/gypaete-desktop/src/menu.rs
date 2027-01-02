@@ -185,6 +185,9 @@ pub(crate) enum Action {
         name: String,
         title: String,
     },
+    /// Forgets what is put right when it was heard wrong (ADR 0069): one by
+    /// what was heard, or all of them after a question.
+    ForgetCorrection(Option<String>),
     /// Shows the pull request of a worktree, or what opening one would send
     /// (ADR 0065).
     ShowPullRequest(Place),
@@ -282,6 +285,8 @@ impl Action {
             } => "Connect".to_owned(),
             Self::ForgetComputer(_) => "Forget".to_owned(),
             Self::RemoveVoice { .. } => "Remove from this computer".to_owned(),
+            Self::ForgetCorrection(Some(_)) => "Forget this correction".to_owned(),
+            Self::ForgetCorrection(None) => "Forget all corrections".to_owned(),
             Self::ShowPullRequest(_) => "Show pull request".to_owned(),
             Self::SetPullRequests { on: true, .. } => "Merge by pull request".to_owned(),
             Self::SetPullRequests { on: false, .. } => "Merge without a pull request".to_owned(),
@@ -378,7 +383,8 @@ impl Action {
             | Self::RemoveWorktree { .. }
             | Self::ForgetRepository { .. }
             | Self::ForgetComputer(_)
-            | Self::RemoveVoice { .. } => true,
+            | Self::RemoveVoice { .. }
+            | Self::ForgetCorrection(_) => true,
         }
     }
 }

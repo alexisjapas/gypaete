@@ -17,10 +17,10 @@ Dictate to an agent in the window, without the voice mode of Claude Code: a conv
 - [x] In the window: the key, the sign that it records, the text in the box for one to read before it is sent
 - [x] The models in the settings: download, choose, remove; the language, told or found
 - [ ] The words of the project and of the user told to the model beforehand, where it takes them
-- [ ] What is often heard wrong is put right: a list that learns from what the user corrects
+- [x] What is often heard wrong is put right: a list that learns from what the user corrects
 - [x] A very small local model that puts a sentence right: tried, and left out, since it spoils sentences that were right and takes up to 3 s
 - [x] The agent told that a message was dictated: tried with and without
-- [ ] The agent is told so by the window
+- [x] The agent is told so by the window
 - [ ] Used for real work
 
 ## What is decided
@@ -34,6 +34,10 @@ In the window, Ctrl+Shift+Space opens the microphone and closes it, tapped or
 held. It stops when what it was for loses the keys. Without a model chosen in the
 settings, nothing is downloaded and nothing can be dictated.
 
+The owner, on 2027-01-02: a line at the end of the messages that were dictated
+and not corrected tells the agent, and what they correct is kept on their
+computer, as pairs of words of code, without asking for each.
+
 ## To be thought through
 
 What was measured is in [status.md](../../docs/status.md), with synthetic
@@ -42,12 +46,11 @@ voices: only the voice of the owner settles it.
 - **The language** makes no difference, told or found, for the models worth
   keeping. Told is safer for a sentence of a second or two.
 - **Where a wrong word is put right.** Cohere Transcribe 2 takes no words
-  beforehand, and still does as well as those that do. After it, a list that
-  learns from what the user corrects, and only words of code: what it learns
-  otherwise spoils other sentences.
+  beforehand, and still does as well as those that do. After it, the list
+  that learns. A word is heard in several ways: whether one that sounds alike
+  is to be put right too is not known.
 - **Where the words come from.** The names of files, branches, topics and
   symbols of the project, and what the user typed or corrected before. They
-  stay on the computer. What is kept of the corrections is for the owner to say.
-- **What the agent is told.** One line after the message, only when it was
-  dictated, helps it with the words heard wrong, and was not seen to harm.
-  What it does to long work is not known.
+  stay on the computer. Only the names of its directories are used, to know
+  which corrections are code.
+- **What the agent is told.** What the line does to long work is not known.

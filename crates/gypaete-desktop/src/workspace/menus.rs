@@ -119,6 +119,10 @@ impl Workspace {
             Action::RemoveVoice { name, title } => {
                 self.say(Said::RemovingVoice { name, title }, window, cx);
             }
+            Action::ForgetCorrection(None) => {
+                self.say(Said::ForgettingCorrections, window, cx);
+            }
+            Action::ForgetCorrection(wrong) => self.forget_corrections(wrong, window, cx),
             Action::DisconnectComputer { name, disconnected } => {
                 self.disconnect_other_computer(name, disconnected, window, cx);
             }
