@@ -406,7 +406,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, whether leaks are looked for, and whether its worktrees are merged by pull request ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`conversations on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`agents-in-terminal off` or `on`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
@@ -1026,7 +1026,7 @@ protocol shared by several agents, such as ACP, is planned after v1.
 
 ### Conversations
 
-**Exists today, for Claude Code, on trial and off by default**
+**Exists today, for Claude Code, on trial, and the default of the window**
 ([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md)). A
 session can run its agent without its terminal: `CreateSession.conversation`,
 and `SessionInfo.conversation` in what is listed.
@@ -1048,6 +1048,12 @@ flowchart LR
   them is the state: what is asked, what waits to be read, what runs in the
   background, the model, the effort, the mode. What an agent can do is told
   apart (`ConversationAbilities`), when it changes.
+- **The mode it starts in** is that of its terminal. Without one, Claude Code
+  asks first where its terminal starts in `auto`. The adapter reads the settings
+  it goes by, and asks for `auto` when neither they nor its arguments name a
+  mode. Where that is refused, it stays as it is.
+- **A clear** empties the thread and its file. The clients are sent all there is,
+  as of another run.
 - **The host keeps them** (`thread.rs`), 20,000 at most, and adds them to a file
   as they come, so that they are there after a host that was killed. What a step gave goes with it up to 2 KiB; the rest is kept up to 256
   KiB, and asked for apart.
@@ -1077,7 +1083,8 @@ flowchart LR
   the other side with `--resume`. It is refused while the agent is at work. What
   was said in the terminal is not read from the files of Claude Code: a notice
   says that it is missing. The identifier of a conversation is only kept once
-  something was said in it: Claude Code refuses to take up one that is empty.
+  something was said in it: Claude Code refuses to take up one that is empty,
+  but for one that `/clear` began, which it keeps.
 
 What lays the entries out as blocks, with the steps of a turn in one line, is in
 `gypaete-client`, for the window and the phone. The phone does not show

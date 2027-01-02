@@ -951,9 +951,12 @@ fn open_window(
         theme::install(None, cx);
         settings::install(None, cx);
         // The daemon of a test has no scanner, and only one test is about that.
+        // The agents of most tests are scripts that only know a terminal: those
+        // about conversations ask for them.
         settings::change(
             |settings| {
                 settings.knows_no_scanner.insert(String::new());
+                settings.conversations = false;
             },
             cx,
         );
@@ -5032,6 +5035,48 @@ fn terminals_are_taken_apart_and_brought_together_over_the_tabs() {
     harness.wait_for_window("the second is a page of its own, at the end", |window| {
         pages(window) == [vec![one.clone()], vec![three.clone()], vec![two.clone()]]
             && window.selected() == Some(two)
+    });
+
+    // So it is over the tab of its own page, on the side of it where it is
+    // held, and anywhere else in the bar.
+    let middle = |harness: &mut Harness, id: &SessionId, x: f32| {
+        let tab = harness.part(&format!("tab:{id}"));
+        point(tab.left() + tab.size.width * x, tab.center().y)
+    };
+    for (x, order) in [
+        (Some(0.4), [two, one, &three]),
+        (Some(0.6), [one, two, &three]),
+        (None, [one, two, &three]),
+    ] {
+        harness.click_on(&format!("tab:{one}"));
+        harness.drag_tab(two, "shown", (0.95, 0.5));
+        harness.wait_for_window("the two share a page again", |window| {
+            pages(window) == [vec![one.clone(), two.clone()], vec![three.clone()]]
+        });
+        // Taken at its far end, its name is under the pointer.
+        let bar = harness.part(&format!("bar:{two}"));
+        let from = point(bar.right() - px(30.), bar.center().y);
+        let to = match x {
+            Some(x) => middle(&mut harness, one, x),
+            None => middle(&mut harness, one, 0.) - point(px(12.), px(0.)),
+        };
+        harness.hold(from, to);
+        if x.is_some() {
+            harness.part(if order[0] == two {
+                "insertion:0"
+            } else {
+                "insertion:1"
+            });
+            harness.picture("a_terminal_held_over_its_own_tab");
+        }
+        harness.release_button_at(to);
+        harness.wait_for_window("the second has a page of its own", |window| {
+            pages(window) == order.map(|id| vec![id.clone()]) && window.selected() == Some(two)
+        });
+    }
+    harness.act(|window, w, cx| {
+        window.pages.move_page(two, 3);
+        window.select(two.clone(), w, cx);
     });
 
     // A tab dragged to the start of the tabs is put there.

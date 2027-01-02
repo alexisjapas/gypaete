@@ -103,8 +103,9 @@ by side.
   of them waits.
 - **Each terminal of such a page has a bar** above it, with its mark and its
   name, to hold it by. Dragged onto another terminal, it moves there; dragged
-  between two tabs, or after the last one, it is a page of its own there; held
-  over a tab, it goes to that page. "Move to a page of its own" in the menu of
+  between two tabs, or after the last one, it is a page of its own there, and
+  so it is on the tab of its own page or anywhere else in that bar; held over
+  another tab, it goes to that page. "Move to a page of its own" in the menu of
   the bar does the same, and the others take its room. "Close page" in the
   menu of the tab closes all of it, after a question when something still
   runs.
@@ -839,10 +840,10 @@ only Claude Code can be handed a request.
 
 ## An agent without its terminal
 
-**On trial, for Claude Code only.** Gypaete can draw the conversation with an
-agent itself, as a page in its own look, instead of showing the terminal of the
-agent. The terminal stays the default. "Draw the conversation" in "Settings" has
-each Claude Code you start from then on shown that way.
+**For Claude Code only.** Gypaete draws the conversation with an agent itself, as
+a page in its own look, instead of showing the terminal of the agent. Without
+"Draw the conversation" in "Settings", each Claude Code you start from then on is
+in its terminal. This is new, and still being tried.
 
 - **The page** has what you said, what the agent answers as it writes it, and
   what it does folded in one line, such as "Read 3 files, ran 2 commands". A
@@ -861,7 +862,10 @@ each Claude Code you start from then on shown that way.
   the rule it writes. What you write in the box instead refuses, and tells the
   agent why.
 - **The model, the effort and how much it asks** are under the box, and change
-  from the next turn on.
+  from the next turn on. They start as in the terminal of Claude Code: what your
+  settings say, and "Decides by itself" when they say nothing of it.
+- **`/clear`** empties the page, as it does a terminal. What was there is not
+  kept by Gypaete.
 
 Before the first agent of a repository, Gypaete asks whether you trust its
 files, as Claude Code does in its terminal. If you do not, the agent starts in

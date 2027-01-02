@@ -5,6 +5,7 @@
 //! Nothing here reads or writes: whoever runs the program hands over the
 //! lines it wrote, and writes those this has for it.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use gypaete_proto::{
@@ -12,7 +13,7 @@ use gypaete_proto::{
     ErrorReply, NoticeKind, TurnEnd, Usage,
 };
 
-use crate::claude::stream::Stream;
+use crate::claude::{self, stream::Stream};
 use crate::thread::Thread;
 
 /// The conversation of one run of an agent's program.
@@ -23,11 +24,11 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The conversation of a program that was just started in `cwd`, as what
-    /// comes after `entries`.
-    pub fn new(cwd: PathBuf, entries: Vec<Entry>) -> Self {
+    /// The conversation of a program that was just started in `cwd` with
+    /// `args`, as what comes after `entries`.
+    pub fn new(cwd: PathBuf, args: &[OsString], entries: Vec<Entry>) -> Self {
         let thread = Thread::new(entries);
-        let mut stream = Stream::new(cwd);
+        let mut stream = Stream::new(cwd, claude::chooses_mode(args));
         stream.start();
         Self { thread, stream }
     }
