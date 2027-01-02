@@ -1475,10 +1475,15 @@ impl TalkView {
     fn send_button(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let can_send = self.can_send(cx);
         if !can_send && self.state.turn_unix_ms != 0 {
+            let tip = if self.on_a_page {
+                "Stop what it does"
+            } else {
+                "Stop what it does (Escape)"
+            };
             return button("stop", "Stop", false, look)
                 .named(&self.drawn, || "stop".to_owned())
                 .relative()
-                .tooltip(Tip::ours("Stop what it does (Escape)".to_owned(), look))
+                .tooltip(Tip::ours(tip.to_owned(), look))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.choosing = None;
                     this.ask_for("It could not be stopped", Talker::interrupt, cx);

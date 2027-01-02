@@ -124,6 +124,8 @@ pub(crate) struct TalkView {
     touched: Option<u64>,
     /// Only its box is drawn, on one line: whoever shows it says the rest.
     in_a_line: bool,
+    /// It is beside the page of its project: Escape goes back to that page.
+    on_a_page: bool,
     above: Option<Above>,
     list: ListState,
     zoom: zoom::Measured,
@@ -208,6 +210,7 @@ impl TalkView {
             rows: Vec::new(),
             touched: None,
             in_a_line: false,
+            on_a_page: false,
             above: None,
             list: ListState::new(0, ListAlignment::Bottom, BEYOND),
             zoom: zoom::Measured::default(),
@@ -313,6 +316,11 @@ impl TalkView {
         self.in_a_line = in_a_line;
     }
 
+    /// Whether it is on the page of its project in this frame, or in its tab.
+    pub(crate) fn draw_on_a_page(&mut self, on_a_page: bool) {
+        self.on_a_page = on_a_page;
+    }
+
     /// What is drawn over its box, where there is something to.
     pub(crate) fn put_above(&mut self, above: Above) {
         self.above = Some(above);
@@ -337,10 +345,9 @@ impl TalkView {
         }
     }
 
-    /// Whether Escape is for the conversation: something goes on that it
-    /// stops, or a list is open that it puts away.
-    pub(crate) fn takes_escape(&self, cx: &App) -> bool {
-        self.state.turn_unix_ms != 0 || self.choosing.is_some() || !self.listed(cx).is_empty()
+    /// Whether a list is open, which Escape puts away before anything else.
+    pub(crate) fn has_a_list_open(&self, cx: &App) -> bool {
+        self.choosing.is_some() || !self.listed(cx).is_empty()
     }
 
     /// Lays out again the row a step is in.
@@ -459,13 +466,14 @@ impl TalkView {
         cx.notify();
     }
 
-    /// Escape, or the button: what the agent does stops.
+    /// Escape: what the agent does stops. On the page of its project only the
+    /// button does that, as the key is how one leaves the box there.
     fn stop(&mut self, cx: &mut Context<Self>) {
         if self.choosing.take().is_some() {
             cx.notify();
             return;
         }
-        if self.state.turn_unix_ms != 0 {
+        if self.state.turn_unix_ms != 0 && !self.on_a_page {
             self.ask_for("It could not be stopped", Talker::interrupt, cx);
         }
     }

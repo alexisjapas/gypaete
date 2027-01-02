@@ -24,7 +24,7 @@ esac
 while read -r line; do
   case $line in
     *'"subtype":"initialize"'*) cat "$here/start";;
-    *'"subtype":"interrupt"'*) cat "$here/stopped";;
+    *'"subtype":"interrupt"'*) touch "$here/interrupted"; cat "$here/stopped";;
     *'"control_response"'*)
       echo "$line" >> "$here/answers"
       answer=$((answer + 1)); cat "$here/answered-$answer" 2>/dev/null;;

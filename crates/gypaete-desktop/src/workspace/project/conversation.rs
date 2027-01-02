@@ -352,10 +352,12 @@ impl Workspace {
         let is_for_it = match self.talks(cx) {
             Talks::View(view) => {
                 let talk = view.read(cx).talk();
-                talk.is_some_and(|talk| talk.read(cx).takes_escape(cx))
+                talk.is_some_and(|talk| talk.read(cx).has_a_list_open(cx))
             }
             _ => false,
         };
+        // What the agent does goes on: who leaves the box does not mean to
+        // stop it, and the button does.
         if has_keys && is_for_it {
             return true;
         }
@@ -549,6 +551,21 @@ impl Workspace {
     }
 
     // ------------------------------------------------------------- Drawing
+
+    /// Has the conversations know whether they are drawn on the page of their
+    /// project or in their tab: Escape is not for the same thing there. The
+    /// page covers the terminals, so that it is the same for all of them.
+    pub(in crate::workspace) fn say_where_conversations_are(
+        &self,
+        on_a_page: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for shown in self.views.values() {
+            if let Some(talk) = shown.view.read(cx).talk().cloned() {
+                talk.update(cx, |talk, _| talk.draw_on_a_page(on_a_page));
+            }
+        }
+    }
 
     /// The page of a project, with the conversation where it is.
     pub(in crate::workspace) fn with_conversation(

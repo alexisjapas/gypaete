@@ -190,12 +190,14 @@ impl Workspace {
             Some(self.home_page(look, cx))
         } else if self.project_shown().is_some() {
             let page = self.project_page(look, cx);
+            self.say_where_conversations_are(true, cx);
             Some(self.with_conversation(page, look, window, cx))
         } else if self.is_side_whole() {
             self.side_page(look, cx)
         } else if gone.is_some() {
             None
         } else {
+            self.say_where_conversations_are(false, cx);
             let view = || Some(self.shown_view()?.clone().into_any_element());
             self.shared(look, window.viewport_size().height, cx)
                 .or_else(view)

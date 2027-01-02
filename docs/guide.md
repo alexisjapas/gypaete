@@ -210,8 +210,10 @@ by side.
   back. In a narrow window it is a line under the page, with the last thing the
   agent said and a box; a click on it opens the conversation in the place of the
   page. The arrows are for the topics until you click in the box, and Escape
-  gives them back.
-  In a project that has topics, this agent is told to commit the files of
+  gives them back. It stops nothing here, as it does in the tab: to stop what
+  the agent does, click "Stop".
+  Only in a project that has topics is this agent told to write them: "Setup" has
+  an agent write the first ones. It is told to commit the files of
   `.gypaete/topics` it changed, those alone, and to push nothing. Gypaete does
   not enforce that: the agent commits as you let it run commands.
 - **The agent of a topic.** "Go to its agent", or Enter, goes to the one that
@@ -918,7 +920,8 @@ in its terminal. This is new, and still being tried.
   "Dictate" writes [what you say](#your-voice).
 - **While it works**, what you send waits above the box until the agent reads
   it, after the step it is at, and "Take back" gives it back to you. Escape or
-  "Stop" ends what it does.
+  "Stop" ends what it does; on the [page of its project](#the-window),
+  only "Stop" does.
 - **What it asks** is in gold above the box: a command to run, a file to change,
   a plan, a question. All that you would allow is there; of something long, how
   much is missing is said, and "Show all of it" has the rest. "Always allow" says

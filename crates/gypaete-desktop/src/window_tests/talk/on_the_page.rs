@@ -229,6 +229,45 @@ fn an_agent_of_main_in_its_terminal_is_brought_to_the_page() {
     assert!(harness.act_for(|window| window.main_agent().is_some_and(|tab| tab.conversation)));
 }
 
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn escape_leaves_the_box_of_the_page_and_stops_nothing() {
+    let run = json!({"command": "npm test", "description": "Run the tests"});
+    let mut turn = vec![uses("t1", "Bash", &run)];
+    turn.extend(begins("While the tests run: nothing is wrong so"));
+    let (mut harness, _) = Harness::on_a_page(&[("turn-1", turn)]);
+    harness.write_on_the_page("G o enter");
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    let agent = harness.main_agent();
+    harness.wait_for_part("stop");
+    let agents = harness.connector.runtime_dir.path().join("agents");
+    let interrupted = agents.join("said/interrupted");
+
+    // A list is put away first, and then the keys are for the page.
+    harness.click_on("write");
+    harness.press("/");
+    harness.wait_for_part("command:compact");
+    harness.press("escape");
+    harness.wait_without("command:compact");
+    harness.press("backspace escape");
+    let before = harness.act_for(|window| window.topic_shown());
+    harness.press("right");
+    harness.draw();
+    assert_ne!(before, harness.act_for(|window| window.topic_shown()));
+    std::thread::sleep(Duration::from_millis(200));
+    harness.wait_for_part("stop");
+    assert!(!interrupted.exists(), "the button does it");
+
+    // In its tab there is no page to go back to: Escape stops it.
+    harness.click_on(&format!("tab:{agent}"));
+    harness.wait_for_part("talk");
+    harness.click_on("write");
+    harness.press("escape");
+    harness.wait_without("stop");
+    assert!(interrupted.exists());
+}
+
 impl Harness {
     fn wait_at_rest_on_the_page(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
