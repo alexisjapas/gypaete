@@ -221,6 +221,25 @@ fn what_an_agent_proposes_is_started_on_the_computer_that_is_chosen() {
     harness.act(|window, w, cx| window.select(by.clone(), w, cx));
     harness.click_on("change-proposal");
     harness.click_on("choose-Computer:desktop");
+    // A model that only that one has does not come back with the proposal.
+    let agents = harness.act_for(|window| window.agents.clone());
+    let mut with_a_model = agents.clone();
+    for agent in &mut with_a_model {
+        if agent.name == "claude" {
+            let mut only_there = agent.models[0].clone();
+            only_there.name = "nimbus".to_owned();
+            only_there.label = "Nimbus".to_owned();
+            agent.models.push(only_there);
+        }
+    }
+    offer_there(&mut harness, with_a_model);
+    harness.click_on("choose-Model:Nimbus");
+    assert!(is_drawn(&mut harness, "choose-proposed"));
+    harness.click_on("choose-Computer:This computer");
+    assert!(!is_drawn(&mut harness, "choose-proposed"));
+    harness.click_on("choose-Computer:desktop");
+    offer_there(&mut harness, agents);
+    harness.click_on("choose-Model:Opus");
     show(&mut harness, "proposal-elsewhere", WIDE_AND_NARROW);
     harness.press("escape");
     harness.click_on("start-proposal");

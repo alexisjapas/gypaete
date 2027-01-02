@@ -406,7 +406,11 @@ impl Workspace {
             Some(usual) if on != by.repository => {
                 choice::carried(self.agents_of(on), &choice, &usual)
             }
-            _ => choice,
+            _ if on != by.repository => choice,
+            _ => {
+                let proposed = choice::proposed(proposal);
+                choice::brought_back(self.agents_of(on), &choice, &proposed)
+            }
         }
     }
 

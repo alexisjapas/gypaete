@@ -127,6 +127,29 @@ pub(crate) fn carried(
     }
 }
 
+/// What was chosen for a proposal, on the computer that it comes from: what
+/// was proposed, when that one does not have it. It can have been chosen among
+/// what another computer has. What was proposed can always be started there, as
+/// far as its agent knew.
+pub(crate) fn brought_back(
+    agents: &[AgentInfo],
+    choice: &AgentChoice,
+    proposed: &AgentChoice,
+) -> AgentChoice {
+    let is_proposed = choice.agent == proposed.agent
+        && (choice.model == proposed.model || choice.model.is_empty());
+    let is_there = || match find(agents, &choice.agent) {
+        Some(agent) if choice.model.is_empty() => agent.installed,
+        Some(agent) => agent.installed && model_of(agents, choice).is_some(),
+        None => false,
+    };
+    if is_proposed || is_there() {
+        choice.clone()
+    } else {
+        proposed.clone()
+    }
+}
+
 /// What there is to choose from for one part, with what is chosen now. What
 /// is not listed and was proposed is there too: it can be come back to.
 pub(crate) fn entries(
@@ -332,6 +355,22 @@ mod tests {
         assert_eq!(to(&there, &newer), choice("claude", "", ""));
         there[0].installed = false;
         assert_eq!(to(&there, &now), usual);
+    }
+
+    #[test]
+    fn what_only_the_other_computer_has_is_not_brought_back() {
+        let (mut here, proposed) = (agents(), choice("claude", "opus-5", "high"));
+        let back = |here: &[AgentInfo], now: &AgentChoice| brought_back(here, now, &proposed);
+        let haiku = choice("claude", "haiku", "low");
+        assert_eq!(back(&here, &haiku), haiku);
+        // What was proposed can be a model that is not listed.
+        assert_eq!(back(&here, &proposed), proposed);
+        assert_eq!(back(&here, &choice("claude", "sonnet", "")), proposed);
+        assert_eq!(back(&here, &choice("gemini", "pro", "")), proposed);
+        let codex = choice("codex", "luna", "high");
+        assert_eq!(back(&here, &codex), codex);
+        here[1].installed = false;
+        assert_eq!(back(&here, &codex), proposed);
     }
 
     #[test]
