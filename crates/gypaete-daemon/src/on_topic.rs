@@ -209,11 +209,20 @@ fn what_to_do(by: &SessionId, there: &[There], again: &str) -> String {
             What::Agent(session) if session.id == *by => {
                 ways.push("- it is for your own work on this topic: do it here".to_owned());
             }
-            What::Agent(session) if can_be_handed_one(session) => ways.push(format!(
-                "- it adds something to that work, or changes its direction: gypaete propose \
-                 --to {} gives your message to that agent",
-                session.id
-            )),
+            What::Agent(session) if can_be_handed_one(session) => {
+                ways.push(format!(
+                    "- it adds something to that work: gypaete propose --to {} gives your message \
+                     to that agent once it is at rest",
+                    session.id
+                ));
+                ways.push(format!(
+                    "- it changes the direction of that work, or that work is not to go on: \
+                     gypaete propose --to {} --now gives your message to that agent after the \
+                     step it is at. It can ask it to stop cleanly, and says why. Only the user \
+                     can stop it otherwise",
+                    session.id
+                ));
+            }
             What::Agent(session) => ways.push(format!(
                 "- it adds something to that work: the agent of session {} cannot be given a \
                  message, tell the user to ask it there",

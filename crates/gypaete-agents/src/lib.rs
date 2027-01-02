@@ -374,6 +374,16 @@ impl Agent {
         }
     }
 
+    /// What its hook answers, after a step of its work that it `said`, for the
+    /// agent to be given `note` before it goes on. `None` for a hook that
+    /// cannot: only the one of Claude Code itself that follows its tools can.
+    pub fn told_at_step(self, said: &[u8], note: &str) -> Option<String> {
+        match self {
+            Agent::Claude => claude::told_at_step(said, note),
+            Agent::Codex => None,
+        }
+    }
+
     /// What its hook answers, as a turn ends with what it `said`, for the
     /// agent to be given `note` and go on before it is at rest. `None` for a
     /// hook that cannot: only the `Stop` hook of Claude Code can, and not
@@ -589,17 +599,34 @@ impl Agent {
     /// worktree `from` or in the main working tree, passes a request of the
     /// user on to it: the line that asks, and what goes with it. The words of
     /// the request are those of that agent, and the line says so.
-    pub fn handed_over(from: &str, summary: &str, message: &str) -> (String, String) {
+    /// `at_once` when it can come in the middle of its work.
+    pub fn handed_over(
+        from: &str,
+        summary: &str,
+        message: &str,
+        at_once: bool,
+    ) -> (String, String) {
         let place = if from.is_empty() {
             "the main working tree".to_owned()
         } else {
             format!("the worktree {from}")
         };
-        let words = format!(
-            "The user asked for this in {place}, and the agent there passes it on to you because \
+        let words = if at_once {
+            format!(
+                "The agent in {place} tells you this for the user, without waiting for the end of \
+                 your work, because it bears on it. Take it into account from now on. What the \
+                 user told you here directly comes first. If it asks you to stop, stop cleanly: \
+                 begin nothing more, leave the files so that the work can be taken up again, \
+                 delete nothing, and end your turn with what is done and what is not. Do not pass \
+                 it on again:"
+            )
+        } else {
+            format!(
+                "The user asked for this in {place}, and the agent there passes it on to you because \
              it is about your work here. Deal with it here as with a request of the user, or tell \
              the user if it has nothing to do with your work, and do not pass it on again:"
-        );
+            )
+        };
         (words, format!("{summary}\n\n{message}"))
     }
 

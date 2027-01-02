@@ -1259,20 +1259,23 @@ impl Client {
     }
 
     /// Passes a request of the user on, from the agent of the session `from`
-    /// to that of `to`, which is given it once it is at rest. Returns once
-    /// the daemon holds it.
+    /// to that of `to`, which is given it once it is at rest. With
+    /// `at_once`, one that is at work is given it after the step it is at.
+    /// Returns once the daemon holds it.
     pub fn hand_over(
         &self,
         from: &SessionId,
         to: &SessionId,
         summary: &str,
         message: &str,
+        at_once: bool,
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::HandOver {
             from: from.clone(),
             to: to.clone(),
             summary: summary.to_owned(),
             message: message.to_owned(),
+            at_once,
         })
     }
 

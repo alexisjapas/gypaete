@@ -1758,7 +1758,16 @@ command line, and from the window for what is said at the end:
   the request over to the agent of that session, without the user having to
   do anything: `handovers.rs` keeps what is told of it, in `handovers.json`,
   and `messages.rs` holds the message until that agent is at rest and its
-  line is empty, again after a restart of the daemon. Tasks
+  line is empty, again after a restart of the daemon. With `--now` an agent
+  at work does not wait to be at rest: the hook that follows each group of its
+  tools (`PostToolBatch`) is answered with the message, which Claude Code gives
+  its model before it goes on. Nothing is typed in its terminal, where a dialog
+  could have opened and taken Enter for a yes. It is how an agent asks another
+  one to change direction or to stop; it cannot stop it, and no session is
+  closed without the user. The message says that what the user told that agent
+  directly comes first. In one try (Claude Code 2.1.358 without its
+  screen, a throwaway repository) the agent stopped after its second step of
+  nine. An agent that takes no other step is given it at rest. Tasks
   it left in the background do not hold it, as they do not hold the comments
   of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
   to the user to start an agent in a worktree that has none, and `--name
@@ -2931,7 +2940,9 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   its repository, where a window of before does not show it. One of a
   repository that is removed from Gypaete stays in `proposals.json`, unseen.
 - An agent on another computer that is on the topic of a proposal cannot be given
-  a message from here: the one that proposed is told to tell the user. Two
+  a message from here: the one that proposed is told to tell the user. A message of
+  `--now` waits for the step at work to end, however long it is, and for the
+  agents that were started by a build of before, until they are at rest. Two
   proposals for one topic made on two computers at the same moment are both
   taken in.
 - Only Claude Code can be handed one: for a worktree where

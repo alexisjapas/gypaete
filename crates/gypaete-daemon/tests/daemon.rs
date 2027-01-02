@@ -5716,6 +5716,7 @@ fn a_request_goes_to_the_agent_that_is_on_its_subject() {
         to: to.clone(),
         summary: summary.to_owned(),
         message: "Slowly.\n/clear".to_owned(),
+        at_once: false,
     };
     let asked = || {
         let file = directory.data_dir().join("worktrees/app/there.asked");
@@ -12147,4 +12148,47 @@ fn an_agent_on_the_topic_on_another_computer_counts_too() {
     both.apart();
     both.at_desktop
         .expect_ok(propose_for(&here, "voice", "", false));
+}
+
+#[test]
+fn an_agent_at_work_is_told_after_its_step_what_cannot_wait() {
+    let (topics, _daemon, mut client) = OnTopics::new();
+    let here = agent_on(&mut client, &topics.claude, "here", "");
+    let there = agent_on(&mut client, &topics.claude, "voice", "voice");
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&there, Status::Working);
+    client.expect_ok(ClientRequest::HandOver {
+        from: here.clone(),
+        to: there.clone(),
+        summary: "Stop here".to_owned(),
+        message: "The other one has it.".to_owned(),
+        at_once: true,
+    });
+    let held = HandoverStep::Held("its agent takes it after the step it is at".to_owned());
+    wait_for_handover(&mut client, &there, &held);
+
+    let mut step = |takes_note| {
+        client.request(ClientRequest::AgentEvent {
+            session: there.clone(),
+            event: AgentEvent::new(AgentEventKind::Unblocked),
+            takes_note,
+        })
+    };
+    // A step of one of its sub-agents, or a program of before.
+    assert_eq!(step(false), ServerReply::Ok);
+    let ServerReply::Note(note) = step(true) else {
+        panic!("it is told");
+    };
+    assert!(
+        note.ends_with("Stop here\n\nThe other one has it."),
+        "{note}"
+    );
+    assert!(note.contains("directly comes first"), "{note}");
+    assert_eq!(step(true), ServerReply::Ok);
+    // Both sides see it, and nothing is typed in its terminal.
+    wait_for_handover(&mut client, &there, &HandoverStep::Given);
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&there, Status::Done);
+    assert_eq!(topics.asked("voice"), "");
+    assert!(client.list().iter().any(|info| info.id == there));
 }

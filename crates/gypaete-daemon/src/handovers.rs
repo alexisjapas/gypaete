@@ -15,7 +15,7 @@ use gypaete_proto::{ErrorCode, ErrorReply, Handover, HandoverStep, SessionId, Se
 use serde_json::{Value, json};
 
 use crate::files::Keeper;
-use crate::messages::{Messages, Topic};
+use crate::messages::{Held, Messages, Topic};
 use crate::proposals::{checked_message, checked_summary};
 use crate::records::{check_version, read_or_put_aside};
 
@@ -25,6 +25,11 @@ const FILE_VERSION: u64 = 1;
 /// How many requests of one session can wait to be written, and how many
 /// that are over are still told of.
 const AT_MOST: usize = 5;
+
+/// How long one that is given in the middle of a turn can be. Claude Code
+/// shows its model only the beginning of what a hook adds beyond 10,000
+/// characters, as its documentation has it, and Gypaete adds its own words.
+const AT_ONCE_CHARS: usize = 9_000;
 
 pub(crate) struct Handovers {
     next: u64,
@@ -83,8 +88,7 @@ impl Handovers {
             self.closed(session);
         }
         for one in self.all.iter().filter(|one| is_held(one)) {
-            let (words, besides) =
-                Agent::handed_over(&one.from_worktree, &one.summary, &one.message);
+            let (words, besides) = words_of(one);
             messages.post_with(&one.to, Topic::Handover(one.id), &words, &besides);
         }
     }
@@ -104,6 +108,7 @@ impl Handovers {
         to: &SessionInfo,
         summary: &str,
         message: &str,
+        at_once: bool,
         messages: &mut Messages,
     ) -> Result<(), ErrorReply> {
         let refused = |code, why: String| Err(ErrorReply::new(code, why));
@@ -132,6 +137,15 @@ impl Handovers {
         }
         let summary = checked_summary(summary)?;
         let message = checked_message(message)?;
+        if at_once && summary.chars().count() + message.chars().count() > AT_ONCE_CHARS {
+            return refused(
+                ErrorCode::Invalid,
+                format!(
+                    "with --now a message has {AT_ONCE_CHARS} characters at most: say what it is \
+                     to change, and where it can read the rest"
+                ),
+            );
+        }
         let is_again = |known: &Handover| {
             is_held(known) && known.from == from.id && known.to == to.id && known.summary == summary
         };
@@ -161,9 +175,7 @@ impl Handovers {
             oldest.map(|index| self.all.remove(index));
         }
 
-        let (words, besides) = Agent::handed_over(&from.worktree, &summary, &message);
-        messages.post_with(&to.id, Topic::Handover(self.next), &words, &besides);
-        self.all.push(Handover {
+        let one = Handover {
             id: self.next,
             from: from.id.clone(),
             to: to.id.clone(),
@@ -171,21 +183,46 @@ impl Handovers {
             to_worktree: to.worktree.clone(),
             summary,
             message,
+            at_once,
             step: HandoverStep::Held(String::new()),
-        });
+        };
+        let (words, besides) = words_of(&one);
+        messages.post_with(&to.id, Topic::Handover(one.id), &words, &besides);
+        self.all.push(one);
         self.next += 1;
         self.write();
         Ok(())
     }
 
     /// What is to be told of a session: what was passed on from there, and
-    /// what it waits to be given.
+    /// what it waits to be given, or was given in the middle of its work, which
+    /// its terminal does not show.
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Handover> {
         self.all
             .iter()
-            .filter(|one| one.from == *session || (one.to == *session && is_held(one)))
+            .filter(|one| {
+                one.from == *session
+                    || (one.to == *session && (is_held(one) || is_given_at_once(one)))
+            })
             .cloned()
             .collect()
+    }
+
+    /// What the agent of a session, which just ended a step of its work, is to
+    /// be told before it goes on, if anything: what cannot wait for it to be at
+    /// rest. It is written in no terminal, where a dialog could have opened.
+    /// Returns the words, and its number.
+    pub(crate) fn at_step(
+        &self,
+        session: &SessionId,
+        messages: &mut Messages,
+    ) -> Option<(String, u64)> {
+        // The next one comes with the next step: their length is bounded.
+        let mut all = self.all.iter();
+        let one = all.find(|one| one.at_once && one.to == *session && is_held(one))?;
+        messages.withdraw(session, Topic::Handover(one.id));
+        let (words, besides) = words_of(one);
+        Some((format!("Gypaete: {words}\n\n{besides}"), one.id))
     }
 
     /// The message of one was written. Returns the sessions of which
@@ -214,7 +251,11 @@ impl Handovers {
             let Some(held) = messages.why_held(&one.to, Topic::Handover(one.id), session) else {
                 continue;
             };
-            let step = HandoverStep::Held(held.in_words().to_owned());
+            let why = match held {
+                Held::Working if one.at_once => "its agent takes it after the step it is at",
+                held => held.in_words(),
+            };
+            let step = HandoverStep::Held(why.to_owned());
             if one.step != step {
                 one.step = step;
                 changed.extend([one.from.clone(), one.to.clone()]);
@@ -269,6 +310,15 @@ impl Handovers {
     }
 }
 
+/// What the agent it is for is told: the line that asks, and what goes with it.
+fn words_of(one: &Handover) -> (String, String) {
+    Agent::handed_over(&one.from_worktree, &one.summary, &one.message, one.at_once)
+}
+
+fn is_given_at_once(handover: &Handover) -> bool {
+    handover.at_once && handover.step == HandoverStep::Given
+}
+
 fn is_held(handover: &Handover) -> bool {
     matches!(handover.step, HandoverStep::Held(_))
 }
@@ -291,6 +341,7 @@ fn render(next: u64, all: &[Handover]) -> String {
                 "to_worktree": one.to_worktree,
                 "summary": one.summary,
                 "message": one.message,
+                "at_once": one.at_once,
                 "step": step,
                 "words": words,
             })
@@ -333,6 +384,10 @@ fn parse(text: &str) -> Result<(u64, Vec<Handover>), String> {
                 to_worktree: string(entry, "to_worktree"),
                 summary: string(entry, "summary"),
                 message: string(entry, "message"),
+                at_once: entry
+                    .get("at_once")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 step: match &*string(entry, "step") {
                     "held" => HandoverStep::Held(String::new()),
                     "given" => HandoverStep::Given,
@@ -417,7 +472,7 @@ pub(crate) mod tests {
                 from,
                 to,
             } = self;
-            handovers.add(from, to, summary, "Slowly.", messages)
+            handovers.add(from, to, summary, "Slowly.", false, messages)
         }
 
         fn steps(&self, session: &str) -> Vec<HandoverStep> {
@@ -451,6 +506,38 @@ pub(crate) mod tests {
         assert_eq!(end(false), Ok(both.to_vec()));
         assert_eq!(end(true), Ok(Vec::new()));
         assert_eq!(bench.steps("1"), []);
+    }
+
+    #[test]
+    fn what_cannot_wait_is_given_after_a_step_and_both_sides_see_it() {
+        let mut bench = Bench::new();
+        bench.add("Turn the bones").expect("it is taken in");
+        let to = bench.to.id.clone();
+        // One that can wait does.
+        assert_eq!(bench.handovers.at_step(&to, &mut bench.messages), None);
+        let (from, other) = (bench.from.clone(), bench.to.clone());
+        let mut now = |message: &str| {
+            let messages = &mut bench.messages;
+            let handovers = &mut bench.handovers;
+            handovers.add(&from, &other, "Stop", message, true, messages)
+        };
+        assert!(now(&"a".repeat(AT_ONCE_CHARS)).is_err());
+        now("The tray has it already.").expect("it is taken in");
+        let sessions = [bench.from.clone(), bench.to.clone()];
+        bench.handovers.describe(&sessions, &bench.messages);
+        let why = "its agent takes it after the step it is at";
+        assert_eq!(bench.steps("2")[1], HandoverStep::Held(why.to_owned()));
+
+        let told = bench.handovers.at_step(&to, &mut bench.messages);
+        let (words, id) = told.expect("it is told");
+        assert!(
+            words.ends_with("Stop\n\nThe tray has it already."),
+            "{words}"
+        );
+        assert!(!bench.messages.holds(&to, Topic::Handover(id)));
+        bench.handovers.written(id);
+        assert_eq!(bench.steps("2")[1], HandoverStep::Given);
+        assert_eq!(bench.handovers.at_step(&to, &mut bench.messages), None);
     }
 
     #[test]
@@ -503,7 +590,7 @@ pub(crate) mod tests {
             ..
         } = &mut bench;
         handovers
-            .add(&from, &to, "Fold the tray", "Slowly.", messages)
+            .add(&from, &to, "Fold the tray", "Slowly.", false, messages)
             .expect("it is taken in");
         drop(bench);
 

@@ -513,8 +513,9 @@ impl Registry {
                 to,
                 summary,
                 message,
+                at_once,
             } => {
-                let handed = self.hand_over(&from, &to, &summary, &message);
+                let handed = self.hand_over(&from, &to, &summary, &message, at_once);
                 let reply = handed.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);
             }

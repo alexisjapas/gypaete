@@ -26,12 +26,14 @@ fn where_it_comes_from(step: &HandoverStep, to: &str) -> Option<String> {
 }
 
 /// The same where it goes, given what the place it comes from is called.
-/// Once it is written the terminal shows it.
-fn where_it_goes(step: &HandoverStep, from: &str) -> Option<String> {
+/// Once it is written the terminal shows it, but for one that was given in the
+/// middle of its work.
+fn where_it_goes(step: &HandoverStep, at_once: bool, from: &str) -> Option<String> {
     match step {
         HandoverStep::Held(why) => {
             Some(format!("Handed over from {from}, and not given yet: {why}"))
         }
+        HandoverStep::Given if at_once => Some(format!("Its agent was told at once, from {from}")),
         _ => None,
     }
 }
@@ -55,7 +57,11 @@ impl Workspace {
             let words = if is_here(&one.from) {
                 where_it_comes_from(&one.step, &self.name_of(&one.to, &one.to_worktree))
             } else {
-                where_it_goes(&one.step, &self.name_of(&one.from, &one.from_worktree))
+                where_it_goes(
+                    &one.step,
+                    one.at_once,
+                    &self.name_of(&one.from, &one.from_worktree),
+                )
             };
             if let Some(words) = words {
                 cards.push(self.handover(one, words, look, cx));
@@ -201,12 +207,13 @@ mod tests {
             Some("To be handed over to bones: its agent is at work")
         );
         assert_eq!(
-            where_it_goes(&held, "main").as_deref(),
+            where_it_goes(&held, false, "main").as_deref(),
             Some("Handed over from main, and not given yet: its agent is at work")
         );
         let given = HandoverStep::Given;
         assert!(where_it_comes_from(&given, "bones").is_some());
-        assert_eq!(where_it_goes(&given, "main"), None);
+        assert_eq!(where_it_goes(&given, false, "main"), None);
+        assert!(where_it_goes(&given, true, "main").is_some());
         assert_eq!(where_it_comes_from(&HandoverStep::Unknown, "bones"), None);
     }
 }

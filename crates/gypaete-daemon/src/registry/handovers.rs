@@ -13,6 +13,7 @@ impl Registry {
         to: &SessionId,
         summary: &str,
         message: &str,
+        at_once: bool,
     ) -> Result<(), ErrorReply> {
         let sessions = self.listed();
         let named = |id: &SessionId, why: String| {
@@ -22,7 +23,7 @@ impl Registry {
         let from = named(from, "this is not typed in a session".to_owned())?;
         let to = named(to, format!("there is no session {to}"))?;
         self.handovers
-            .add(from, to, summary, message, &mut self.messages)
+            .add(from, to, summary, message, at_once, &mut self.messages)
     }
 
     /// Tells what became of the requests that were passed on from these

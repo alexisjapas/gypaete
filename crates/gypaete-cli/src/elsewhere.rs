@@ -46,7 +46,9 @@ pub(crate) fn told(
              the same code. What belongs to your own work after all is done here. For the \
              rest, the first of these that applies is what to do:\n\
              1. An agent is on that subject: --to <session> hands the request over to it. It is \
-             given it when it is at rest, without the user having to do anything.\n\
+             given it when it is at rest, without the user having to do anything. With --now it \
+             is given it after the step it is at: only for what would make its work wrong, or to \
+             ask it to stop.\n\
              2. A worktree is on that subject and has no agent: --in <worktree> proposes to the \
              user to start one there.\n\
              3. None is: --name <short-name> proposes to the user to start one in a new worktree, \

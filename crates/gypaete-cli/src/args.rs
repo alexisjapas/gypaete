@@ -103,6 +103,9 @@ Repositories and worktrees:
                             the user says so in the window
       -t, --to <session>        Hand it over to the agent of this session,
                                 which is given it once it is at rest
+          --now                 With --to: after the step it is at, when it is
+                                at work. For what changes its direction, or
+                                to ask it to stop
       -i, --in <worktree>       Propose to start an agent in this worktree,
                                 which has none
       -n, --name <name>         Propose to start one in a new worktree, which
@@ -280,6 +283,8 @@ pub(crate) enum Command {
         topic: String,
         /// To be proposed also where somebody is on that topic.
         beside: bool,
+        /// For an agent that is at work to be given it before it is at rest.
+        now: bool,
         /// Empty for a session that is there: its agent runs already.
         choice: AgentChoice,
         summary: String,
@@ -711,7 +716,7 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
         return Ok(Command::Elsewhere);
     }
     let mut destinations = Vec::new();
-    let (mut topic, mut beside) = (String::new(), false);
+    let (mut topic, mut beside, mut now) = (String::new(), false, false);
     let mut choice = AgentChoice::default();
     let mut words = Vec::new();
     let mut args = Arguments::new("propose", args);
@@ -729,6 +734,7 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
                 }
                 "-T" | "--topic" => topic = args.value(&option, inline)?,
                 "--beside" => beside = true,
+                "--now" => now = true,
                 "-a" | "--agent" => choice.agent = args.value(&option, inline)?,
                 "-m" | "--model" => choice.model = args.value(&option, inline)?,
                 "-e" | "--effort" => choice.effort = args.value(&option, inline)?,
@@ -763,6 +769,8 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
                     .to_owned(),
             );
         }
+    } else if now {
+        return Err("propose takes --now with --to only: the others wait for the user".to_owned());
     } else if [&choice.agent, &choice.model, &choice.effort]
         .iter()
         .any(|part| part.is_empty())
@@ -780,6 +788,7 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
         destination,
         topic,
         beside,
+        now,
         choice,
         summary: words.join(" "),
     })
@@ -1236,6 +1245,7 @@ mod tests {
                 destination: Destination::Session("3".to_owned()),
                 topic: String::new(),
                 beside: false,
+                now: false,
                 choice: AgentChoice::default(),
                 summary: "Draw bones".to_owned(),
             })
@@ -1254,6 +1264,7 @@ mod tests {
                     destination,
                     topic: String::new(),
                     beside: false,
+                    now: false,
                     choice: AgentChoice {
                         agent: "claude".to_owned(),
                         model: "opus".to_owned(),
@@ -1290,6 +1301,12 @@ mod tests {
         );
         assert!(parse_words(&["propose", "--to", "3", "--topic", "voice", "Draw"]).is_err());
         assert!(parse_words(&["propose", "--to", "3", "--beside", "Draw"]).is_err());
+        let now = parse_words(&["propose", "--to", "3", "--now", "Draw"]);
+        assert!(
+            matches!(now, Ok(Command::Propose { now: true, .. })),
+            "{now:?}"
+        );
+        assert!(on(&["-T", "voice", "--now"]).is_err());
         assert_eq!(parse_words(&["propose"]), Ok(Command::Elsewhere));
         assert!(parse_words(&["propose", "--to", "3", "--name", "bones", "Draw"]).is_err());
         assert!(parse_words(&["propose", "--to", "3", "-m", "opus", "Draw"]).is_err());

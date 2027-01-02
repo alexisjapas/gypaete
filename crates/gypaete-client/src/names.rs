@@ -300,6 +300,7 @@ mod tests {
                 to_worktree: String::new(),
                 summary: String::new(),
                 message: String::new(),
+                at_once: false,
                 step: HandoverStep::default(),
             }],
             ..session("4", "gypaete")

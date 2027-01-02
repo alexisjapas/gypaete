@@ -811,6 +811,11 @@ passes it on with `gypaete propose` instead of mixing the two.
 - If an agent is on that subject already, in another worktree, it is given your
   request once it is at rest: both worktrees show it above the terminal, and
   you can withdraw it until then.
+  What cannot wait, because it changes the direction of that work or asks it to
+  stop, is given to it after the step it is at. Its worktree then says what it
+  was told. An agent can only ask another one to stop: it then ends its turn,
+  and its files and its conversation stay. Stopping it by force, closing its
+  session and deleting its worktree are for you alone.
 - If a worktree is on that subject and has no agent, starting one there is
   proposed to you.
 - Otherwise a session in a new worktree is proposed, made from what the main

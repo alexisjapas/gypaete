@@ -656,6 +656,19 @@ pub(crate) fn told_at_end(payload: &[u8], note: &str) -> Option<String> {
     (name == Some("Stop")).then(|| json!({ "decision": "block", "reason": note }).to_string())
 }
 
+/// Claude Code gives its model what the hook adds with what the tools gave,
+/// before it goes on (2.1.358). A sub-agent is not told: it would keep it for
+/// itself.
+pub(crate) fn told_at_step(payload: &[u8], note: &str) -> Option<String> {
+    const EVENT: &str = "PostToolBatch";
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or("");
+    let answer = json!({
+        "hookSpecificOutput": { "hookEventName": EVENT, "additionalContext": note },
+    });
+    (text("hook_event_name") == EVENT && text("agent_id").is_empty()).then(|| answer.to_string())
+}
+
 /// The words are typed and the rest is pasted: Claude Code tells its model
 /// apart what was pasted, as text its user may not have written, to be
 /// followed as far as what they typed asks for it. Enter comes in the same
@@ -744,6 +757,18 @@ mod tests {
         ];
         for other in others {
             assert_eq!(super::told_at_end(other, note), None);
+        }
+
+        // After a step of its own work, and not of that of a sub-agent.
+        let step = br#"{"hook_event_name":"PostToolBatch"}"#;
+        let told = super::told_at_step(step, note).expect("it is told");
+        let told: Value = serde_json::from_str(&told).expect("JSON");
+        assert_eq!(told["hookSpecificOutput"]["additionalContext"], note);
+        for other in [
+            &br#"{"hook_event_name":"PostToolBatch","agent_id":"a1"}"#[..],
+            br#"{"hook_event_name":"PreToolUse"}"#,
+        ] {
+            assert_eq!(super::told_at_step(other, note), None);
         }
     }
 

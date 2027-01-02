@@ -34,6 +34,8 @@ message Handover {
   string message = 7;
   Step step = 8;
   string words = 9;
+  // As `HandOver.at_once`.
+  bool at_once = 10;
 }
 
 message HandOver {
@@ -43,6 +45,9 @@ message HandOver {
   string summary = 2;
   // What the agent is asked.
   string message = 3;
+  // Given after the step its agent is at, when it is at work, and not once it
+  // is at rest. A daemon of before ignores it.
+  bool at_once = 4;
 }
 
 // Forgets a request that was handed over.

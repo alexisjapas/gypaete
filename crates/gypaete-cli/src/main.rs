@@ -392,6 +392,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             destination,
             topic,
             beside,
+            now,
             choice,
             summary,
         } => {
@@ -406,8 +407,17 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let (name, worktree) = match destination {
                 Destination::Session(to) => {
                     client
-                        .hand_over(&session, &SessionId::new(to), &summary, &message)
+                        .hand_over(&session, &SessionId::new(to), &summary, &message, now)
                         .map_err(explain)?;
+                    if now {
+                        print(
+                            "Handed over: Gypaete gives it to that agent after the step it is at, \
+                             or at once when it is at rest, and shows the user what becomes of it. \
+                             Tell them in one line which agent it went to and why it could not \
+                             wait, and go on with the work here.",
+                        );
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     print(
                         "Handed over: Gypaete gives it to that agent once it is at rest, and \
                          shows the user what becomes of it. Tell them in one line which agent it \
@@ -993,10 +1003,12 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         return Ok(());
     };
     // What the daemon kept for the next turn is given with it, and what it
-    // finds out as a turn ends with that end.
+    // finds out as a turn ends with that end. What cannot wait for it is given
+    // after a step.
     let takes_note = match event.kind {
         AgentEventKind::TurnStarted => agent.told_at_turn("").is_some(),
         AgentEventKind::TurnEnded => agent.told_at_end(&said, "").is_some(),
+        AgentEventKind::Unblocked => agent.told_at_step(&said, "").is_some(),
         _ => false,
     };
     let kind = event.kind;
@@ -1011,6 +1023,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     .map_err(|error| Unreported::Failed(explain(error)))?;
     let told = note.and_then(|note| match kind {
         AgentEventKind::TurnEnded => agent.told_at_end(&said, &note),
+        AgentEventKind::Unblocked => agent.told_at_step(&said, &note),
         _ => agent.told_at_turn(&note),
     });
     if let Some(told) = told {

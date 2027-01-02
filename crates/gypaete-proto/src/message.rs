@@ -344,6 +344,8 @@ pub struct Handover {
     pub summary: String,
     /// What the other agent is asked.
     pub message: String,
+    /// It is given after the step that agent is at, when it is at work.
+    pub at_once: bool,
     pub step: HandoverStep,
 }
 
@@ -1215,6 +1217,9 @@ pub enum ClientRequest {
         summary: String,
         /// What the agent is asked.
         message: String,
+        /// Given after the step it is at, when it is at work, and not once it
+        /// is at rest.
+        at_once: bool,
     },
     /// Forgets a request that was handed over, by its identifier. Answered
     /// with [`ServerReply::Ok`].
@@ -1848,12 +1853,14 @@ impl WireMessage for ClientMessage {
                 to,
                 summary,
                 message,
+                at_once,
             } => (
                 Some(from),
                 Body::HandOver(wire::HandOver {
                     to: to.0.clone(),
                     summary: summary.clone(),
                     message: message.clone(),
+                    at_once: *at_once,
                 }),
             ),
             ClientRequest::EndHandover { id, withdraw } => (
@@ -2189,6 +2196,7 @@ impl WireMessage for ClientMessage {
                 to: session_id_from_wire(handed.to)?,
                 summary: handed.summary,
                 message: handed.message,
+                at_once: handed.at_once,
             },
             Some(Body::EndHandover(end)) => ClientRequest::EndHandover {
                 id: end.id,
@@ -2883,6 +2891,7 @@ fn handover_to_wire(handover: &Handover) -> wire::Handover {
         to_worktree: handover.to_worktree.clone(),
         summary: handover.summary.clone(),
         message: handover.message.clone(),
+        at_once: handover.at_once,
         step: step as i32,
         words: words.to_owned(),
     }
@@ -2904,6 +2913,7 @@ fn handover_from_wire(handover: wire::Handover) -> Result<Handover, ProtocolErro
         to_worktree: handover.to_worktree,
         summary: handover.summary,
         message: handover.message,
+        at_once: handover.at_once,
         step,
     })
 }
@@ -3440,6 +3450,7 @@ mod tests {
             to_worktree: "bones".to_owned(),
             summary: "Turn the bones".to_owned(),
             message: "Slowly.\nAnd once.".to_owned(),
+            at_once: true,
             step,
         }
     }
@@ -3658,6 +3669,7 @@ mod tests {
                 to: SessionId::new("4"),
                 summary: "Turn the bones".to_owned(),
                 message: "Slowly.\nAnd once.".to_owned(),
+                at_once: true,
             },
             ClientRequest::EndHandover {
                 id: 8,

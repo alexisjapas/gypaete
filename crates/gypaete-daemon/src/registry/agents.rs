@@ -77,6 +77,16 @@ impl Registry {
             AgentEventKind::TurnStarted if takes_note => {
                 self.proposals.at_turn(session, &mut self.messages)
             }
+            AgentEventKind::Unblocked if takes_note => {
+                let told = self.handovers.at_step(session, &mut self.messages);
+                told.map(|(note, id)| {
+                    // Who reviews its work is to know of it.
+                    self.asked.keep(session, &note, true);
+                    let changed = self.handovers.written(id);
+                    self.tell_handovers(changed);
+                    note
+                })
+            }
             // What it asked about may have changed in its turn: it is told
             // before the user reads what is no longer so.
             // The question says so for every agent; only one that can be
