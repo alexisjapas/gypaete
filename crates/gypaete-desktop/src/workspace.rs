@@ -1200,6 +1200,12 @@ impl Workspace {
                 };
                 self.say(refusal, window, cx);
             }
+            ViewEvent::LeftInTerminal => {
+                self.was_switched();
+                // The page of its project shows no terminal: what is typed
+                // is for the page then.
+                self.show_selection(window, cx);
+            }
             ViewEvent::TopicsTouched(at) => self.topics_were_touched(*at, window, cx),
             ViewEvent::ShowChanges => {
                 // From the page of its project, they are beside its tab.

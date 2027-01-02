@@ -105,6 +105,9 @@ pub(crate) enum ViewEvent {
     Failed(String),
     /// The session goes on as it was: why it could not be switched.
     NotSwitched(String),
+    /// The session goes on as it was, as the user chose: they do not trust
+    /// the files it would run on without its terminal.
+    LeftInTerminal,
     /// The user wants to see what changed where the session works.
     ShowChanges,
     /// The agent of a conversation did something to the topics of its project,
@@ -555,7 +558,10 @@ impl TerminalView {
                 create.trusted = trusts;
                 Open::Create(create, computer)
             }
-            Open::Switch { session, .. } if !trusts => Open::Attach(session),
+            Open::Switch { session, .. } if !trusts => {
+                cx.emit(ViewEvent::LeftInTerminal);
+                Open::Attach(session)
+            }
             Open::Switch {
                 session,
                 conversation,

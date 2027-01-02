@@ -231,6 +231,32 @@ fn an_agent_of_main_in_its_terminal_is_brought_to_the_page() {
 
 #[test]
 #[ignore = "needs a GPU and fonts"]
+fn who_refuses_to_trust_the_files_can_be_asked_again() {
+    let (mut harness, app) = Harness::on_a_page(&[]);
+    let program = harness.connector.runtime_dir.path().join("agents/claude");
+    let create = gypaete_client::CreateSession {
+        cwd: app.to_string_lossy().into_owned(),
+        ..session_to_create(&[program.to_string_lossy().into_owned()])
+    };
+    client(&harness).create_session(create).expect("it starts");
+    harness.main_agent();
+    for _ in 0..2 {
+        harness.wait_for_part("talk-here");
+        harness.click_on("talk-here");
+        harness.wait_for_part("in-its-terminal");
+        harness.click_on("in-its-terminal");
+    }
+    harness.wait_for_part("talk-here");
+    assert!(harness.act_for(|window| window.main_agent().is_some_and(|tab| !tab.conversation)));
+    // No terminal is there to type in: the keys are for the page.
+    let before = harness.act_for(|window| window.topic_shown());
+    harness.press("right");
+    harness.draw();
+    assert_ne!(before, harness.act_for(|window| window.topic_shown()));
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
 fn escape_leaves_the_box_of_the_page_and_stops_nothing() {
     let run = json!({"command": "npm test", "description": "Run the tests"});
     let mut turn = vec![uses("t1", "Bash", &run)];
