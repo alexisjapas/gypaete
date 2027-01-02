@@ -16,7 +16,7 @@ the [user guide](guide.md).
 | Each tab a page of one terminal or several (ADR-0063): a new tab on a page of its own, pages left as they were, terminals put together by a tab, taken apart by their bar, the keys that open a terminal beside another and go to the next one, a page with too little room, the arrangement of before read as one page | 3 | Implemented, tried in window tests and in a test of what is read of `window.json`, with shells; not yet by hand |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
-| An agent without its terminal (ADR-0072): its conversation drawn by the window, what it asks answered there, and the way to its terminal and back | 7 | On trial, off by default, for Claude Code only. Tried in window tests with a stand-in, and with the real Claude Code 2.1.358 and its smallest model on one computer: in a window off screen, one request that changed a file and ran commands once allowed; through the daemon with a throwaway client, commands refused, questions, a turn stopped, a sub-agent, both ways between the page and the terminal, and a daemon that restarts. Not yet by hand, not between two computers, not for hours, nor with a login that expires |
+| An agent without its terminal (ADR-0072): its conversation drawn by the window, what it asks answered there, and the way to its terminal and back | 7 | On trial, and the default since 2027-01-02, for Claude Code only. Tried in window tests with a stand-in, and with the real Claude Code 2.1.358 and its smallest model on one computer: in a window off screen, one request that changed a file and ran commands once allowed; through the daemon with a throwaway client, commands refused, questions, a turn stopped, a sub-agent, both ways between the page and the terminal, and a daemon that restarts. Not yet by hand, not between two computers, not for hours, nor with a login that expires |
 | Codex as a second agent: its status, and its conversation taken up again | 2 | Implemented, tried with the real Codex against a stand-in for its model |
 | An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code 2.1.347 did its part some twenty times on 2026-12-25, on a throwaway repository |
 | What is left in the worktrees of agents started without Gypaete: those that are finished in one line, removed together after one question, and work that was left unfinished taken up by an agent | 3 | Implemented, tried in tests only: real repositories, a program of somebody else, and a stand-in for the agent. Who is at work is read from `/proc`, on Linux only: elsewhere nothing of this is told |
@@ -50,7 +50,7 @@ the [user guide](guide.md).
 | What should not leave the computer (passwords, keys, addresses, home directories, words of the user) looked for with Betterleaks before a merge or a push, and shown in the question, which goes on anyway; `.gypaete/scan` in its place; turned off per repository or in all | - | Implemented, tried in tests only: with stand-ins, and with the real Betterleaks 1.10.1 on a made-up repository. Its rules were run by hand on the whole histories of four real repositories, of 91 to 478 commits: 3, 2, 0 and 0 things told, of which the first 3 are false, in 0.7 to 2.1 seconds each. Not yet by hand in the window |
 | The topics of a project (ADR-0066): a small file each in `.gypaete/topics`, read, checked and changed by `gypaete topic`, without the daemon; told to the agents that start in a repository that has some | - | Implemented. Tried in tests, on a throwaway repository by hand, and to write the topics of this repository. No real agent was seen to keep them up to date yet |
 | The topics on the page of a project: a graph by theme with what each lacks, a board by stage, the topic that is looked at, an agent started on it, and what each agent is doing as it happens (ADR-0066, ADR-0067) | - | Implemented, tried in tests only: real repositories, stand-ins for the agents, and pictures with the topics of this repository and those of another. The words of what is done come from Claude Code only. Not yet by hand, nor with another computer |
-| Agents started on several topics at once, from the page of a project, with the model and the effort chosen for all of them | - | Implemented, tried in tests only, with a stand-in for the agent. Not yet by hand, nor with a real agent |
+| Agents started on several topics at once, from the page of a project, with the model and the effort chosen for all of them; those that should merge without a conflict ticked first (ADR-0070) | - | Implemented, tried in tests only, with a stand-in for the agents. Not yet by hand, nor with a real agent |
 | What is set up in a project, on its page: eighteen lines found without the network, each settled by an agent, by Gypaete in a worktree, or put aside; and files of `.gypaete/` kept on this computer only | - | Implemented, tried in tests: real repositories, stand-ins for the agents and for `gh`, `cargo audit`, `cargo deny`, `npm` and `pnpm`. What is found was read by hand on four real repositories. The look at the history was tried with a script and with the real Betterleaks, on made-up repositories. No real `gh` made a repository, and no real look for faults was started from there. Not yet by hand in the window, nor with another computer |
 | A new version marked with a tag, from the page or the menu of a project, and sent when asked; what starts for it is read in `.github/workflows` | - | Implemented, tried in tests only, with a folder as the other side. Not yet by hand |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface, and between two computers of the owner |
@@ -61,7 +61,7 @@ the [user guide](guide.md).
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing with a click on a computer of the local network whose page is shown too, or by a line of text, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
 | Main branches of two computers that follow each other by git over the link, and "Join" when they parted | 4 | Implemented; tried in tests with two links and two daemons on one computer, not between two computers |
 | The icon of the notification area counts and tells for every paired computer | 4 | Implemented; tried in tests, and by hand with two links on one computer, not between two computers |
-| An application for Android, paired by a code it reads: what waits on every computer, questions answered, terminals with the keys a phone lacks, and the merge of what was reviewed (ADR-0070) | 4 | Implemented. Its Rust core is tried in tests, with a real link and daemon, and a relay on the same computer. The application was tried by hand on an emulator with Android 16, with a stand-in for the agent: pairing by the camera and by the line, a permission, a prompt, a question, a merge, both themes. Not on a real phone, on a mobile network or through a public relay, nor with a real agent. No notifications |
+| An application for Android, paired by a code it reads: what waits on every computer, the conversations of agents without their terminal, with what they ask, questions answered, terminals with the keys a phone lacks, and the merge of what was reviewed (ADR-0070) | 4 | Implemented. Its Rust core is tried in tests, with a real link and daemon, and a relay on the same computer. The application was tried by hand on an emulator with Android 16, with a stand-in for the agent: pairing by the camera and by the line, a permission, a prompt, a question, a merge, both themes; and for a conversation, its steps, a command and a long file to allow, a plan, questions, a refusal in words, a message taken back, a turn that is stopped. Not on a real phone, on a mobile network or through a public relay, nor with a real agent. No notifications |
 | GitHub pull requests, where a repository chose them: opened from the window, followed on the line with their checks, logs and comments, a failure told to the agent by itself and its correction pushed, a comment sent on request, merged by GitHub | 6 | Implemented. Tried in tests, of the daemon and of the window, with a stand-in for `gh`; reading was tried once with `gh` 2.108.0 on a public repository. Opening, pushing to and merging a pull request on GitHub itself were not tried |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -140,8 +140,49 @@ The X11 backend is compiled in but has not been tried.
   or `crate` were not always, and Qwen3, which was told these words, did best.
   On that processor a sentence of 9 seconds took from 0.2 to 0.5 s with those
   of Cohere and Parakeet, and 1.1 s with Qwen3. On the card the first sentences took up
-  to 5 s, and the next 0.1 to 0.3. Not tried: a real voice, a laptop, a real
-  microphone, `arecord`.
+  to 5 s, and the next 0.1 to 0.3. Not tried: `arecord`.
+  The program the window runs was tried on a laptop (Ryzen 9 5900HS, RTX 3050)
+  with Cohere Transcribe 2 Nano alone, on one such sentence of 5 seconds without a
+  word of code, from a stand-in for `pw-record`: loaded in 1 to 2 s while one
+  speaks, it wrote it in 1 s on the processor, and in 0.1 to 0.3 s on the card, with
+  one wrong word there. The window was tried in window tests, with a stand-in for
+  that program. Not tried: a real voice, a real microphone, the key on a real desktop.
+- **What the voice is worth in French with words of code** was measured on
+  2027-01-02, on a laptop (Ryzen 9 5900HS, RTX 3050), with synthetic voices
+  again: the 24 sentences of `gypaete voice keep` in two voices of Piper, which
+  say the English words as a French speaker does, and 60 of the 298
+  French-English sentences of the benchmark CoSE-E. Wrong words in 100:
+
+  | | Words of code | French and English mixed |
+  |---|---|---|
+  | Cohere Transcribe 2 | 5.2 | 5.8 |
+  | Cohere Transcribe 2 Nano | 8.1 | 6.4, the language found |
+  | Parakeet Ultra, told 46 words | 8.2, and 9.3 without | 6.6, without |
+  | Qwen3-ASR 1.7B, told 46 words | 5.1, and 10.4 on 46 sentences without | 17 on 33 of them: it translates, and spells numbers out |
+
+  The words told were those of the sentences; with 205 of which most were not
+  said, Parakeet was at 8.4, and Qwen3 at 5.3 on 41 sentences. The language
+  told or found made no difference for Cohere and Parakeet. Whisper and GigaAM
+  did not finish in the 25 to 30 s they were given there: not measured. The
+  laptop was busy with builds: on its processor Cohere Transcribe 2 was 3 times
+  faster than the voice, and on its card from 8 to 26 times. With the memory of
+  the card taken by another program, a model is loaded on the processor.
+- **Putting right what was heard wrong** was tried on the same sentences, by
+  scripts that are not kept. A list learned from one voice and limited to the
+  words of code took Cohere Transcribe 2 from about 5.2 to 4.6 on the other
+  voice, and did no harm to the 60 other sentences; a list that learned
+  everything spoiled 7 of them. A small language model on the computer (Qwen3.5 2B and
+  4B, Ministral 3B) did worse than nothing when it wrote the text again. Held
+  to the words of the list, the best of them, Qwen3.5 4B, put right 13 and
+  spoiled 4 of the 48 sentences with words of code of Parakeet, and spoiled 3 of
+  6 others, in about 3 s each. Claude Opus did the right
+  thing on 7 of 10 sentences heard wrong, and on 9 when a line said that the
+  message was dictated; on 12 that were right, the line led it nowhere wrong,
+  and made it check more on two or three of them. Long work was not tried. That line is now in the window, in English,
+  which was as good on the same 10 sentences. The list is too: tried in window
+  tests, and with Cohere Transcribe 2 Nano on one synthetic sentence, written
+  right once it had been corrected. The same word can be heard in several ways,
+  "ortri" and "hors-tri" for one recording, and each is to be corrected once.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

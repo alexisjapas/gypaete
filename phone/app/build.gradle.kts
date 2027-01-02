@@ -34,8 +34,12 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard.pro")
-            // It is installed by hand for now: with the key of who builds it.
-            signingConfig = signingConfigs.getByName("debug")
+            // It is installed by hand for now: with the key of who builds it. Nix
+            // has no key, and leaves that to `install-phone`.
+            if (!providers.gradleProperty("unsigned").isPresent) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
+            vcsInfo.include = false
         }
     }
 
@@ -51,6 +55,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    // What is in the file depends on the sources alone. This list is for the
+    // store of Google, and encrypted differently each time.
+    dependenciesInfo { includeInApk = false }
 
     buildFeatures { compose = true }
     packaging { resources.excludes += "META-INF/{AL2.0,LGPL2.1}" }

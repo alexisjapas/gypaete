@@ -20,6 +20,9 @@ pub enum AutoRequest {
     SetMost(u32),
     /// What one that is over came to was read.
     Dismiss,
+    /// Which topics should merge without a conflict is to be said in
+    /// [`Auto::foresight`].
+    Foresee(ForeseeTopics),
     /// From a newer client.
     Unknown,
 }
@@ -34,6 +37,17 @@ pub struct BeginAuto {
     pub keep_going: bool,
     /// What the sessions are given.
     pub start: StartSession,
+}
+
+/// Topics that the user may start together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForeseeTopics {
+    /// By name, those that matter most first.
+    pub topics: Vec<String>,
+    /// What the session that foresees is given.
+    pub start: StartSession,
+    /// Chosen by the client, which finds it again in [`Foresight::marks`].
+    pub mark: u64,
 }
 
 /// What is foreseen of a topic: the files the work on it would change.
@@ -51,6 +65,35 @@ pub struct Auto {
     pub most: u32,
     /// `None` when none runs, and once what it came to was read.
     pub run: Option<AutoRun>,
+    /// `None` when nothing was asked of this daemon.
+    pub foresight: Option<Foresight>,
+}
+
+/// Which topics should merge without a conflict, for those the user starts
+/// together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Foresight {
+    /// The requests it is the answer to, the last ones only.
+    pub marks: Vec<u64>,
+    /// It is being looked for: nothing else is said yet.
+    pub looking: bool,
+    /// Why it cannot be told; empty otherwise.
+    pub failure: String,
+    pub topics: Vec<TopicForesight>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopicForesight {
+    pub name: String,
+    /// It is of the largest set where no two change a same file, ideas left
+    /// out.
+    pub together: bool,
+    /// The files it would change cannot be told.
+    pub unknown: bool,
+    /// Work that is under way changes some of the same files.
+    pub taken: bool,
+    /// The others that would change some of the same files, by name.
+    pub shares_with: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -165,6 +208,11 @@ pub(crate) fn request_to_wire(repository: &str, request: &AutoRequest) -> wire::
         AutoRequest::Stop { now } => Some(Body::Stop(wire::StopAuto { now: *now })),
         AutoRequest::SetMost(most) => Some(Body::Most(*most)),
         AutoRequest::Dismiss => Some(Body::Dismiss(wire::DismissAuto {})),
+        AutoRequest::Foresee(foresee) => Some(Body::Foresee(wire::ForeseeTopics {
+            topics: foresee.topics.clone(),
+            start: Some(start_to_wire(&foresee.start)),
+            mark: foresee.mark,
+        })),
         AutoRequest::Unknown => None,
     };
     wire::AutoRequest {
@@ -194,6 +242,11 @@ pub(crate) fn request_from_wire(
         Some(Body::Stop(stop)) => AutoRequest::Stop { now: stop.now },
         Some(Body::Most(most)) => AutoRequest::SetMost(most),
         Some(Body::Dismiss(_)) => AutoRequest::Dismiss,
+        Some(Body::Foresee(foresee)) => AutoRequest::Foresee(ForeseeTopics {
+            topics: foresee.topics,
+            start: start_from_wire(foresee.start.unwrap_or_default())?,
+            mark: foresee.mark,
+        }),
         None => AutoRequest::Unknown,
     };
     Ok((request.repository, body))
@@ -218,6 +271,38 @@ pub(crate) fn foreseen_from_wire(foreseen: wire::Foreseen) -> Vec<ForeseenTopic>
     foreseen.topics.into_iter().map(topic).collect()
 }
 
+fn foresight_to_wire(foresight: &Foresight) -> wire::Foresight {
+    let topic = |topic: &TopicForesight| wire::foresight::Topic {
+        name: topic.name.clone(),
+        together: topic.together,
+        unknown: topic.unknown,
+        taken: topic.taken,
+        shares_with: topic.shares_with.clone(),
+    };
+    wire::Foresight {
+        marks: foresight.marks.clone(),
+        looking: foresight.looking,
+        failure: foresight.failure.clone(),
+        topics: foresight.topics.iter().map(topic).collect(),
+    }
+}
+
+fn foresight_from_wire(foresight: wire::Foresight) -> Foresight {
+    let topic = |topic: wire::foresight::Topic| TopicForesight {
+        name: topic.name,
+        together: topic.together,
+        unknown: topic.unknown,
+        taken: topic.taken,
+        shares_with: topic.shares_with,
+    };
+    Foresight {
+        marks: foresight.marks,
+        looking: foresight.looking,
+        failure: foresight.failure,
+        topics: foresight.topics.into_iter().map(topic).collect(),
+    }
+}
+
 pub(crate) fn auto_to_wire(auto: &Auto) -> wire::Auto {
     let topic = |topic: &AutoTopic| wire::AutoTopic {
         name: topic.name.clone(),
@@ -237,6 +322,7 @@ pub(crate) fn auto_to_wire(auto: &Auto) -> wire::Auto {
             topics: run.topics.iter().map(topic).collect(),
             until: run.until,
         }),
+        foresight: auto.foresight.as_ref().map(foresight_to_wire),
     }
 }
 
@@ -259,6 +345,7 @@ pub(crate) fn auto_from_wire(auto: wire::Auto) -> Auto {
             topics: run.topics.into_iter().map(topic).collect(),
             until: run.until,
         }),
+        foresight: auto.foresight.map(foresight_from_wire),
     }
 }
 
@@ -286,6 +373,18 @@ mod tests {
                             words: "a reason".to_owned(),
                         }],
                         until: 1_800_000_000,
+                    }),
+                    foresight: Some(Foresight {
+                        marks: vec![1, u64::MAX],
+                        looking: true,
+                        failure: "a reason".to_owned(),
+                        topics: vec![TopicForesight {
+                            name: "one".to_owned(),
+                            together: true,
+                            unknown: true,
+                            taken: true,
+                            shares_with: vec!["two".to_owned()],
+                        }],
                     }),
                 };
                 assert_eq!(auto_from_wire(auto_to_wire(&auto)), auto);

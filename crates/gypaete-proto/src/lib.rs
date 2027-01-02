@@ -50,8 +50,8 @@ mod wire {
 }
 
 pub use auto::{
-    Auto, AutoRequest, AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto, ForeseenTopic,
-    MOST_OF_A_BATCH,
+    Auto, AutoRequest, AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto, ForeseeTopics,
+    ForeseenTopic, Foresight, MOST_OF_A_BATCH, TopicForesight,
 };
 pub use changes::{
     ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,

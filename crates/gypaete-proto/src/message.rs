@@ -3355,7 +3355,7 @@ mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
 
     use super::*;
-    use crate::auto::{AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto};
+    use crate::auto::{AutoRun, AutoState, AutoStep, AutoTopic, BeginAuto, ForeseeTopics};
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::forge::{
         Approval, Audience, Check, CheckOutcome, DiscussionWords, OpenPullRequest, PullRequestState,
@@ -3866,6 +3866,11 @@ mod tests {
             auto(AutoRequest::Stop { now: true }),
             auto(AutoRequest::SetMost(4)),
             auto(AutoRequest::Dismiss),
+            auto(AutoRequest::Foresee(ForeseeTopics {
+                topics: vec!["wheel".to_owned()],
+                start: StartSession::default(),
+                mark: 7,
+            })),
             auto(AutoRequest::Unknown),
             ClientRequest::Foreseen {
                 session: SessionId::new("s7"),
@@ -4417,6 +4422,7 @@ mod tests {
                             }],
                             until: 0,
                         }),
+                        foresight: None,
                     }),
                     reviewed: true,
                     proposals: vec![Proposal {

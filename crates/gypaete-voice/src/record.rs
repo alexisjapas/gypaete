@@ -16,7 +16,7 @@ use std::time::Duration;
 pub(crate) const RATE: usize = 16_000;
 
 /// The longest recording: what is said after is not kept.
-const LONGEST: usize = 5 * 60 * RATE;
+pub(crate) const LONGEST: usize = 5 * 60 * RATE;
 
 /// Quieter than this, all along, and nothing was heard.
 const SILENCE: f32 = 0.005;
@@ -62,6 +62,15 @@ impl Recording {
     /// Opens the microphone, with the first of the programs that `path`, a
     /// list as `PATH` is, has.
     pub(crate) fn start(path: &OsStr) -> Result<Recording, String> {
+        Recording::start_told(path, |_| {})
+    }
+
+    /// The same, where `told` hears what comes in as it does, from a thread
+    /// of its own.
+    pub(crate) fn start_told(
+        path: &OsStr,
+        mut told: impl FnMut(&[f32]) + Send + 'static,
+    ) -> Result<Recording, String> {
         let found = PROGRAMS.iter().find_map(|(name, args)| {
             let program = std::env::split_paths(path)
                 .map(|directory| directory.join(name))
@@ -94,13 +103,14 @@ impl Recording {
                     let there = kept + read;
                     let whole = there - there % 2;
                     let samples = bytes[..whole].as_chunks::<2>().0.iter();
+                    let samples: Vec<f32> = samples
+                        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32_768.0)
+                        .collect();
                     let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
                     let room = LONGEST.saturating_sub(heard.len());
-                    heard.extend(
-                        samples
-                            .take(room)
-                            .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32_768.0),
-                    );
+                    heard.extend(samples.iter().take(room));
+                    drop(heard);
+                    told(&samples);
                     kept = there - whole;
                     bytes[0] = bytes[whole.min(bytes.len() - 1)];
                 }
@@ -158,7 +168,7 @@ pub(crate) fn is_silent(heard: &[f32]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::Instant;
@@ -167,11 +177,11 @@ mod tests {
 
     /// Held by the tests that write a program and run it: one that is
     /// started while another is being written keeps that one from running.
-    static ALONE: Mutex<()> = Mutex::new(());
+    pub(crate) static ALONE: Mutex<()> = Mutex::new(());
 
     /// A directory with a program that stands for one that records. No test
     /// opens a microphone.
-    fn with(test: &str, name: &str, script: &str) -> PathBuf {
+    pub(crate) fn with(test: &str, name: &str, script: &str) -> PathBuf {
         let directory =
             std::env::temp_dir().join(format!("gypaete-voice-{}-{test}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);

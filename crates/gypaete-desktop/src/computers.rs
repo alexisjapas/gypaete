@@ -213,10 +213,12 @@ impl Daemons {
     /// Asks the computer of a repository for something about its auto-mode
     /// (ADR 0070).
     pub(crate) fn auto(&self, repository: &str, mut asked: AutoRequest) -> Result<(), ClientError> {
-        if let AutoRequest::Begin(begin) = &mut asked
-            && !self.computer(computer_of(repository)).is_here()
-        {
-            begin.start.env.clear();
+        if !self.computer(computer_of(repository)).is_here() {
+            match &mut asked {
+                AutoRequest::Begin(begin) => begin.start.env.clear(),
+                AutoRequest::Foresee(foresee) => foresee.start.env.clear(),
+                _ => {}
+            }
         }
         let (client, repository) = self.of_name(repository)?;
         client.auto(repository, asked)

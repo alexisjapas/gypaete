@@ -56,8 +56,15 @@ pub(crate) struct Settings {
     /// they have.
     pub(crate) fetches: bool,
     /// Whether the agents that can are started without their terminal, as
-    /// conversations that the window draws (ADR 0072).
+    /// conversations that the window draws (ADR 0072). Kept as its contrary:
+    /// 0.3.0 wrote `conversations off` whether that was chosen or not.
     pub(crate) conversations: bool,
+    /// The model that writes what is said (ADR 0069): without one, nothing is
+    /// dictated.
+    pub(crate) dictation: Option<String>,
+    /// The language one speaks, or `any`; that of the desktop until another
+    /// one is chosen.
+    pub(crate) dictation_language: Option<String>,
     /// The computers where the user was told that nothing looks for what
     /// should not leave them: it is only said once for each. This one has an
     /// empty name.
@@ -72,7 +79,9 @@ impl Default for Settings {
             frame: Frame::default(),
             animations: true,
             fetches: true,
-            conversations: false,
+            dictation: None,
+            dictation_language: None,
+            conversations: true,
             knows_no_scanner: BTreeSet::new(),
             zoom: Zoom::default(),
         }
@@ -92,7 +101,11 @@ impl Settings {
                     settings.frame = named.unwrap_or_default();
                 }
                 Some(("fetches", value)) => settings.fetches = value != "off",
-                Some(("conversations", value)) => settings.conversations = value == "on",
+                Some(("dictation", model)) => settings.dictation = Some(model.to_owned()),
+                Some(("dictation-language", code)) => {
+                    settings.dictation_language = Some(code.to_owned());
+                }
+                Some(("agents-in-terminal", value)) => settings.conversations = value != "on",
                 Some(("knows-no-scanner", computer)) => {
                     settings.knows_no_scanner.insert(computer.to_owned());
                 }
@@ -110,13 +123,22 @@ impl Settings {
     fn in_words(&self) -> String {
         let word = |is_on| if is_on { "on" } else { "off" };
         let mut words = format!(
-            "frame {}\nanimations {}\nfetches {}\nconversations {}\nzoom {}\n",
+            "frame {}\nanimations {}\nfetches {}\nagents-in-terminal {}\nzoom {}\n",
             self.frame.name(),
             word(self.animations),
             word(self.fetches),
-            word(self.conversations),
+            word(!self.conversations),
             self.zoom.in_percent()
         );
+        let dictation = [
+            ("dictation", &self.dictation),
+            ("dictation-language", &self.dictation_language),
+        ];
+        for (name, chosen) in dictation {
+            if let Some(chosen) = chosen {
+                words.push_str(&format!("{name} {chosen}\n"));
+            }
+        }
         for computer in &self.knows_no_scanner {
             words.push_str(&format!("knows-no-scanner {computer}\n"));
         }
@@ -186,6 +208,8 @@ mod tests {
                     animations,
                     fetches,
                     conversations: animations,
+                    dictation: animations.then(|| "qwen3".to_owned()),
+                    dictation_language: fetches.then(|| "fr".to_owned()),
                     knows_no_scanner: ["", "loft"].map(str::to_owned).into(),
                     zoom: Zoom::percent(125),
                 };
@@ -201,6 +225,8 @@ mod tests {
                 ..Settings::default()
             }
         );
+        // What 0.3.0 wrote without being asked.
+        assert!(Settings::from_words("conversations off\n").conversations);
         assert_eq!(Settings::from_words("zoom 1000\n").zoom, Zoom::percent(300));
     }
 }

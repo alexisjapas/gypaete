@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gypaete_client::names::{Computer, marks};
 use gypaete_client::{
-    Client, ClientError, ClientEvent, LinkStatus, RuntimeDir, SessionInfo, Status,
+    Client, ClientError, ClientEvent, LinkStatus, RuntimeDir, SessionId, SessionInfo, Status,
 };
 use gypaete_term::Palette;
 use parking_lot::{Condvar, Mutex};
@@ -63,6 +63,8 @@ struct Followed {
     early: Vec<ClientEvent>,
     /// The daemon said that what it listed is no longer so.
     stale: bool,
+    /// Those that were started again since, by the names their daemon gives.
+    started: Vec<SessionId>,
     /// It is worth trying now.
     worth_trying: bool,
     /// Everything was stopped there on purpose: it is left alone until the
@@ -80,6 +82,8 @@ impl std::fmt::Debug for Hub {
 enum Next {
     Try(u64),
     List(Client),
+    /// Sessions that run again, or another way.
+    Attach(Client, Vec<SessionId>),
     Gone,
 }
 
@@ -264,6 +268,7 @@ impl Hub {
                             thread::sleep(GATHER);
                             hub.list(&name, &client);
                         }
+                        Next::Attach(client, sessions) => hub.attach(&name, &client, &sessions),
                         Next::Try(number) => {
                             wait = if hub.reach(&name, number) {
                                 FIRST_WAIT
@@ -291,6 +296,10 @@ impl Hub {
                 return Next::Gone;
             };
             if let Some(client) = &one.client {
+                if !one.started.is_empty() {
+                    let started = std::mem::take(&mut one.started);
+                    return Next::Attach(client.clone(), started);
+                }
                 if std::mem::take(&mut one.stale) {
                     return Next::List(client.clone());
                 }
@@ -389,6 +398,17 @@ impl Hub {
             .map(|one| one.computer.clone())
     }
 
+    /// Attaches again to those of the sessions that are open on the phone:
+    /// what was attached to them went with the program they ran.
+    fn attach(&self, name: &str, client: &Client, sessions: &[SessionId]) {
+        let screens = self.state.lock().screens.clone();
+        for screen in screens.iter().filter_map(Weak::upgrade) {
+            if screen.computer() == name && sessions.contains(screen.session()) {
+                screen.attach(client);
+            }
+        }
+    }
+
     fn list(&self, name: &str, client: &Client) {
         match listed(client, self.computer(name).as_ref()) {
             Ok(known) => {
@@ -415,7 +435,12 @@ impl Hub {
             }
             match event {
                 ClientEvent::SessionAdded(mut info) | ClientEvent::SessionChanged(mut info) => {
+                    let id = info.id.clone();
                     one.computer.name_session(&mut info);
+                    if one.known.starts_again(&info) {
+                        one.started.push(id);
+                        self.poked.notify_all();
+                    }
                     one.known.take_session(info);
                     None
                 }
@@ -474,6 +499,7 @@ impl Followed {
             number: 0,
             early: Vec::new(),
             stale: false,
+            started: Vec::new(),
             worth_trying: true,
             quit: false,
         }
@@ -495,6 +521,15 @@ impl Followed {
 }
 
 impl Known {
+    /// Whether a session runs that was stopped, as it also is when its agent
+    /// goes from its terminal to a conversation, or back.
+    fn starts_again(&self, info: &SessionInfo) -> bool {
+        let mut sessions = self.sessions.iter();
+        let before = sessions.find(|known| known.id == info.id);
+        !info.stopped
+            && before.is_some_and(|known| known.stopped || known.conversation != info.conversation)
+    }
+
     fn take_session(&mut self, info: SessionInfo) {
         match self.sessions.iter_mut().find(|known| known.id == info.id) {
             Some(known) => *known = info,
@@ -556,7 +591,7 @@ impl Hub {
     /// The session whose agent is given the answer to a question: the one
     /// that asked, by the name its daemon gives it, if it is still there. One
     /// that is stopped is given it once it is started again.
-    pub(crate) fn session_to_answer(&self, question: u64) -> Option<gypaete_client::SessionId> {
+    pub(crate) fn session_to_answer(&self, question: u64) -> Option<SessionId> {
         let state = self.state.lock();
         state.computers.iter().find_map(|one| {
             let mut questions = one.known.questions.iter();
@@ -567,7 +602,7 @@ impl Hub {
                 .any(|session| {
                     session.id == *id && session.exit.is_none() && !session.agent.is_empty()
                 })
-                .then(|| gypaete_client::SessionId::new(gypaete_client::names::bare(id.as_str())))
+                .then(|| SessionId::new(gypaete_client::names::bare(id.as_str())))
         })
     }
 

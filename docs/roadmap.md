@@ -476,17 +476,19 @@ have the command line alone first.
    either computer
    ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
    Built: `gypaete voice`, which lists models, downloads them, and compares on
-   the voice of the user what they write. Left: the owner says which are good
-   enough, then the key, the sign that it records and the page of the models,
-   in the window.
+   the voice of the user what they write; and in the window the key, the sign
+   that it records, and the models in the settings. Left: the owner says which
+   models are good enough, and what makes them better at words of code: see
+   [the topic](../.gypaete/topics/voice.md).
 
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
   Built: the application, paired by a QR code
   ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)),
-  which opens on what waits, answers questions and permissions, and merges what
-  was reviewed. Tried on an emulator, not yet on a real phone. Left: a use of it
-  away from home, and a build that Nix reproduces.
+  which opens on what waits, shows the conversations and the terminals of the
+  agents, answers what they ask, and merges what was reviewed. Nix builds it from
+  pinned sources. Tried on an emulator, not yet on a real phone. Left: a use of
+  it away from home.
 - The daemon running on a VPS.
 
 **Exit criterion:** you unblock a waiting agent from your phone, away from your

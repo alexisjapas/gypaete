@@ -8,12 +8,14 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, GlobalElementId, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     Pixels, Point, SharedString, Style, TextAlign, TextRun, TextStyle, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, relative, size,
+    UnderlineStyle, WeakEntity, Window, WrappedLine, div, fill, point, prelude::*, relative, size,
 };
 
+use crate::dictated::{Heard, Sign};
+use crate::theme;
 use crate::zoom::{Px, px};
 
 /// What is written, and where typing goes in it. Places in it are in bytes,
@@ -141,6 +143,26 @@ impl Text {
         self.replace(None, "");
     }
 
+    /// Puts what was said where typing goes, apart from the words that are
+    /// around it.
+    fn dictate(&mut self, words: &str) {
+        let selected = self.selected();
+        let apart =
+            |character: char| character.is_alphanumeric() || ".,;:!?)»”\"'".contains(character);
+        let before = self.text[..selected.start].chars().next_back();
+        let after = self.text[selected.end..].chars().next();
+        let mut said = String::new();
+        if before.is_some_and(apart) {
+            said.push(' ');
+        }
+        said.push_str(words);
+        if after.is_some_and(char::is_alphanumeric) {
+            said.push(' ');
+        }
+        self.marked = None;
+        self.insert(None, &said);
+    }
+
     /// The word at a place, or what is there instead of one.
     fn word_at(&self, at: usize) -> Range<usize> {
         let is_word = |character: char| character.is_alphanumeric() || character == '_';
@@ -193,6 +215,18 @@ pub(crate) struct Inks {
     pub(crate) selection: Hsla,
 }
 
+/// The box that was drawn with the keys last.
+struct WithTheKeys(WeakEntity<TextBox>);
+
+impl Global for WithTheKeys {}
+
+/// The box that has the keys, if one has.
+pub(crate) fn with_the_keys(window: &Window, cx: &App) -> Option<Entity<TextBox>> {
+    let text = cx.try_global::<WithTheKeys>()?.0.upgrade()?;
+    let has_them = text.read(cx).focus_handle.is_focused(window);
+    has_them.then_some(text)
+}
+
 pub(crate) struct TextBox {
     text: Text,
     hint: SharedString,
@@ -202,6 +236,10 @@ pub(crate) struct TextBox {
     drawn: Option<DrawnText>,
     /// How far from the left the cursor stays while it goes up and down.
     column: Option<Pixels>,
+    /// What is being said, to be written here.
+    dictation: Option<Sign>,
+    /// What was dictated in what is written.
+    heard: Heard,
 }
 
 impl EventEmitter<TextBoxEvent> for TextBox {}
@@ -226,6 +264,8 @@ impl TextBox {
             focus_handle: cx.focus_handle(),
             drawn: None,
             column: None,
+            dictation: None,
+            heard: Heard::default(),
         }
     }
 
@@ -236,14 +276,51 @@ impl TextBox {
     /// Empties it, once what it had was taken.
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.text = Text::holding("");
+        self.heard = Heard::default();
         self.changed(cx);
+    }
+
+    /// Empties it, and gives what was dictated of what it had.
+    pub(crate) fn take_heard(&mut self, cx: &mut Context<Self>) -> Heard {
+        let heard = std::mem::take(&mut self.heard);
+        self.clear(cx);
+        heard
+    }
+
+    /// Has it know again what was dictated of what it has.
+    pub(crate) fn put_heard(&mut self, heard: Heard) {
+        self.heard = heard;
     }
 
     /// Puts something in the place of what is written.
     pub(crate) fn write(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = Text::holding("");
+        self.heard = Heard::default();
         self.text.insert(None, text);
         self.changed(cx);
+    }
+
+    /// Puts what was said where typing goes.
+    pub(crate) fn dictate(&mut self, words: &str, cx: &mut Context<Self>) {
+        self.text.dictate(words);
+        self.heard.add(words);
+        self.changed(cx);
+    }
+
+    pub(crate) fn is_dictated(&self) -> bool {
+        self.dictation.is_some()
+    }
+
+    /// Shows under what is written that the microphone is open for it, or no
+    /// longer does.
+    pub(crate) fn show_dictation(&mut self, sign: Option<Sign>, cx: &mut Context<Self>) {
+        // It takes another height when it comes and when it goes.
+        let resized = self.dictation.is_some() != sign.is_some();
+        self.dictation = sign;
+        if resized {
+            cx.emit(TextBoxEvent::Changed);
+        }
+        cx.notify();
     }
 
     /// Changes what is said in an empty one.
@@ -258,6 +335,10 @@ impl TextBox {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.column = None;
+        if self.text.text.is_empty() {
+            // What is written next is something else.
+            self.heard = Heard::default();
+        }
         cx.emit(TextBoxEvent::Changed);
         cx.notify();
     }
@@ -742,7 +823,13 @@ impl Element for Written {
 }
 
 impl Render for TextBox {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_handle.is_focused(window) {
+            cx.set_global(WithTheKeys(cx.weak_entity()));
+        }
+        let colors = theme::current(cx).colors();
+        let dictation = self.dictation.as_ref();
+        let dictation = dictation.map(|sign| sign.draw(colors).pt(px(6.)));
         div()
             .id("text-box")
             .w_full()
@@ -752,6 +839,7 @@ impl Render for TextBox {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(Written(cx.entity()))
+            .children(dictation)
     }
 }
 
@@ -787,6 +875,22 @@ mod tests {
         assert_eq!(written, text("one a\nb\nc| three"));
         written.insert(Some(0..3), "");
         assert_eq!(written, text("| a\nb\nc three"));
+    }
+
+    #[test]
+    fn what_is_said_is_put_apart_from_what_is_around_it() {
+        for (before, after) in [
+            ("|", "la crate|"),
+            ("Look.|", "Look. la crate|"),
+            ("Look |", "Look la crate|"),
+            ("one\n|", "one\nla crate|"),
+            ("(|)", "(la crate|)"),
+            ("[one|two", "la crate |two"),
+        ] {
+            let mut written = text(before);
+            written.dictate("la crate");
+            assert_eq!(written, text(after), "{before}");
+        }
     }
 
     #[test]

@@ -304,7 +304,8 @@ that comes of it instead of a screen
   application on top of the shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)). Kotlin draws
   and passes on what is pressed. The crate `gypaete-phone`, which it loads as a
-  library, follows the computers, says what waits, and holds the emulation of
+  library, follows the computers, says what waits, lays out the conversation of
+  an agent, and holds the emulation of
   the terminal that is shown, of which it gives the rows that changed. The
   link runs in the same process, and only while the application is seen
   ([ADR-0070](adr/0070-a-phone-runs-the-link-in-its-application-and-is-paired-by-a-code-it-reads.md)).
@@ -325,17 +326,29 @@ that comes of it instead of a screen
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
   Linux): see
   [Other computers](#other-computers).
-- **Voice** (`gypaete-voice`, **exists today** as commands of a terminal, on
-  Linux; its place in the window is planned). It speaks to no daemon and to no
+- **Voice** (`gypaete-voice`, **exists today**, on Linux). It speaks to no daemon and to no
   other computer. `gypaete voice try` runs `pw-record`, or `arecord` where
   there is none, from the moment its user presses Enter until they press it
   again, five minutes at most; it asks that program to end, and ends it after
   a second if it did not. The samples stay in memory until each model wrote
-  them. The models run in the process, by transcribe.cpp, on a graphics card
+  them. `gypaete voice keep` is the exception, asked for by name: it writes what
+  was read aloud in `voice/sentences` of the data directory, in files of their
+  user only, and `gypaete voice measure` gives them to the models again to
+  count the wrong words. What a model wrote for the window is put right with
+  `voice/corrections` before it is told. When a dictated message was corrected
+  before it was sent, the window hands both texts to `gypaete-voice learn`, on
+  its input, which keeps the pairs of words of code that changed. The models run in the process, by transcribe.cpp, on a graphics card
   if there is one and on the processor otherwise. The network is used by
   `gypaete voice download` alone, over HTTPS, for the files of the list that
   is in the program: one that is not the file of the list, by its size or its
   SHA-256, is thrown away.
+  The window runs it for three things, and reads what it says, one JSON object on
+  each line: `list` for the models, `fetch` for a download, and `serve`, which keeps a
+  model in memory and is told on its input when to open the microphone, when to
+  close it and write, and when to forget. It closes the microphone and ends as soon as
+  that input does, which is when the window goes away, and after ten minutes without
+  a word. The text goes from there to the terminal as what is pasted does: a daemon
+  knows nothing of the voice.
 
 All of them use `gypaete-client`, a Rust library that implements the
 connection, the protocol and the synchronization of state (**exists
@@ -394,7 +407,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, whether leaks are looked for, and whether its worktrees are merged by pull request ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`conversations on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether Claude Code is started without its terminal (`agents-in-terminal off` or `on`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
@@ -419,6 +432,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `voice/` | The models that write what is said, each under the name of its file once all of it was checked, and `.part` until then ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). |
+| `voice/sentences/` | What `gypaete voice keep` recorded, a WAV file and its text for each sentence. Made only by that command, readable by its user only. |
+| `voice/corrections` | What is put right once it is written: a line for each pair of words, what is heard and what is meant, with a tab in between, 500 at most. Learned from what the user corrects in a conversation, readable by its user only. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, whether it uses the local network, whether it is reached from anywhere, its relays, and those each computer said it is at. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
 
@@ -1014,7 +1029,7 @@ protocol shared by several agents, such as ACP, is planned after v1.
 
 ### Conversations
 
-**Exists today, for Claude Code, on trial and off by default**
+**Exists today, for Claude Code, on trial, and the default of the window**
 ([ADR-0072](adr/0072-an-agent-can-be-a-conversation-that-gypaete-draws.md)). A
 session can run its agent without its terminal: `CreateSession.conversation`,
 and `SessionInfo.conversation` in what is listed.
@@ -1036,6 +1051,12 @@ flowchart LR
   them is the state: what is asked, what waits to be read, what runs in the
   background, the model, the effort, the mode. What an agent can do is told
   apart (`ConversationAbilities`), when it changes.
+- **The mode it starts in** is that of its terminal. Without one, Claude Code
+  asks first where its terminal starts in `auto`. The adapter reads the settings
+  it goes by, and asks for `auto` when neither they nor its arguments name a
+  mode. Where that is refused, it stays as it is.
+- **A clear** empties the thread and its file. The clients are sent all there is,
+  as of another run.
 - **The host keeps them** (`thread.rs`), 20,000 at most, and adds them to a file
   as they come, so that they are there after a host that was killed. What a step gave goes with it up to 2 KiB; the rest is kept up to 256
   KiB, and asked for apart.
@@ -1065,11 +1086,14 @@ flowchart LR
   the other side with `--resume`. It is refused while the agent is at work. What
   was said in the terminal is not read from the files of Claude Code: a notice
   says that it is missing. The identifier of a conversation is only kept once
-  something was said in it: Claude Code refuses to take up one that is empty.
+  something was said in it: Claude Code refuses to take up one that is empty,
+  but for one that `/clear` began, which it keeps.
 
 What lays the entries out as blocks, with the steps of a turn in one line, is in
-`gypaete-client`, for the window and the phone. The phone does not show
-conversations yet.
+`gypaete-client`, for the window and the phone, and so are the words it is told
+in (`words.rs`). The phone is given the blocks that changed since it last drew,
+five times a second at most (`gypaete-phone`, `talk.rs`). It allows something
+once, never from then on, and refuses to while a part of it was not read there.
 
 ### Status from hooks
 
@@ -2324,6 +2348,14 @@ thread. What to run them with goes as the `choice` of `CreateSession`, without a
 proposal: the daemon then starts that agent on the message that is its only
 argument. A daemon from before that starts it with its usual model. A topic whose
 worktree has an agent is not offered, be it one that has not said anything yet.
+When it opens it asks the daemon which of them should merge without a conflict
+(`AutoRequest::Foresee`), as ADR-0070 has it. The daemon
+(`registry/auto/foresight.rs`) plans and groups them as it does for a batch of
+auto-mode, with the same agent that only reads, and starts nothing on them. The
+answer is `Auto.foresight` of the main working tree, and carries the mark that the
+window gave its request. It is kept in memory, and is of use until the main branch
+moves or a topic it was not asked about comes; what work under way changed is
+looked at each time.
 "Auto-mode" (`workspace/project/auto.rs`) uses the same dialog, and the strip
 above the topics shows `WorktreeInfo.auto` of the main working tree, which is
 all the window knows of it.
@@ -2741,7 +2773,7 @@ repository, and nothing under a `.git` is one.
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux |
-| `gypaete-voice` | Binary `gypaete-voice`: writes what is said, with the list of the models it can download. The only crate with an engine that recognizes speech. | Exists today, on Linux, in a terminal |
+| `gypaete-voice` | Binary `gypaete-voice`: writes what is said, with the list of the models it can download. The only crate with an engine that recognizes speech. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-topics` | The topics of a project: the format of their files, what each lacks, and where the graph has them. No dependency on the daemon, on git or on a UI. | Exists today |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today |
@@ -2895,9 +2927,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   of `gypaete ask` in the panel, as they were.
 - In a folder Claude Code was never started in, it first asks whether to trust
   it, and no hook says so: auto-mode stays at the step where it foresees until
-  that is answered in the tab "Foresees".
-- "Start several" does not tick first what should merge without a conflict, as
-  ADR-0070 has it: nothing is foreseen there.
+  that is answered in the tab "Foresees". "Start several" says that an agent
+  looks at it until then, and can be used meanwhile.
+- A session "Foresees" that "Start several" had started when the daemon was
+  replaced stays open, and what it says is refused.
 - Worktrees merged together were tried with the real Claude Code on a
   throwaway repository only, not by clicks in a window. The folder apart is
   built from nothing each time.

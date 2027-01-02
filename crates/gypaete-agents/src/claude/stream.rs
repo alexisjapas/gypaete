@@ -57,6 +57,10 @@ const MODES: &[(&str, &str, &str)] = &[
     ),
 ];
 const EDITS_BY_ITSELF: &str = "acceptEdits";
+/// The mode it starts in when nobody chose one: in its terminal since
+/// 2.1.283, and not without it, where it asks first
+/// (<https://code.claude.com/docs/en/permission-modes>, read on 2027-01-02).
+const USUAL_MODE: &str = "auto";
 const ASKS_NOTHING: (&str, &str, &str) = (
     "bypassPermissions",
     "Asks nothing",
@@ -134,6 +138,9 @@ pub(crate) struct Stream {
     /// The uses of tools that were refused.
     refused: HashSet<String>,
     interrupted: bool,
+    /// How far it goes without asking was chosen, or is not to be looked at
+    /// again.
+    mode_chosen: bool,
     /// What each name of a model stands for.
     models: Vec<(String, String)>,
     /// How much the model can hold, in tokens, and how much it does.
@@ -147,6 +154,9 @@ enum Asked {
     Abilities,
     Settings,
     Title,
+    /// The mode it has in its terminal. Where that is not to be had, it
+    /// stays in the one it is in, as its terminal does.
+    UsualMode,
     /// Something the user wanted, in words.
     Wanted(&'static str),
 }
@@ -163,9 +173,12 @@ struct Waiting {
 }
 
 impl Stream {
-    pub(crate) fn new(cwd: PathBuf) -> Self {
+    /// That of a program started in `cwd`. `mode_chosen` when it was started
+    /// with how far it goes without asking.
+    pub(crate) fn new(cwd: PathBuf, mode_chosen: bool) -> Self {
         Self {
             cwd,
+            mode_chosen,
             ..Self::default()
         }
     }
@@ -300,6 +313,7 @@ impl Stream {
     }
 
     pub(crate) fn set_mode(&mut self, mode: &str) {
+        self.mode_chosen = true;
         self.request(
             json!({"subtype": "set_permission_mode", "mode": mode}),
             Asked::Wanted("change what it does without asking"),
@@ -415,19 +429,38 @@ impl Stream {
             }
             "control_response" => self.heard_response(thread, &line["response"]),
             "rate_limit_event" => self.heard_limits(&line["rate_limit_info"]),
-            "conversation_reset" => {
-                thread.add(
-                    0,
-                    EntryKind::Notice {
-                        kind: NoticeKind::Cleared,
-                        words: String::new(),
-                    },
-                );
-                self.held = 0;
-                thread.change_state(|state| state.filled = 0);
-            }
+            "conversation_reset" => self.begin_again(thread),
             // Its kind alone: what it has may be of the user.
             kind => log::debug!("the agent said something of a kind that is not known: {kind}"),
+        }
+    }
+
+    /// It has forgotten everything, as `/clear` has it do: the page is as
+    /// empty as its terminal would be, and it is about nothing yet.
+    fn begin_again(&mut self, thread: &mut Thread) {
+        thread.empty();
+        thread.change_state(|state| state.filled = 0);
+        self.held = 0;
+        self.writing = None;
+        self.steps.clear();
+        self.titled = false;
+        self.title = Some(String::new());
+        // One that is being made is of what was before.
+        self.asked.retain(|_, asked| !matches!(asked, Asked::Title));
+    }
+
+    /// It has the mode of its terminal when neither its arguments nor its
+    /// settings say another: `settings` are all of them, as it reads them.
+    fn take_usual_mode(&mut self, thread: &Thread, settings: &Value) {
+        if std::mem::replace(&mut self.mode_chosen, true) {
+            return;
+        }
+        let in_settings = text(&settings["permissions"], "defaultMode");
+        if thread.state().mode == MODES[0].0 && matches!(in_settings, "" | USUAL_MODE) {
+            self.request(
+                json!({"subtype": "set_permission_mode", "mode": USUAL_MODE}),
+                Asked::UsualMode,
+            );
         }
     }
 
@@ -891,12 +924,13 @@ impl Stream {
                 if !effort.is_empty() {
                     thread.change_state(|state| effort.clone_into(&mut state.choice.effort));
                 }
+                self.take_usual_mode(thread, &answer["effective"]);
             }
             Asked::Title => {
                 let title = text(answer, "title").trim();
                 self.title = (!title.is_empty()).then(|| title.to_owned());
             }
-            Asked::Wanted(_) => {}
+            Asked::UsualMode | Asked::Wanted(_) => {}
         }
     }
 

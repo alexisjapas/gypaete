@@ -283,7 +283,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let session = session.filter(|id| !id.is_empty()).map(SessionId::new);
             let Some(session) = session else {
                 return Err(format!(
-                    "{SESSION_VARIABLE} is not set: foreseen is for the agent that auto-mode \
+                    "{SESSION_VARIABLE} is not set: foreseen is for the agent that Gypaete \
                      starts in a session"
                 ));
             };

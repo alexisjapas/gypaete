@@ -27,9 +27,11 @@ use gypaete_term::{GridSize, Modes, Snapshot};
 
 use self::selecting::{Selecting, Target};
 use crate::computers::{Computer, Daemons};
+use crate::dictated::Sign;
 use crate::drawn::{Drawn, Named as _};
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
+use crate::text_box::TextBox;
 use crate::theme::{self, Words as _};
 use crate::workspace::talk::{TalkEvent, TalkView};
 use crate::zoom::{Px, px};
@@ -105,6 +107,10 @@ pub(crate) enum ViewEvent {
     NotSwitched(String),
     /// The user wants to see what changed where the session works.
     ShowChanges,
+    /// The user wants to dictate in a box, or is done.
+    Dictate(Entity<TextBox>),
+    /// What was heard was not what the user sent: they corrected it.
+    Corrected { heard: String, sent: String },
     /// `--bench-typing` has typed its last character.
     BenchDone,
 }
@@ -152,6 +158,8 @@ pub(crate) struct TerminalView {
     /// The session is drawn whole, whatever its size: while it is that of
     /// another window, and until the first screen in the size of this one.
     whole: bool,
+    /// What is being said, to be typed here.
+    dictation: Option<Sign>,
     /// The button that took the session back and was not released yet.
     /// Nobody else hears of it.
     taking: Option<MouseButton>,
@@ -219,6 +227,7 @@ impl TerminalView {
             held: Holding::default(),
             away: false,
             whole: false,
+            dictation: None,
             taking: None,
             grid: None,
             snapshot: Snapshot {
@@ -494,6 +503,11 @@ impl TerminalView {
             cx.new(|cx| TalkView::new((terminal, elsewhere), &typed, family, drawn, window, cx));
         let heard = cx.subscribe(&talk, |_, _, event, cx| match event {
             TalkEvent::ShowChanges => cx.emit(ViewEvent::ShowChanges),
+            TalkEvent::Dictate(text) => cx.emit(ViewEvent::Dictate(text.clone())),
+            TalkEvent::Corrected { heard, sent } => cx.emit(ViewEvent::Corrected {
+                heard: heard.clone(),
+                sent: sent.clone(),
+            }),
         });
         if self.focus_handle.is_focused(window) {
             window.focus(&talk.focus_handle(cx), cx);
@@ -666,6 +680,18 @@ impl TerminalView {
             State::Unstarted(_) | State::Opening => self.typed_ahead.extend(bytes),
             State::Failed(_) | State::Untrusted(_) => {}
         }
+    }
+
+    /// Puts what was said in the program, apart from what is said next.
+    pub(crate) fn dictate(&mut self, words: &str) {
+        self.paste(&format!("{words} "));
+    }
+
+    /// Shows over the terminal that the microphone is open for it, or no
+    /// longer does.
+    pub(crate) fn show_dictation(&mut self, sign: Option<Sign>, cx: &mut Context<Self>) {
+        self.dictation = sign;
+        cx.notify();
     }
 
     fn paste(&mut self, text: &str) {
@@ -958,6 +984,20 @@ impl Render for TerminalView {
                 .on_mouse_up_out(button, cx.listener(Self::on_mouse_up));
         }
         let colors = theme::current(cx).colors();
+        let dictation = self.dictation.as_ref().map(|sign| {
+            sign.draw(colors)
+                .named(&self.drawn, || "dictation".to_owned())
+                .absolute()
+                .right(PADDING)
+                .bottom(PADDING)
+                .max_w_full()
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.raised)
+        });
         root.child(TerminalElement::new(cx.entity()))
             .children(self.away.then(|| {
                 div()
@@ -977,6 +1017,7 @@ impl Render for TerminalView {
                     .cursor_pointer()
                     .child(div().min_w_0().truncate().child(AWAY))
             }))
+            .children(dictation)
     }
 }
 

@@ -210,6 +210,25 @@ impl Block {
     }
 }
 
+/// Which rows are not as they were, and how many take their place.
+pub fn replaced<T: PartialEq>(
+    before: &[T],
+    after: &[T],
+) -> Option<(std::ops::Range<usize>, usize)> {
+    let same = before
+        .iter()
+        .zip(after)
+        .take_while(|(one, other)| one == other);
+    let start = same.count();
+    if start == before.len() && start == after.len() {
+        return None;
+    }
+    let left = before.len().min(after.len()) - start;
+    let same = before.iter().rev().zip(after.iter().rev()).take(left);
+    let end = same.take_while(|(one, other)| one == other).count();
+    Some((start..before.len() - end, after.len() - end - start))
+}
+
 impl Steps {
     fn steps(&self) -> impl Iterator<Item = &Step> {
         self.0.iter().filter_map(OneStep::step)

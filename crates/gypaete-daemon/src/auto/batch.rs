@@ -14,6 +14,24 @@ pub(crate) struct Forecast {
     pub(crate) files: Option<Vec<String>>,
 }
 
+impl Forecast {
+    /// The files that keep it apart from others.
+    fn held(&self) -> impl Iterator<Item = &String> {
+        let files = self.files.iter().flatten();
+        files.filter(|file| counts(file))
+    }
+
+    /// Whether work that changed these files would conflict with it.
+    pub(crate) fn is_held_by(&self, taken: &BTreeSet<String>) -> bool {
+        self.held().any(|file| taken.contains(file))
+    }
+
+    pub(crate) fn shares_with(&self, other: &Self) -> bool {
+        self.held()
+            .any(|file| other.held().any(|theirs| theirs == file))
+    }
+}
+
 /// Whether two topics that change this file are apart. Documentation is not:
 /// its conflicts are small, and agents resolve them.
 fn counts(file: &str) -> bool {

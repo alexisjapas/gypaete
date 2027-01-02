@@ -219,25 +219,41 @@ not exist yet.
 
 ### The application for Android
 
-It is in `phone/`, in Kotlin, over the crate `gypaete-phone`. Its tools are in a
-shell of their own, which downloads the SDK and the NDK of Android, several GB,
-the first time. Using them is accepting the terms of Google for its SDK.
+It is in `phone/`, in Kotlin, over the crate `gypaete-phone`. To build it and put
+it on the phone that is plugged in, with "USB debugging" in its developer options:
+
+```sh
+nix run path:.#install-phone
+```
+
+This downloads the SDK and the NDK of Android, several GB, the first time. Using
+them is accepting the terms of Google for its SDK. Without a phone plugged in, it
+says where the file is, to be sent to the phone and opened there.
+
+Nix builds it from sources that are all pinned: those of this repository, the
+crates of `Cargo.lock`, and the libraries Gradle downloads, each with its hash in
+`phone/deps.json`. `nix build path:.#phone` gives it unsigned. `install-phone`
+signs it with the key of Gradle on your computer, `~/.android/debug.keystore`,
+made if there is none. One that was built on another computer does not replace
+it, and has to be uninstalled first, which loses the pairings.
+
+To work on it, a shell has the tools, with an emulator:
 
 ```sh
 nix develop path:.#android
 build-phone              # for phones; the last line is where the .apk is
 build-phone --debug --here   # quicker, for an emulator of this computer
 run-phone                # puts it on the phone that is plugged in, and opens it
+lock-phone               # writes phone/deps.json again
 ```
 
-The phone needs "USB debugging", in its developer options. The application is
-signed with a key that Gradle makes on your computer: one built on another
-computer does not replace it, and has to be uninstalled first, which loses the
-pairings.
+There, Gradle downloads the libraries itself. `lock-phone` comes after a change
+to a version or a library in `phone/`: without it, the build by Nix stops at what
+is not in the list.
 
-Gradle downloads the libraries of the application: this build is not part of
-`nix flake check`. That one builds and tests `gypaete-phone`, which has all that
-is not drawing. After a change to what it exports, build the application too.
+`nix flake check` does not build the application, for the size of the SDK. It
+builds and tests `gypaete-phone`, which has all that is not drawing. After a
+change to what it exports, build the application too.
 
 ## Conventions
 
