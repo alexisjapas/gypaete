@@ -1216,7 +1216,12 @@ impl Workspace {
                 self.open_review(&place, window, cx);
             }
             ViewEvent::Dictate(text) => self.dictate(Some(text.clone()), None, window, cx),
-            ViewEvent::Corrected { heard, sent } => self.learn_from(heard, sent, cx),
+            ViewEvent::Corrected { heard, sent } => {
+                let session = view.read(cx).session();
+                let session = session.and_then(|session| self.session(session));
+                let directory = session.map(|session| session.cwd.clone());
+                self.learn_from(heard, sent, directory, cx);
+            }
             ViewEvent::BenchDone => {
                 self.report_metrics();
                 // The session was only there to be typed into.

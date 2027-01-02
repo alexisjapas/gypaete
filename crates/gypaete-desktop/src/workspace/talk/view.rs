@@ -17,7 +17,7 @@ use gypaete_client::{
 
 use super::super::look::{Look, TEXT_SIZE, Tip, button, chip, main_button, small, tick_box};
 use super::super::questions::now_unix_ms;
-use super::super::voice::KEY;
+use super::super::voice::dictate_button;
 use super::rows::{self, Row, Shown};
 use super::{COMMANDS_SHOWN, Choosing, Output, TalkEvent, TalkView, Whole};
 use crate::drawn::Named as _;
@@ -1330,6 +1330,7 @@ impl TalkView {
                             .overflow_y_scroll()
                             .child(self.text.clone()),
                     )
+                    .child(self.dictate_button(look, cx))
                     .child(self.send_button(look, cx)),
             )
     }
@@ -1454,21 +1455,18 @@ impl TalkView {
             chip("add-file", words.to_owned(), false)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_for_files(cx))),
         );
-        let dictates = self.text.read(cx).is_dictated();
-        let words = if dictates { "Dictating" } else { "Dictate" };
-        let tip = format!("Say it, and read it before you send it ({KEY})");
-        chips.push(
-            chip("dictate", words.to_owned(), dictates)
-                .when(dictates, |chip| {
-                    chip.named(&self.drawn, || "dictation".to_owned())
-                })
-                .tooltip(Tip::ours(tip, look))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    window.focus(&this.text.focus_handle(cx), cx);
-                    cx.emit(TalkEvent::Dictate(this.text.clone()));
-                })),
-        );
+        chips.push(self.dictate_button(look, cx));
         chips
+    }
+
+    fn dictate_button(&self, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dictates = self.text.read(cx).is_dictated();
+        dictate_button(dictates, &self.drawn, look).on_click(cx.listener(
+            |this, _: &ClickEvent, window, cx| {
+                window.focus(&this.text.focus_handle(cx), cx);
+                cx.emit(TalkEvent::Dictate(this.text.clone()));
+            },
+        ))
     }
 
     /// Sends what is written; stops the agent while nothing is.

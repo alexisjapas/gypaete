@@ -54,7 +54,7 @@ impl Harness {
         agents.join("voice").join(name)
     }
 
-    fn has_a_voice(&mut self, chosen: Option<&'static str>, said: &str) {
+    pub(super) fn has_a_voice(&mut self, chosen: Option<&'static str>, said: &str) {
         write_program(&self.connector.voice_program.clone(), VOICE);
         std::fs::create_dir_all(self.of_the_voice("")).expect("create it");
         std::fs::write(self.of_the_voice("said"), said).expect("write it");

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, Focusable as _, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, ScrollHandle, Task, WeakEntity, Window, canvas, div, point,
-    prelude::*,
+    MouseButton, MouseDownEvent, ScrollHandle, Stateful, Task, WeakEntity, Window, canvas, div,
+    point, prelude::*,
 };
 use gypaete_client::{
     Dictation, DictationNews, DownloadNews, VoiceCorrection, VoiceDownload, VoiceModel,
@@ -21,11 +21,11 @@ use gypaete_client::{
     voice_corrections, voice_models,
 };
 
-use super::look::{Look, chip, small};
+use super::look::{Look, Tip, chip, small};
 use super::settings_page::{chooses, setting, settings_group, ticked_by_a_click};
 use super::{Said, Workspace};
 use crate::dictated::{Sign, on_one_line};
-use crate::drawn::Named as _;
+use crate::drawn::{Drawn, Named as _};
 use crate::menu::Action;
 use crate::settings;
 use crate::terminal_view::TerminalView;
@@ -122,6 +122,22 @@ impl Into {
         }
         .is_ok()
     }
+}
+
+/// The button under a box that has the user dictate in it.
+pub(super) fn dictate_button(dictates: bool, drawn: &Drawn, look: Look) -> Stateful<Div> {
+    let words = if dictates { "Dictating" } else { "Dictate" };
+    let tip = format!("Say it, and read it before you send it ({KEY})");
+    chip("dictate", dictates, look)
+        .named(drawn, || "dictate".to_owned())
+        .when(dictates, |chip| {
+            chip.named(drawn, || "dictation".to_owned())
+        })
+        .relative()
+        .flex_shrink_0()
+        .text_size(px(13.))
+        .tooltip(Tip::ours(tip, look))
+        .child(words)
 }
 
 impl Workspace {
@@ -405,14 +421,15 @@ impl Workspace {
     }
 
     /// Learns from what the user corrected before they sent it. Only pairs of
-    /// words of code are kept, on this computer.
-    pub(super) fn learn_from(&mut self, heard: &str, sent: &str, cx: &mut Context<Self>) {
-        let session = self.selected().cloned();
-        let shown = self
-            .sessions
-            .iter()
-            .find(|one| Some(&one.id) == session.as_ref());
-        let directory = shown.map(|session| session.cwd.clone());
+    /// words of code are kept, on this computer. `directory` is where the
+    /// agent it was for works.
+    pub(super) fn learn_from(
+        &mut self,
+        heard: &str,
+        sent: &str,
+        directory: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let program = self.connector.voice_program.clone();
         let (heard, sent) = (heard.to_owned(), sent.to_owned());
         cx.background_spawn(async move {

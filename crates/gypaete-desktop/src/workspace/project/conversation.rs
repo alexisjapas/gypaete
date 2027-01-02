@@ -21,6 +21,7 @@ use gpui::{
 };
 use gypaete_client::{AgentInfo, CreateSession, SessionId, SessionInfo};
 
+use crate::dictated::Heard;
 use crate::drawn::Named as _;
 use crate::marks::{self, EDGE, MARK, PanelSign};
 use crate::places::Place;
@@ -36,6 +37,7 @@ use crate::workspace::questions::{box_inks, now_unix_ms};
 use crate::workspace::talk::Above;
 #[cfg(test)]
 use crate::workspace::talk::TalkView;
+use crate::workspace::voice::dictate_button;
 use crate::workspace::{Shown, Workspace, session_to_create};
 use crate::zoom::{self, Px, px};
 
@@ -66,6 +68,8 @@ pub(crate) enum Spot {
 /// An agent that is being started on what was written.
 struct Starting {
     request: String,
+    /// What was dictated of it.
+    heard: Heard,
     shown: Shown,
 }
 
@@ -429,9 +433,19 @@ impl Workspace {
         if conversation.starting.contains_key(&project) || !self.answers(&project) {
             return;
         }
-        let words = [agent.program.clone(), "--".to_owned(), request.clone()];
+        let (program, cwd) = (agent.program.clone(), main.path.clone());
+        let heard = match conversation.boxes.get(&project) {
+            Some((text, _)) => text.clone().update(cx, TextBox::take_heard),
+            None => Heard::default(),
+        };
+        // As any message of a conversation: what was corrected is learned
+        // from, and the agent is told of what may have been misheard.
+        if let Some(heard) = heard.corrected_in(&request) {
+            self.learn_from(&heard, &request, Some(cwd.clone()), cx);
+        }
+        let words = [program, "--".to_owned(), heard.told_in(&request)];
         let create = CreateSession {
-            cwd: main.path.clone(),
+            cwd,
             conversation: true,
             ..session_to_create(&words)
         };
@@ -439,15 +453,16 @@ impl Workspace {
         let shown = self.new_view(open, window, cx);
         window.focus(&shown.view.read(cx).focus_handle.clone(), cx);
         let conversation = &mut self.projects.conversation;
-        if let Some((text, _)) = conversation.boxes.get(&project) {
-            text.update(cx, TextBox::clear);
-        }
         conversation.problems.remove(&project);
         // The files of the project may have to be trusted first, which a
         // line does not say.
         conversation.unfolded = true;
         conversation.has_keys = true;
-        let starting = Starting { request, shown };
+        let starting = Starting {
+            request,
+            heard,
+            shown,
+        };
         conversation.starting.insert(project, starting);
         cx.notify();
     }
@@ -488,7 +503,10 @@ impl Workspace {
                     && let Some((text, _)) = conversation.boxes.get(&project)
                     && text.read(cx).text().is_empty()
                 {
-                    text.update(cx, |text, cx| text.write(&starting.request, cx));
+                    text.update(cx, |text, cx| {
+                        text.write(&starting.request, cx);
+                        text.put_heard(starting.heard);
+                    });
                 }
                 conversation.problems.insert(project, reason.clone());
             }
@@ -960,7 +978,10 @@ impl Workspace {
                                 div()
                                     .pt(px(8.))
                                     .flex()
-                                    .justify_end()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .children(self.dictate_to_main_button(look, cx))
                                     .child(self.start_main_button(look, cx)),
                             ),
                     )
@@ -990,6 +1011,21 @@ impl Workspace {
                     this.start_main_agent(window, cx);
                 }))
             })
+    }
+
+    /// Dictates what an agent is started on, as under the box of any
+    /// conversation.
+    fn dictate_to_main_button(&self, look: Look, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let boxes = &self.projects.conversation.boxes;
+        let (text, _) = boxes.get(self.project_shown()?)?;
+        let text = text.clone();
+        let button = dictate_button(text.read(cx).is_dictated(), &self.drawn, look);
+        Some(
+            button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                window.focus(&text.focus_handle(cx), cx);
+                this.dictate(Some(text.clone()), None, window, cx);
+            })),
+        )
     }
 
     /// What is left of it under a narrow page: where the conversation is, in
@@ -1070,6 +1106,7 @@ impl Workspace {
                         .py(px(5.))
                         .child(self.starting_box(LINE_HEIGHT)),
                 )
+                .children(self.dictate_to_main_button(look, cx))
                 .child(self.start_main_button(look, cx))
         });
         div()

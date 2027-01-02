@@ -325,6 +325,39 @@ fn a_picture_pasted_in_the_line_is_seen_there() {
     harness.wait_without("picture:0");
 }
 
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn the_first_message_of_a_page_is_dictated_as_any_other() {
+    let (mut harness, _) = Harness::on_a_page(&[("turn-1", vec![ends()])]);
+    harness.has_a_voice(Some("small"), "un or tri");
+    harness.wait_for_part("write-to-main");
+    harness.wait_for_part("dictate");
+    show(&mut harness, "lead-nobody-dictate", WIDE);
+    // So can it be from the line of a narrow window.
+    harness.resize(600., 640.);
+    assert_eq!(harness.spot(), Some(Spot::Line));
+    harness.click_on("dictate");
+    harness.wait_for_part("dictation");
+    show(&mut harness, "lead-line-dictating", WIDE_AND_NARROW);
+    harness.resize(600., 640.);
+    harness.press("enter");
+    harness.wait_without("dictation");
+    harness.press("enter");
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.main_agent();
+    harness.wait_for_part("write");
+    harness.wait_at_rest_on_the_page();
+    let told = harness.told("told");
+    assert_eq!(
+        told[0]["message"]["content"],
+        "un or tri\n\n(Dictated: some words may have been misheard.)"
+    );
+    harness.click_on("fold-conversation");
+    assert_eq!(harness.spot(), Some(Spot::Line));
+    harness.wait_for_part("dictate");
+}
+
 impl Harness {
     fn wait_at_rest_on_the_page(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
