@@ -520,6 +520,13 @@ impl Registry {
                 let reply = handed.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);
             }
+            ClientRequest::HoldProposal { id, held } => {
+                let reply = self.hold_proposal(request.client, id, held);
+                self.reply(
+                    request,
+                    reply.map_or_else(ServerReply::Error, |()| ServerReply::Ok),
+                );
+            }
             ClientRequest::EndHandover { id, withdraw } => {
                 match self.handovers.end(id, withdraw, &mut self.messages) {
                     Ok(changed) => {

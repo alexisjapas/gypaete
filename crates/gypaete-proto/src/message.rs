@@ -750,6 +750,11 @@ pub struct Comparison {
     pub unanswered: Vec<u64>,
 }
 
+/// What the main working tree has checked out, as [`InWorktree::base`]: where
+/// a branch starts when none is said, for a client that has one created and not
+/// gone on with.
+pub const MAIN_WORKING_TREE: &str = "HEAD";
+
 /// The worktree a new session starts in: the one a branch has, created if
 /// the branch has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -764,6 +769,7 @@ pub struct InWorktree {
     pub branch: String,
     /// Where a branch that is created starts: any commit git can name.
     /// Empty: what the main working tree of the repository has checked out.
+    /// Refused, unless it is empty, when the branch exists.
     pub base: String,
 }
 
@@ -1212,6 +1218,11 @@ pub enum ClientRequest {
         /// It was started on another computer: its agent is told nothing.
         started: bool,
     },
+    /// Says that what an agent proposed is being started on another computer,
+    /// or, without `held`, that it was not after all. Meanwhile nobody else
+    /// starts it, and it does not go away for an agent that comes on its
+    /// topic. It ends with the client too. Answered with [`ServerReply::Ok`].
+    HoldProposal { id: u64, held: bool },
     /// Passes a request of the user on to the agent of another session of
     /// the same repository, which is given it once it is at rest. Answered
     /// with [`ServerReply::Ok`] once the daemon holds it.
@@ -1870,6 +1881,13 @@ impl WireMessage for ClientMessage {
                     at_once: *at_once,
                 }),
             ),
+            ClientRequest::HoldProposal { id, held } => (
+                None,
+                Body::HoldProposal(wire::HoldProposal {
+                    id: *id,
+                    held: *held,
+                }),
+            ),
             ClientRequest::EndHandover { id, withdraw } => (
                 None,
                 Body::EndHandover(wire::EndHandover {
@@ -2211,6 +2229,10 @@ impl WireMessage for ClientMessage {
                 summary: handed.summary,
                 message: handed.message,
                 at_once: handed.at_once,
+            },
+            Some(Body::HoldProposal(hold)) => ClientRequest::HoldProposal {
+                id: hold.id,
+                held: hold.held,
             },
             Some(Body::EndHandover(end)) => ClientRequest::EndHandover {
                 id: end.id,
@@ -3687,6 +3709,7 @@ mod tests {
                 message: "Slowly.\nAnd once.".to_owned(),
                 at_once: true,
             },
+            ClientRequest::HoldProposal { id: 7, held: true },
             ClientRequest::EndHandover {
                 id: 8,
                 withdraw: true,

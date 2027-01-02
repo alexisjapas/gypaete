@@ -57,17 +57,17 @@ pub use gypaete_proto::{
     CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Discussion,
     DiscussionWords, Document, Entry, EntryKind, ErrorCode, Exit, FileChange, FileExtent, FollowUp,
     ForeseeTopics, ForeseenTopic, Foresight, Given, Handover, HandoverStep, InWorktree, Leak,
-    LeakSettings, Leaks, LineChange, LookForLeaks, Looked, MOST_OF_A_BATCH, MainBranch,
-    MergeTogether, MergedTogether, Mode, NamedTest, NoticeKind, OpenPullRequest, OtherMain,
-    Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer, ProgramThere, Proposal,
-    PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme,
-    Remains, RemoteBranch, RepositoryInfo, RequestAnswer, RequestKind, Review, ReviewNews,
-    ReviewStep, ReviewedTests, SaidByUser, SaidPicture, Say, SessionId, SessionInfo, SessionReview,
-    Setup, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet,
-    StartSession, Status, Step, StepChange, StepKind, StepState, SwitchSession, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, TopicForesight, TurnEnd,
-    Update, UpdateStep, Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan,
+    LeakSettings, Leaks, LineChange, LookForLeaks, Looked, MAIN_WORKING_TREE, MOST_OF_A_BATCH,
+    MainBranch, MergeTogether, MergedTogether, Mode, NamedTest, NoticeKind, OpenPullRequest,
+    OtherMain, Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer, ProgramThere,
+    Proposal, PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
+    Readiness, Readme, Remains, RemoteBranch, RepositoryInfo, RequestAnswer, RequestKind, Review,
+    ReviewNews, ReviewStep, ReviewedTests, SaidByUser, SaidPicture, Say, SessionId, SessionInfo,
+    SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite,
+    Sheet, StartSession, Status, Step, StepChange, StepKind, StepState, SwitchSession, Tell,
+    Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, TopicForesight,
+    TurnEnd, Update, UpdateStep, Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan,
     WorktreeChanges, WorktreeInfo,
 };
 
@@ -1314,12 +1314,23 @@ impl Client {
         })
     }
 
+    /// Says that what an agent proposed is about to be started on another
+    /// computer, or, without `held`, that it was not after all. Refused when
+    /// somebody starts it already. A daemon from before does not know of it
+    /// ([`ClientError::is_unsupported`]), and nothing is lost by that but what
+    /// this is for: nobody starts it or has it go away meanwhile.
+    pub fn hold_proposal(&self, id: u64, held: bool) -> Result<(), ClientError> {
+        self.inner
+            .request_ok(ClientRequest::HoldProposal { id, held })
+    }
+
     /// Forgets what an agent proposed, which was started on another
-    /// computer: its agent is told nothing.
+    /// computer: its agent is told nothing. A daemon from before tells it
+    /// that it was dismissed: it is given what really happened as the reason.
     pub fn started_elsewhere(&self, id: u64) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::DismissProposal {
             id,
-            reason: String::new(),
+            reason: "It was started, on another computer: another agent does it there.".to_owned(),
             started: true,
         })
     }

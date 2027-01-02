@@ -198,7 +198,7 @@ impl Registry {
         for known in waiting {
             let id = known.proposal.id;
             // The user said that it starts: it is the one that came first.
-            if self.accepted.iter().any(|(_, accepted)| *accepted == id) {
+            if self.is_accepted(id) {
                 continue;
             }
             let mut there = self.on_topic(repository, &known.proposal.topic, looked);

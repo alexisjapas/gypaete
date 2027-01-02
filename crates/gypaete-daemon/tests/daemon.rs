@@ -12211,8 +12211,9 @@ fn a_proposal_goes_away_when_an_agent_comes_on_its_topic_first() {
     }
 }
 
-#[test]
-fn an_agent_on_the_topic_on_another_computer_counts_too() {
+/// Two computers that have the same topics, with the stand-in for an agent on
+/// the laptop, and an agent on the desktop that is on none.
+fn topics_on_two_computers() -> (TwoComputers, String, SessionId) {
     let mut both = TwoComputers::new();
     let app = both.laptop.0.path().join("app");
     OnTopics::write(&app);
@@ -12224,6 +12225,85 @@ fn an_agent_on_the_topic_on_another_computer_counts_too() {
         OnTopics::claude(&both.desktop),
     );
     let here = agent_on(&mut both.at_desktop, &on_desktop, "here", "");
+    (both, on_laptop, here)
+}
+
+/// Waits for what the agent of `session` proposes to be told so: who is on the
+/// topic of each, by that topic.
+fn taken_until(
+    client: &mut TestClient,
+    session: &SessionId,
+    is_it: impl Fn(&[(&str, &str)]) -> bool,
+) {
+    let proposals = |info: &SessionInfo| {
+        let proposals = info.proposals.iter();
+        let taken: Vec<_> = proposals
+            .map(|one| (one.topic.as_str(), one.taken_by.as_str()))
+            .collect();
+        is_it(&taken)
+    };
+    client.event(|event| {
+        matches!(event, ServerEvent::SessionChanged(info)
+            if info.id == *session && proposals(info))
+    });
+}
+
+#[test]
+fn a_proposal_says_so_when_the_agent_of_the_other_computer_is_gone() {
+    let (mut both, on_laptop, here) = topics_on_two_computers();
+    both.at_desktop
+        .expect_ok(propose_for(&here, "pocket", "phone", true));
+    let there = agent_on(&mut both.at_laptop, &on_laptop, "phone", "phone");
+    let on_it = "an agent in phone, on laptop";
+    taken_until(&mut both.at_desktop, &here, |it| it == [("phone", on_it)]);
+    both.at_desktop.events.clear();
+    both.at_laptop.expect_ok(ClientRequest::CloseSession(there));
+    taken_until(&mut both.at_desktop, &here, |it| it == [("phone", "")]);
+}
+
+#[test]
+fn what_is_being_started_on_another_computer_is_not_taken_for_somebody_else() {
+    let (mut both, on_laptop, here) = topics_on_two_computers();
+    both.at_desktop
+        .expect_ok(propose_for(&here, "pocket", "phone", true));
+    both.at_desktop
+        .expect_ok(propose_for(&here, "voice", "", false));
+    let proposals = proposed_by(&mut both.at_desktop, &here);
+    let voice = proposals.iter().find(|one| one.topic == "voice");
+    let id = voice.expect("it is proposed").id;
+    let hold = |held| ClientRequest::HoldProposal { id, held };
+    let mut window = both.desktop.client();
+    window.expect_ok(hold(true));
+    // Nobody else starts it meanwhile.
+    let refusal = both.at_desktop.expect_error(hold(true));
+    assert!(
+        refusal.message.contains("started already"),
+        "{}",
+        refusal.message
+    );
+
+    // Its agent appears there, then the one of another topic: whoever saw the
+    // second one saw the first.
+    agent_on(&mut both.at_laptop, &on_laptop, "voice", "voice");
+    agent_on(&mut both.at_laptop, &on_laptop, "phone", "phone");
+    let on_it = "an agent in phone, on laptop";
+    taken_until(&mut both.at_desktop, &here, |it| {
+        it.contains(&("phone", on_it))
+    });
+    assert_eq!(proposed_by(&mut both.at_desktop, &here).len(), 2);
+
+    // The window is gone before it said what came of it: that agent is then
+    // one that came on the topic.
+    both.at_desktop.events.clear();
+    drop(window);
+    taken_until(&mut both.at_desktop, &here, |it| it == [("phone", on_it)]);
+    let refusal = both.at_desktop.expect_error(hold(true));
+    assert_eq!(refusal.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn an_agent_on_the_topic_on_another_computer_counts_too() {
+    let (mut both, on_laptop, here) = topics_on_two_computers();
     agent_on(&mut both.at_laptop, &on_laptop, "local-speech", "voice");
     let refusal = both
         .at_desktop

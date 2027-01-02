@@ -335,6 +335,9 @@ pub(crate) struct Registry {
     activities: Activities,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
+    /// Those that are being started on another computer, each with the client
+    /// that does it.
+    held: Vec<(u64, u64)>,
     /// What is to be written to the agents that run.
     messages: Messages,
     /// The worktrees whose agents are asked to take in what was merged.
@@ -440,6 +443,7 @@ impl Registry {
             usages: Usages::default(),
             activities: Activities::default(),
             accepted: Vec::new(),
+            held: Vec::new(),
             messages,
             updates: Updates::default(),
             merges,

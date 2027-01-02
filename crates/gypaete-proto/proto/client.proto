@@ -193,6 +193,9 @@ message ClientMessage {
     AutoRequest auto = 112;
     // What the agent of the session this is about foresees. Reply: `Note`.
     Foreseen foreseen = 113;
+    // Reply: `Ok`. Refused when it is being started already, or is not
+    // proposed any more.
+    HoldProposal hold_proposal = 114;
     // Only when attached, to a session that is a conversation (ADR 0072).
     // Reply: `ConversationReply`.
     ConversationRequest conversation = 120;

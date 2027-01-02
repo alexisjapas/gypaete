@@ -688,6 +688,13 @@ impl Daemons {
         client.dismiss_proposal(id, reason)
     }
 
+    /// Says that a proposal is about to be started on another computer than
+    /// that of its agent, or that it was not after all.
+    pub(crate) fn hold_proposal(&self, id: u64, held: bool) -> Result<(), ClientError> {
+        let (client, _, id) = self.of_number(id)?;
+        client.hold_proposal(id, held)
+    }
+
     /// Forgets a proposal that was started on another computer than that of
     /// its agent.
     pub(crate) fn started_elsewhere(&self, id: u64) -> Result<(), ClientError> {

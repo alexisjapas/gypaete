@@ -147,6 +147,7 @@ impl Registry {
             return;
         };
         client.link.close();
+        self.holder_gone(id);
         self.activities.client_gone(id);
         for (session, subscription) in client.attached {
             self.unsubscribe(&session, subscription);

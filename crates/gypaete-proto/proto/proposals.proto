@@ -53,6 +53,17 @@ message DismissProposal {
   string reason = 2;
   // It was started on another computer, whose daemon does not know of it: its
   // agent is told nothing, as when it is started here. A daemon from before
-  // tells it that it was dismissed.
+  // tells it that it was dismissed, with the reason.
   bool started = 3;
+}
+
+// What an agent proposed is being started on another computer, whose daemon
+// does not know of it: meanwhile nobody else starts it, and an agent that
+// comes on its topic does not have it taken away. It lasts until it is
+// dismissed, this is taken back, or the client is gone.
+message HoldProposal {
+  // `Proposal.id`.
+  uint64 id = 1;
+  // Not set: it was not started after all.
+  bool held = 2;
 }

@@ -11,8 +11,8 @@ use gypaete_proto::local::{
     REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, SESSION_VARIABLE, WORKTREE_VARIABLE,
 };
 use gypaete_proto::{
-    AgentEvent, CreateSession, ErrorCode, ErrorReply, HostRequest, InWorktree, ServerReply,
-    SessionId, StartSession, Status, SwitchSession,
+    AgentEvent, CreateSession, ErrorCode, ErrorReply, HostRequest, InWorktree, MAIN_WORKING_TREE,
+    ServerReply, SessionId, StartSession, Status, SwitchSession,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -642,7 +642,7 @@ impl Starting {
         // is created if need be, or wherever its directory happens to be.
         let place = match &worktree {
             Some(wanted) => {
-                if wanted.base.is_empty() {
+                if wanted.base.is_empty() || wanted.base == MAIN_WORKING_TREE {
                     refresher.wait();
                 }
                 let entered = if fresh {

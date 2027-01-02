@@ -822,7 +822,10 @@ impl Workspace {
             create.worktree = Some(InWorktree {
                 repository: on.clone(),
                 branch: proposal.name.clone(),
-                base: String::new(),
+                // As when none is said. A daemon from before `fresh` would go
+                // on with a branch of that name: where a base is said, it
+                // refuses to.
+                base: gypaete_client::MAIN_WORKING_TREE.to_owned(),
             });
             create.fresh = true;
             create.topic = proposal.topic.clone();
@@ -830,11 +833,25 @@ impl Workspace {
             create.cwd = main.map(|main| main.path.clone()).unwrap_or_default();
         }
         let starting = cx.background_spawn(async move {
+            if !elsewhere {
+                return (daemons.create_unattended(&computer, create), Ok(()));
+            }
+            // Its own daemon hears of the new agent, maybe before this does: it
+            // would take it for somebody else who came on the topic.
+            if let Err(error) = daemons.hold_proposal(id, true)
+                && !error.is_unsupported()
+            {
+                return (Err(error), Ok(()));
+            }
             let started = daemons.create_unattended(&computer, create);
-            // Its own daemon forgets it then: it is not started twice.
-            let forgotten = match &started {
-                Ok(_) if elsewhere => daemons.started_elsewhere(id),
-                _ => Ok(()),
+            // It forgets it then: it is not started twice.
+            let forgotten = if started.is_ok() {
+                daemons.started_elsewhere(id)
+            } else {
+                // It is proposed as before. One that cannot be told that is
+                // from before, or hung up, which ends it too.
+                let _ = daemons.hold_proposal(id, false);
+                Ok(())
             };
             (started, forgotten)
         });

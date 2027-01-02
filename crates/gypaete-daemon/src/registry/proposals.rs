@@ -16,6 +16,11 @@ use super::on_topic::Looked;
 use super::starting::topic_in;
 use super::{Event, Registry, Request};
 
+/// Why what is proposed cannot be started.
+const STARTING: &str = "it is being started already";
+const GONE: &str =
+    "it is not proposed any more: it was started, dismissed, or said again otherwise";
+
 /// What an agent proposes, with what it takes to say whether it can be: the
 /// agents, and what there is in the repository here and on the other computers.
 pub(crate) struct Proposed {
@@ -186,8 +191,49 @@ impl Registry {
         Ok(())
     }
 
+    /// Whether what was proposed is being started, here or on another
+    /// computer: the user said so.
+    pub(super) fn is_accepted(&self, id: u64) -> bool {
+        self.accepted.iter().any(|(_, known)| *known == id)
+            || self.held.iter().any(|(_, known)| *known == id)
+    }
+
+    /// A client starts what was proposed on another computer, or did not
+    /// after all.
+    pub(super) fn hold_proposal(
+        &mut self,
+        client: u64,
+        id: u64,
+        held: bool,
+    ) -> Result<(), ErrorReply> {
+        if !held {
+            self.held.retain(|known| *known != (client, id));
+            self.look_at_topics();
+            return Ok(());
+        }
+        if self.is_accepted(id) {
+            return Err(ErrorReply::new(ErrorCode::Failed, STARTING));
+        }
+        if self.proposals.get(id).is_none() {
+            return Err(ErrorReply::new(ErrorCode::NotFound, GONE));
+        }
+        self.held.push((client, id));
+        Ok(())
+    }
+
+    /// A client is gone, with what it was starting on other computers.
+    pub(super) fn holder_gone(&mut self, client: u64) {
+        let before = self.held.len();
+        self.held.retain(|(by, _)| *by != client);
+        if self.held.len() != before {
+            // Somebody may have come on its topic meanwhile.
+            self.look_at_topics();
+        }
+    }
+
     /// Forgets what was proposed: it was started, here or on another computer.
     pub(super) fn forget_proposal(&mut self, id: u64) {
+        self.held.retain(|(_, known)| *known != id);
         let is_left = self.proposals.is_left(id);
         if let Some(session) = self.proposals.take(id) {
             self.tell_where(&session, is_left);
@@ -256,8 +302,8 @@ impl Registry {
     pub(super) fn create_proposed(&mut self, request: Request, mut create: CreateSession) {
         let id = std::mem::take(&mut create.proposal);
         let choice = create.choice.take();
-        if self.accepted.iter().any(|(_, known)| *known == id) {
-            self.fail(request, ErrorCode::Failed, "it is being started already");
+        if self.is_accepted(id) {
+            self.fail(request, ErrorCode::Failed, STARTING);
             return;
         }
         // Its session may be stopped: what it proposed is still to start.
@@ -271,11 +317,7 @@ impl Registry {
             (repository.clone(), proposal.clone(), directory.clone())
         });
         let Some((repository, proposal, directory)) = proposed else {
-            self.fail(
-                request,
-                ErrorCode::NotFound,
-                "it is not proposed any more: it was started, dismissed, or said again otherwise",
-            );
+            self.fail(request, ErrorCode::NotFound, GONE);
             return;
         };
         let topic = topic_in(&repository, &proposal.topic);
