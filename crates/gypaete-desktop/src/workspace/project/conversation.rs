@@ -892,16 +892,10 @@ impl Workspace {
         let project = self.project_shown().unwrap_or_default();
         let agent = self.agent_to_talk_to(project);
         let name = crate::computers::bare(project);
-        let words = match agent {
-            Some(_) => {
-                "No agent is in the main working tree. What you write starts one there: it adds \
-                 topics to the roadmap, proposes agents for them and says where things are."
-            }
-            None => {
-                "No agent that can be talked to here is installed and offered: the settings \
-                 say which are."
-            }
-        };
+        // It is only told of the roadmap where there is one.
+        let told = self.projects.told.get(project);
+        let no_topics = told.is_some_and(|told| told.topics.are_none());
+        let words = what_it_would_do(agent.is_some(), no_topics);
         let problem = self.projects.conversation.problems.get(project);
         let problem = problem.map(|why| {
             small(format!("It was not started: {why}."))
@@ -1099,6 +1093,27 @@ impl Workspace {
     }
 }
 
+/// What an agent of the main working tree is for, where there is none: no more
+/// than what it is told to do there.
+fn what_it_would_do(can_start: bool, no_topics: bool) -> &'static str {
+    match (can_start, no_topics) {
+        (false, _) => {
+            "No agent that can be talked to here is installed and offered: the settings say which \
+             are."
+        }
+        (true, false) => {
+            "No agent is in the main working tree. What you write starts one there: it adds \
+             topics to the roadmap, proposes agents for them and says where things are."
+        }
+        (true, true) => {
+            "No agent is in the main working tree. What you write starts one there: it proposes \
+             agents for what you want and says where things are. There is no roadmap yet: \
+             \u{201c}Setup\u{201d} has an agent write the first topics, and this one adds to them \
+             from then on."
+        }
+    }
+}
+
 /// The box of what is written.
 fn written(look: Look) -> Div {
     div()
@@ -1143,6 +1158,15 @@ fn touchable(id: impl Into<ElementId>, tip: &'static str, look: Look) -> Statefu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_promised_of_a_roadmap_that_is_not_there() {
+        let adds = |words: &str| words.contains("it adds topics");
+        assert!(adds(what_it_would_do(true, false)));
+        assert!(!adds(what_it_would_do(true, true)));
+        assert!(what_it_would_do(true, true).contains("no roadmap yet"));
+        assert!(what_it_would_do(false, true).contains("the settings say which"));
+    }
 
     #[test]
     fn a_narrow_window_has_a_line_of_it_and_a_wide_one_has_it_beside() {
