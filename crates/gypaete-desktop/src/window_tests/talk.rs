@@ -2,6 +2,8 @@
 //! The agent is a script that says what Claude Code says: it answers the
 //! first request, then plays one file for each thing it is told.
 
+mod on_the_page;
+
 use serde_json::{Value, json};
 
 use super::gallery::{WIDE, WIDE_AND_NARROW, show};

@@ -20,6 +20,7 @@ use super::{Menu, Said, Workspace, session_to_create};
 use crate::choice::{self, Part};
 use crate::drawn::Named as _;
 use crate::marks;
+use crate::places::Place;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::zoom::{Px, px};
@@ -147,6 +148,62 @@ impl Workspace {
             .map(|proposal| self.proposal(&by, proposal, look, height, cx))
             .collect();
         (!proposals.is_empty()).then(|| self.proposals_box("proposals".to_owned(), proposals))
+    }
+
+    /// What the agent of the main working tree proposes, and what sessions
+    /// closed since proposed there, in cards on the page of the project:
+    /// just over the box where the user writes to it.
+    pub(super) fn proposed_on_page(
+        &self,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let main = Place::new(self.project_shown()?, "");
+        let by_tab = self.main_agent().map(|tab| (By::tab(tab), &*tab.proposals));
+        let by_closed = By {
+            name: main.repository.clone(),
+            size: None,
+        };
+        let all = by_tab
+            .into_iter()
+            .chain([(by_closed, self.left_proposals(&main))]);
+        let colors = look.colors;
+        let mut cards: Vec<AnyElement> = Vec::new();
+        for (by, proposals) in all {
+            if !self.answers(&by.name) {
+                continue;
+            }
+            for proposal in proposals {
+                let card = self.proposal(&by, proposal, look, height, cx);
+                let card = div()
+                    .when(!cards.is_empty(), |card| card.mt(px(8.)))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(colors.line)
+                    .overflow_hidden()
+                    // The line under it is for where it has no box.
+                    .child(div().mb(px(-1.)).child(card));
+                cards.push(card.into_any_element());
+            }
+        }
+        if cards.is_empty() {
+            return None;
+        }
+        // Of the whole conversation: what is over it scrolls, and so do they.
+        Some(
+            div()
+                .id("proposals-on-page")
+                .named(&self.drawn, || "proposals-on-page".to_owned())
+                .relative()
+                .flex_shrink_0()
+                .max_h(gpui::relative(0.5))
+                .overflow_y_scroll()
+                .px(px(20.))
+                .pt(px(8.))
+                .children(cards)
+                .into_any_element(),
+        )
     }
 
     fn proposal(

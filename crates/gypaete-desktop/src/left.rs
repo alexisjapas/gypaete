@@ -73,6 +73,10 @@ pub(crate) struct Left {
     /// What the changes, or the questions, were given of the room, beside the
     /// terminals.
     pub(crate) side_share: Option<f32>,
+    /// The conversation with the agent of the main working tree was put away
+    /// from the page of its project, and what it was given of the room there.
+    pub(crate) talk_away: bool,
+    pub(crate) talk_share: Option<f32>,
 }
 
 impl Left {
@@ -160,6 +164,8 @@ impl Left {
             "answers": drafts::to_json(&self.answers),
             "decisions": replies::to_json(&self.replies),
             "review_share": self.side_share,
+            "talk_away": self.talk_away,
+            "talk_share": self.talk_share,
         })
     }
 
@@ -249,6 +255,8 @@ impl Left {
             answers: drafts::from_json(&kept["answers"]),
             replies: replies::from_json(&kept["decisions"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
+            talk_away: kept["talk_away"].as_bool().unwrap_or_default(),
+            talk_share: kept["talk_share"].as_f64().map(|share| share as f32),
         }
     }
 
@@ -436,6 +444,8 @@ mod tests {
                 "Not yet.".to_owned(),
             )]),
             side_share: Some(0.375),
+            talk_away: true,
+            talk_share: Some(0.25),
         };
         let written = left.to_json().to_string();
         let read = serde_json::from_str(&written).expect("it is JSON");

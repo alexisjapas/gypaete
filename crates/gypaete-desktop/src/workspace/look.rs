@@ -569,6 +569,7 @@ impl Render for Workspace {
         let list_width = self.panel.width(window.viewport_size().width);
         let main_width = window.viewport_size().width - list_width;
         self.note_the_room(main_width, window, cx);
+        self.attend_main_agent(look, window, cx);
         self.follow_the_tab(main_width);
         let list = div()
             .relative()

@@ -53,6 +53,8 @@ mod usage;
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
 pub(crate) use list::name_width;
+#[cfg(test)]
+pub(crate) use project::Spot;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -418,7 +420,7 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
-            projects: Projects::shown_as(left.board),
+            projects: Projects::shown_as(left.board, left.talk_away, left.talk_share),
             reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
             decisions: Decisions::new(left.replies.clone()),
@@ -1033,7 +1035,14 @@ impl Workspace {
     /// Notes that what the agents on the screen last said is read: their
     /// terminals are shown, in the window the user works in.
     fn note_what_is_read(&mut self, window: &Window) {
-        if self.is_covered() || !window.is_window_active() {
+        if !window.is_window_active() {
+            return;
+        }
+        if self.is_covered() {
+            let talked_to = self.talked_to().and_then(|id| self.session(id));
+            let over = talked_to.filter(|session| status::mark(session) == Mark::Over);
+            let read = over.map(|session| (session.id.clone(), session.status_unix_ms));
+            self.read.extend(read);
             return;
         }
         let selected = self.selected().and_then(|id| self.session(id));
@@ -1111,6 +1120,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.main_agent_began(view, event, window, cx) {
+            return;
+        }
         match event {
             ViewEvent::Created(info) if self.removed.contains(&info.id) => {
                 // Its program ended, and the daemon said that it is gone,
@@ -1144,6 +1156,7 @@ impl Workspace {
                 self.show_selection(window, cx);
             }
             ViewEvent::Started(info) => {
+                self.was_switched();
                 // Only if the daemon has not said so yet: what it has said
                 // since is more recent than this.
                 if self.session(&info.id).is_some_and(|known| known.stopped) {
@@ -1163,13 +1176,19 @@ impl Workspace {
                 self.list_worktrees_of(computer, window, cx);
             }
             ViewEvent::NotSwitched(reason) => {
+                self.was_switched();
                 let refusal = Said::Refusal {
                     what: "The session goes on as it was".to_owned(),
                     why: reason.clone(),
                 };
                 self.say(refusal, window, cx);
             }
+            ViewEvent::TopicsTouched(at) => self.topics_were_touched(*at, window, cx),
             ViewEvent::ShowChanges => {
+                // From the page of its project, they are beside its tab.
+                if let Some(session) = self.talked_to().cloned() {
+                    self.select(session, window, cx);
+                }
                 let place = self.place.clone();
                 self.open_review(&place, window, cx);
             }
@@ -1219,6 +1238,8 @@ impl Workspace {
         self.left.answers = self.questions.drafts();
         self.left.replies = self.decisions.replies();
         self.left.side_share = self.beside.share;
+        self.left.talk_away = self.projects.conversation.away;
+        self.left.talk_share = self.projects.conversation.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {
             return;

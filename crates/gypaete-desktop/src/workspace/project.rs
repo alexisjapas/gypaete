@@ -20,6 +20,7 @@
 //! its main working tree meanwhile: the tabs above it are those of that one.
 
 mod auto;
+mod conversation;
 mod graph;
 mod home;
 mod light;
@@ -29,6 +30,8 @@ mod topics;
 mod version;
 mod view;
 
+pub(super) use conversation::Conversation;
+pub(crate) use conversation::Spot;
 pub(super) use home::HOME_CELL;
 pub(crate) use several::Several;
 pub(super) use view::{AROUND, NAME_PADDING, WIDE, name_shown};
@@ -204,13 +207,17 @@ pub(super) struct Projects {
     told: HashMap<String, Told>,
     /// The page of all of them.
     home: Home,
+    /// The one with the agent of the main working tree, on the page.
+    pub(super) conversation: Conversation,
 }
 
 impl Projects {
-    /// The topics as a board, or as a graph.
-    pub(super) fn shown_as(board: bool) -> Self {
+    /// The topics as a board, or as a graph, and the conversation as it was
+    /// left: put away or not, and with its share of the room.
+    pub(super) fn shown_as(board: bool, away: bool, share: Option<f32>) -> Self {
         Self {
             board,
+            conversation: Conversation::kept(away, share),
             ..Self::default()
         }
     }
@@ -254,6 +261,7 @@ impl Workspace {
         self.projects.open = false;
         self.projects.from = None;
         self.projects.home.leave();
+        self.projects.conversation.leave();
         self.decisions.leave();
     }
 
@@ -373,10 +381,15 @@ impl Workspace {
                         told.take_readme(readme);
                         told.about = about;
                         told.read = Some(cx.background_executor().now());
+                        let before = told.topics.names();
                         told.topics.take(overview.topics.as_ref());
+                        let added = told.topics.added_to(before.as_deref());
                         told.overview = Some(overview);
                         told.trouble = None;
                         this.settle_the_topic(&repository);
+                        if this.project_open() == Some(&repository) {
+                            this.look_for_a_new_topic(added, again, cx);
+                        }
                     }
                     Err(error) if error.is_unsupported() => {
                         told.trouble = Some(Trouble::TooOld);

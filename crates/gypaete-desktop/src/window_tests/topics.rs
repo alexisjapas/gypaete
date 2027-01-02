@@ -174,7 +174,7 @@ fn commit_topics(top: &Path) {
     );
 }
 
-fn write_all_topics(top: &Path) {
+pub(super) fn write_all_topics(top: &Path) {
     for (name, title, theme, stage, needs, done, steps) in TOPICS {
         let mut text = format!("# {title}\n\n- Kind: feature\n- Stage: {stage}\n");
         for (field, value) in [("Theme", theme), ("Needs", needs)] {
@@ -208,7 +208,7 @@ fn start(harness: &mut Harness) -> std::path::PathBuf {
     add_a_repository(harness, "app")
 }
 
-fn wait_for_topics(harness: &mut Harness, name: &str) {
+pub(super) fn wait_for_topics(harness: &mut Harness, name: &str) {
     let name = name.to_owned();
     harness.wait_for_window("the topics are there", move |window| {
         window.topic_says(&name).is_some()
@@ -250,6 +250,8 @@ fn the_topics_of_a_project_are_a_graph_and_a_board() {
     );
     write_topic(&app, "d", "# Done\n\n- Stage: shipped\n- Theme: Two\n");
     commit_topics(&app);
+    // All of the graph is in sight, over the line of the conversation.
+    harness.resize(900., 900.);
     open_the_page(&mut harness, "app");
     wait_for_topics(&mut harness, "a");
     let says = |harness: &mut Harness, name: &'static str| {

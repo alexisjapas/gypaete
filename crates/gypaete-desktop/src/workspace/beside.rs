@@ -207,6 +207,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_the_keys_of_conversation(window, cx);
         let was_whole = self.is_side_whole();
         let was_alone = self.beside.extent() == Extent::Alone;
         self.beside.room = zoom::without(room);
@@ -242,7 +243,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let width = event.bounds.right() - event.event.position.x;
-        self.beside.drag(width);
+        // On the page of a project, what is beside it is a conversation.
+        if self.project_shown().is_some() {
+            self.drag_conversation(width);
+        } else {
+            self.beside.drag(width);
+        }
         cx.notify();
     }
 

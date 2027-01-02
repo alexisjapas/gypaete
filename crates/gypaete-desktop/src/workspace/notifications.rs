@@ -60,8 +60,14 @@ impl Workspace {
     /// The session the user is looking at: the one that has the keys, on the
     /// screen of the window they work in.
     pub(super) fn looks_at(&self, window: &Window) -> Option<&SessionId> {
-        let looks = window.is_window_active() && !self.is_covered();
-        self.selected().filter(|_| looks)
+        if !window.is_window_active() {
+            None
+        } else if self.is_covered() {
+            // The page of a project has the conversation of one.
+            self.talked_to()
+        } else {
+            self.selected()
+        }
     }
 
     /// Tells the icon of the notification area what is looked at, if it

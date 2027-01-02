@@ -388,6 +388,17 @@ pub(crate) fn chevron(color: Hsla) -> impl IntoElement {
     })
 }
 
+/// The sign of what opens upwards: a point up.
+pub(crate) fn chevron_up(color: Hsla) -> impl IntoElement {
+    drawing(px(12.), move |pen| {
+        pen.line(1.9, color, |pen, path| {
+            path.move_to(pen.at(3., 10.25));
+            path.line_to(pen.at(8., 5.25));
+            path.line_to(pen.at(13., 10.25));
+        });
+    })
+}
+
 /// The sign of what folds what is under it: a point down while it is seen,
 /// and to the right once it is folded.
 pub(crate) fn fold(folded: bool, color: Hsla) -> impl IntoElement {
