@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -22,6 +22,12 @@ use gypaete_term::{EmulatorConfig, GridSize, Modes, Palette, Snapshot};
 
 /// How long a test waits for something before it is declared missing.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Held while a host starts its program. A terminal is open for a moment
+/// before it is kept from the programs that are started: that of another host
+/// of this process would hold it, and its end never be seen. Outside of the
+/// tests each host is a process of its own, which starts one program.
+static STARTING: Mutex<()> = Mutex::new(());
 
 /// A directory that goes away with the test.
 struct TempDir(PathBuf);
@@ -85,6 +91,7 @@ impl TestHost {
         };
         edit(&mut config);
         let (ready, is_ready) = mpsc::channel();
+        let _one_at_a_time = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let thread = thread::spawn(move || {
             serve(config, move |ender| {
                 let _ = ready.send(ender);
