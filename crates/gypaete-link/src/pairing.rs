@@ -415,11 +415,32 @@ async fn user_says<R: AsyncBufRead + Unpin>(user: &mut R) -> bool {
 /// line is for a phone to read as a code.
 pub(crate) async fn ask<R, W>(
     link: Arc<Link>,
-    mut from_user: R,
+    from_user: R,
     mut to_user: W,
     name: Option<String>,
     for_phone: bool,
 ) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    // The pairing is over here before its user is told: they may ask for
+    // another one at once, and are not to hear that there is one already.
+    let outcome = ask_once(&link, from_user, &mut to_user, name, for_phone).await;
+    if let Some(outcome) = outcome {
+        say_outcome(&mut to_user, outcome, None).await;
+    }
+}
+
+/// The same, up to what the user is to be told of how it ended; nothing when
+/// they left.
+async fn ask_once<R, W>(
+    link: &Arc<Link>,
+    mut from_user: R,
+    to_user: &mut W,
+    name: Option<String>,
+    for_phone: bool,
+) -> Option<Result<Paired, NotPaired>>
+where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
@@ -440,18 +461,21 @@ pub(crate) async fn ask<R, W>(
         Ok(())
     })();
     if let Err(why) = opened {
-        return tell(&mut to_user, json!({ "ended": why })).await;
+        tell(to_user, json!({ "ended": why })).await;
+        return None;
     }
-    let _closing = Closing(&link);
+    let closing = Closing(link);
     link.pairing_open.send_replace(true);
     link.bump();
     let endpoint = match link.accepting_endpoint().await {
         Ok(endpoint) => endpoint,
-        Err(why) => return tell(&mut to_user, json!({ "ended": why })).await,
+        Err(why) => {
+            drop(closing);
+            tell(to_user, json!({ "ended": why })).await;
+            return None;
+        }
     };
-    let Some(secret) = crate::link::lock(&link.window).as_ref().map(|w| w.secret) else {
-        return;
-    };
+    let secret = crate::link::lock(&link.window).as_ref().map(|w| w.secret)?;
     let line = Line {
         key: link.public(),
         addresses: link.accepting_addresses(&endpoint),
@@ -471,7 +495,7 @@ pub(crate) async fn ask<R, W>(
         )));
     }
     tell(
-        &mut to_user,
+        to_user,
         json!({"line": line.to_string(), "name": link.host_name, "seconds": patience().as_secs()}),
     )
     .await;
@@ -482,35 +506,26 @@ pub(crate) async fn ask<R, W>(
     tokio::pin!(answer);
     let (code, from, reply, outcome) = tokio::select! {
         event = attempts.recv() => match event {
-            Some(Event::TurnedAway(why)) => {
-                return tell(&mut to_user, json!({"ended": format!("{why}, and nothing was kept")})).await;
-            }
+            Some(Event::TurnedAway(why)) => return Some(Err(why.into())),
             Some(Event::Code { code, from, answer, outcome }) => (code, from, answer, outcome),
-            None => return,
+            None => return None,
         },
         () = tokio::time::sleep_until(deadline) => {
-            return tell(&mut to_user, json!({"ended": "the two minutes passed, and nothing was kept"})).await;
+            return Some(Err("the two minutes passed".into()));
         }
-        _ = &mut answer => return,
+        _ = &mut answer => return None,
     };
-    tell(
-        &mut to_user,
-        json!({"code": code.to_string(), "from": from}),
-    )
-    .await;
+    tell(to_user, json!({"code": code.to_string(), "from": from})).await;
     let mut outcome = outcome;
-    tokio::select! {
+    let ended = tokio::select! {
         yes = &mut answer => {
             let _ = reply.send(yes);
+            outcome.await
         }
-        ended = &mut outcome => {
-            return say_outcome(&mut to_user, ended.unwrap_or_else(|_| Err("pairing ended".to_owned())).map_err(NotPaired::from), None).await;
-        }
-    }
-    let ended = outcome
-        .await
-        .unwrap_or_else(|_| Err("pairing ended".to_owned()));
-    say_outcome(&mut to_user, ended.map_err(NotPaired::from), None).await;
+        ended = &mut outcome => ended,
+    };
+    let ended = ended.unwrap_or_else(|_| Err("pairing ended".to_owned()));
+    Some(ended.map_err(NotPaired::from))
 }
 
 /// Tells what came of a pairing, and of which request when it is one that
@@ -633,17 +648,23 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection, relayed: bool
     if bytes::<32>(&hello, "commit").is_none() {
         return peer.end().await;
     }
-    // From here on this attempt is the one: no other is let in.
-    let taken = crate::link::lock(&link.window)
-        .as_mut()
-        .and_then(|window| window.events.take());
+    // From here on this attempt is the one: no other is let in. The endpoint
+    // is kept for it while the window is there: whoever closes it after this
+    // lets go of the endpoint too.
+    let taken = {
+        let mut window = crate::link::lock(&link.window);
+        let taken = window.as_mut().and_then(|window| window.events.take());
+        if taken.is_some() {
+            link.pairing_busy.send_replace(true);
+        }
+        taken
+    };
     if taken.is_none() {
         let _ = peer
             .say(&json!({"refused": "the other computer is already being paired"}))
             .await;
         return peer.end().await;
     }
-    link.pairing_busy.send_replace(true);
     let (answer, answered) = oneshot::channel();
     let (outcome, told) = oneshot::channel();
     let result = tokio::time::timeout_at(deadline, async {
@@ -797,7 +818,7 @@ pub(crate) async fn join<R, W>(
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let Some(_turn) = Turn::take(&link) else {
+    let Some(turn) = Turn::take(&link) else {
         return already(&mut to_user).await;
     };
     let deadline = Instant::now() + patience();
@@ -816,6 +837,8 @@ pub(crate) async fn join<R, W>(
     })
     .await
     .unwrap_or_else(|_| Err("the two minutes passed".into()));
+    // Before the user is told, as in `ask`.
+    drop(turn);
     say_outcome(&mut to_user, outcome, None).await;
 }
 
@@ -854,10 +877,11 @@ pub(crate) async fn request<R, W>(
     R: AsyncBufRead + Send + Unpin + 'static,
     W: AsyncWrite + Unpin,
 {
-    let Some(_turn) = Turn::take(&link) else {
+    let Some(turn) = Turn::take(&link) else {
         return already(&mut to_user).await;
     };
     if key == link.public() {
+        drop(turn);
         let ended = json!({"ended": "this is this computer itself"});
         return tell(&mut to_user, ended).await;
     }
@@ -865,6 +889,7 @@ pub(crate) async fn request<R, W>(
         addresses.extend(&near.addresses);
     }
     if addresses.is_empty() {
+        drop(turn);
         let ended = "the other computer is no longer seen on this network";
         return tell(&mut to_user, json!({ "ended": ended })).await;
     }
@@ -909,6 +934,7 @@ pub(crate) async fn request<R, W>(
     })
     .await
     .unwrap_or_else(|_| Err("the two minutes passed".into()));
+    drop(turn);
     say_outcome(&mut to_user, outcome, None).await;
 }
 

@@ -84,7 +84,7 @@ impl Pages {
 pub(crate) struct Request {
     peer: Peer,
     hello: Value,
-    _turn: Turn,
+    turn: Turn,
 }
 
 /// The turn of one pairing: no other starts before it is dropped, and the
@@ -170,7 +170,7 @@ async fn answer<W: AsyncWrite + Unpin>(
     let Request {
         mut peer,
         hello,
-        _turn,
+        turn,
     } = request;
     let key = peer.key();
     let deadline = Instant::now() + pairing::patience();
@@ -205,6 +205,9 @@ async fn answer<W: AsyncWrite + Unpin>(
         link.pages_changed();
     }
     peer.end().await;
+    // The turn is given back before the user is told that it is over: another
+    // computer may ask from then on, and is not to hear that this one is busy.
+    drop(turn);
     pairing::say_outcome(to_user, outcome.map_err(NotPaired::from), Some(number)).await;
 }
 
@@ -241,11 +244,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
         let last = pages.shown.last().filter(|_| pages.hear(&key));
         last.map(|(_, requests)| requests.clone())
     };
-    let request = Request {
-        peer,
-        hello,
-        _turn: turn,
-    };
+    let request = Request { peer, hello, turn };
     let sent = match page {
         Some(page) if link.is_open() => page.try_send(request).is_ok(),
         _ => false,
