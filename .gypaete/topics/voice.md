@@ -11,14 +11,16 @@ Dictate to an agent in the window, without the voice mode of Claude Code: a conv
 
 - [x] The recognizers compared from a terminal, and their list: `gypaete voice`
 - [ ] The owner compares them on their own voice, and says which are good enough
-- [ ] The list read again: what came out since, and which tell the language by themselves, in sentences that mix two
-- [ ] A measure: real sentences of the owner, kept on their computer, with what should have been written, to tell whether a change is better
+- [x] The list read again: what came out since, and which tell the language by themselves, in sentences that mix two
+- [x] The measure itself: `gypaete voice keep` and `gypaete voice measure`
+- [ ] Real sentences of the owner, kept on their computer, with what should have been written
 - [ ] In the window: the key, the sign that it records, the text in the box for one to read before it is sent
 - [ ] The page of the models: download, choose, remove; the language, told or found
 - [ ] The words of the project and of the user told to the model beforehand, where it takes them
 - [ ] What is often heard wrong is put right: a list that learns from what the user corrects
-- [ ] A very small local model that puts a sentence right with the words of the project: tried against the measure, kept only if it is better and fast enough
-- [ ] The agent knows that a message was dictated: tried with and without, for what it changes in its answers
+- [x] A very small local model that puts a sentence right: tried, and left out, since it spoils as much as it puts right
+- [x] The agent told that a message was dictated: tried with and without
+- [ ] The agent is told so by the window
 - [ ] Used for real work
 
 ## What is decided
@@ -30,18 +32,18 @@ The list of models comes with Gypaete, with what each is the best at.
 
 ## To be thought through
 
-- **The language.** Found by the model, or told by the user: a short sentence
-  is easily taken for another language, and a sentence of French has words of
-  English in it. Likely: found by itself, with the languages one speaks told
-  once in the settings.
-- **Where a wrong word is put right.** Before it is written (words told to the
-  model), after it (a list of corrections, then a very small model), or by the
-  agent. The first two cost nothing to the agent. What a model puts right can
-  also change what was meant: what it changed has to be seen.
+What was measured is in [status.md](../../docs/status.md), with synthetic
+voices: only the voice of the owner settles it.
+
+- **The language** makes no difference, told or found, for the models worth
+  keeping. Told is safer for a sentence of a second or two.
+- **Where a wrong word is put right.** Cohere Transcribe 2 takes no words
+  beforehand, and still does as well as those that do. After it, a list that
+  learns from what the user corrects, and only words of code: what it learns
+  otherwise spoils other sentences.
 - **Where the words come from.** The names of files, branches, topics and
   symbols of the project, and what the user typed or corrected before. They
-  stay on the computer.
-- **What the agent is told.** Without a word, it takes a wrong word for what was
-  meant. The fear is that saying so makes it answer less well. Likely: a few
-  words with the message itself, only when it was dictated and not changed by
-  hand since, rather than a rule for the whole conversation.
+  stay on the computer. What is kept of the corrections is for the owner to say.
+- **What the agent is told.** One line after the message, only when it was
+  dictated, helps it with the words heard wrong, and was not seen to harm.
+  What it does to long work is not known.

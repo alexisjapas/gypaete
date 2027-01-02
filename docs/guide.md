@@ -968,7 +968,7 @@ history without moving the other.
 ## Your voice
 
 `gypaete voice` writes what you say, on the computer you are at. Your voice is
-not kept, and is sent nowhere. Today it only compares models, in a terminal;
+sent nowhere, and is not kept unless you ask for it with `keep`. Today it only compares models, in a terminal;
 dictating in the window comes next.
 
 - `gypaete voice models` lists the models: what each is the best at, what it
@@ -979,8 +979,15 @@ dictating in the window comes next.
   do to an agent, press Enter again: you read what each wrote and how long it
   took, and say which was the best. Type `q` for the count.
 - `--words crate,worktree` gives the words to expect, to the models that take
-  some; there are fourteen words of code by default. `--language` is the
+  some; there are some forty words of code by default. `--language` is the
   language of your desktop unless you say otherwise.
+- `gypaete voice keep` shows sentences for you to read aloud, one by one, and
+  keeps the recordings in `voice/sentences` of the data directory, on this
+  computer only: delete that directory and nothing is left of them. Some
+  sentences come with it in French; `--sentences` takes a file of yours, a
+  sentence a line. Ended in the middle, it goes on where it was.
+- `gypaete voice measure` gives these recordings to the models that are on this
+  computer, or to those you name, and counts the wrong words of each.
 - `gypaete voice download` and `gypaete voice remove` take the name of a
   model. The models are in `voice` of the data directory.
 

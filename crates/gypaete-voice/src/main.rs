@@ -7,6 +7,7 @@
 //! for as long as it takes to write it. It is what `gypaete voice` runs.
 
 mod engine;
+mod measure;
 mod models;
 mod record;
 mod store;
@@ -29,8 +30,8 @@ use crate::trial::{Contender, Heard, Trial};
 const USAGE: &str = "\
 Usage: gypaete voice <command>
 
-Writes what is said, on this computer: the voice is not kept, and is sent
-nowhere.
+Writes what is said, on this computer: the voice is sent nowhere, and is not
+kept unless you ask for it with `keep`.
 
   models                    List the models that can be downloaded, what each
                             is the best at and the computer it needs
@@ -39,16 +40,33 @@ nowhere.
   try [options] [<model>...]
                             Speak, and compare what models write: those
                             named, else those that are on this computer
+  keep [options]            Record the sentences that are shown, read aloud,
+                            to measure models with them. These recordings
+                            stay on this computer until you delete them
+  measure [options] [<model>...]
+                            Give the sentences that were kept to models, and
+                            count the wrong words
 
-Options of try:
+Options of try, keep and measure:
   --language <code>         The language you speak, such as fr; the one of
                             your desktop by default, any for `any`
   --words <word,word...>    Words to expect, for the models that take some
-  --processor               Leave the graphics card alone";
+  --processor               Leave the graphics card alone
+  --in <directory>          Where the sentences are kept; `voice/sentences`
+                            of the data directory by default
+  --sentences <file>        What to read aloud, a sentence a line, for keep;
+                            some come with the program in French
+  --json                    A line of JSON for each sentence, for measure";
+
+/// What to read aloud when no file is given: French as one speaks to an
+/// agent, with its words of code.
+const SENTENCES: &str = include_str!("../sentences-fr.txt");
 
 /// The words of code to expect when none are given.
-const WORDS: &str = "Gypaete,Claude Code,Codex,worktree,commit,merge,crate,daemon,branch,diff,\
-                     pull request,refactor,Rust,Nix";
+const WORDS: &str = "Gypaete,Claude Code,Codex,worktree,commit,commiter,merge,merger,main,crate,\
+                     daemon,branch,diff,pull request,refactor,rebase,push,Rust,Nix,clippy,CI,\
+                     ADR,API,Opus,Sonnet,topic,topics,roadmap,prompt,Markdown,scroll,token,\
+                     config,laptop,desktop,plugin,shader,frame,resize,bug,logs";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -68,6 +86,10 @@ fn main() -> ExitCode {
         }
         ["try", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
             .and_then(|asked| try_models(&store, &asked)),
+        ["keep", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
+            .and_then(|asked| keep(&store, &asked)),
+        ["measure", rest @ ..] => Asked::read(rest, std::env::var("LANG").ok().as_deref())
+            .and_then(|asked| measure(&store, &asked)),
         [] | ["help" | "-h" | "--help"] => {
             println!("{USAGE}");
             Ok(())
@@ -170,6 +192,9 @@ struct Asked {
     language: Option<String>,
     words: Vec<String>,
     processor: bool,
+    directory: Option<PathBuf>,
+    sentences: Option<PathBuf>,
+    json: bool,
 }
 
 impl Asked {
@@ -191,6 +216,9 @@ impl Asked {
                 .map(str::to_owned),
             words: list(WORDS),
             processor: false,
+            directory: None,
+            sentences: None,
+            json: false,
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -205,6 +233,9 @@ impl Asked {
                 }
                 "--words" => asked.words = list(value()?),
                 "--processor" => asked.processor = true,
+                "--in" => asked.directory = Some(PathBuf::from(value()?)),
+                "--sentences" => asked.sentences = Some(PathBuf::from(value()?)),
+                "--json" => asked.json = true,
                 option if option.starts_with('-') => {
                     return Err(format!("unknown option {option}\n\n{USAGE}"));
                 }
@@ -212,6 +243,12 @@ impl Asked {
             }
         }
         Ok(asked)
+    }
+
+    fn sentences_in(&self, store: &Store) -> PathBuf {
+        self.directory
+            .clone()
+            .unwrap_or_else(|| store.directory().join("sentences"))
     }
 }
 
@@ -277,6 +314,112 @@ fn try_models(store: &Store, asked: &Asked) -> Result<(), String> {
         },
         &mut io::stdout(),
     )
+}
+
+/// Records the sentences that are not kept yet, read aloud one by one.
+fn keep(store: &Store, asked: &Asked) -> Result<(), String> {
+    if !io::stdin().is_terminal() {
+        return Err("`keep` is for a terminal: it waits for you to speak".to_owned());
+    }
+    let sentences = match &asked.sentences {
+        Some(file) => {
+            std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?
+        }
+        None => SENTENCES.to_owned(),
+    };
+    let directory = asked.sentences_in(store);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    println!(
+        "Read each sentence aloud, as you would say it to an agent. The recordings are\n\
+         kept in {}, on this computer\n\
+         only: delete that directory and nothing is left of them.\n",
+        directory.display()
+    );
+    let path: OsString = std::env::var_os("PATH").unwrap_or_default();
+    let mut lines = io::stdin().lock().lines();
+    let mut line = move || lines.next().and_then(Result::ok);
+    let kept = measure::names(&directory);
+    for (number, said) in (1..).zip(sentences.lines().filter(|line| !line.trim().is_empty())) {
+        let name = format!("{number:03}");
+        if kept.contains(&name) {
+            continue;
+        }
+        loop {
+            print!("{name}  {said}\n     Enter to record, s to skip it, q to end: ");
+            let _ = io::stdout().flush();
+            match line().as_deref().map(str::trim) {
+                Some("") => {}
+                Some("s") => break,
+                _ => return Ok(()),
+            }
+            let recording = Recording::start(&path)?;
+            print!("     The microphone is open. Enter when you are done, r to do it again: ");
+            let _ = io::stdout().flush();
+            let answer = line();
+            let voice = recording.stop()?;
+            match answer.as_deref().map(str::trim) {
+                None => return Ok(()),
+                Some("r") => continue,
+                Some(_) if record::is_silent(&voice) => {
+                    println!("     Nothing was heard.\n");
+                    continue;
+                }
+                Some(_) => {}
+            }
+            let sentence = measure::Sentence {
+                name: name.clone(),
+                voice,
+                said: said.trim().to_owned(),
+            };
+            measure::keep(&directory, &sentence)?;
+            println!();
+            break;
+        }
+    }
+    println!("That is all of them. `gypaete voice measure` counts the wrong words.");
+    Ok(())
+}
+
+/// Gives the sentences that were kept to the models that are here.
+fn measure(store: &Store, asked: &Asked) -> Result<(), String> {
+    let sentences = measure::read(&asked.sentences_in(store))?;
+    let names: Vec<&str> = asked.models.iter().map(String::as_str).collect();
+    let mut models = named(&names)?;
+    if models.is_empty() {
+        models = models::all().iter().collect();
+        models.retain(|model| store.path(model).is_some());
+    }
+    if models.is_empty() {
+        return Err("no model is on this computer: `gypaete voice download`".to_owned());
+    }
+    let mut scores = String::new();
+    for model in models {
+        let path = store.path(model).ok_or_else(|| {
+            format!(
+                "{} is not on this computer: `gypaete voice download {}`",
+                model.title, model.name
+            )
+        })?;
+        let mut recognizer = Recognizer::load(&path, asked.processor)?;
+        if !asked.json {
+            println!("{}, on {}\n", model.title, recognizer.on);
+        }
+        let score = measure::run(
+            &model.name,
+            &mut recognizer,
+            &sentences,
+            asked.language.as_deref(),
+            &asked.words,
+            asked.json,
+            &mut io::stdout(),
+        )?;
+        scores.push_str(&score.line(&model.title));
+    }
+    if !asked.json {
+        println!("{} sentences\n{scores}", sentences.len());
+    }
+    Ok(())
 }
 
 /// The models to compare, which are downloaded first if the user wants.

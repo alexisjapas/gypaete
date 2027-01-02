@@ -141,6 +141,36 @@ The X11 backend is compiled in but has not been tried.
   of Cohere and Parakeet, and 1.1 s with Qwen3. On the card the first sentences took up
   to 5 s, and the next 0.1 to 0.3. Not tried: a real voice, a laptop, a real
   microphone, `arecord`.
+- **What the voice is worth in French with words of code** was measured on
+  2027-01-02, on a laptop (Ryzen 9 5900HS, RTX 3050), with synthetic voices
+  again: the 24 sentences of `gypaete voice keep` in two voices of Piper, which
+  say the English words as a French speaker does, and 60 of the 298
+  French-English sentences of the benchmark CoSE-E. Wrong words in 100:
+
+  | | Words of code | French and English mixed |
+  |---|---|---|
+  | Cohere Transcribe 2 | 5.2 | 5.8 |
+  | Cohere Transcribe 2 Nano | 8.1 | 6.4, the language found |
+  | Parakeet Ultra, told 46 words | 8.2, and 9.3 without | 6.6, without |
+  | Qwen3-ASR 1.7B, told 46 words | 5.1, and 10.4 on 46 sentences without | 17 on 33 of them: it translates, and spells numbers out |
+
+  The words told were those of the sentences; with 205 of which most were not
+  said, Parakeet was at 8.4, and Qwen3 at 5.3 on 41 sentences. The language
+  told or found made no difference for Cohere and Parakeet. Whisper and GigaAM
+  did not finish in the 25 to 30 s they were given there: not measured. The laptop was busy with builds: on its
+  processor Cohere Transcribe 2 was 3 times faster than the voice, and on its
+  card from 8 to 26 times. With the memory of the card taken by another program, a model
+  is loaded on the processor.
+- **Putting right what was heard wrong** was tried on the same sentences, by
+  scripts that are not kept. A list learned from one voice and limited to the
+  words of code took Cohere Transcribe 2 from about 5.2 to 4.6 on the other
+  voice, and did no harm to the 60 other sentences; a list that learned
+  everything spoiled 7 of them. A small language model on the computer (Qwen3.5 2B and
+  4B, Ministral 3B), even held to the words of the list, put right about as
+  many sentences as it spoiled, in 1 to 3 s each. Claude Opus did the right
+  thing on 7 of 10 sentences heard wrong, and on 9 when a line said that the
+  message was dictated; on 12 that were right, the line led it nowhere wrong,
+  and made it check more on two or three of them. Long work was not tried.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its
