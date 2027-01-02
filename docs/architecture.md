@@ -1843,15 +1843,19 @@ command line, and from the window for what is said at the end:
   for the daemon and the window: the worktree whose branch the files of the
   topics tie to it, or else the one an agent was started in from that topic,
   which `CreateSession` names and `started_on.rs` keeps. `on_topic.rs` has who
-  is there: agents, stopped ones too, worktrees without one that are not merged,
-  and what is proposed. A thread looks them up before a proposal is taken in,
-  here and on the paired computers, which are given two seconds: one that does
-  not answer does not count. With somebody there the proposal is refused, and
-  the answer says who and what the agent can do, unless it gave `--beside`: the
-  user is then told who is on it. What waits is looked at again when an agent
-  appears or a session is closed, here or there: a proposal whose topic an agent
-  came on is taken away, and `messages.rs` has its agent told, with all that it
-  had written. The other computers are asked to tell of their sessions only
+  is there: agents, stopped ones too, worktrees without one, and what is
+  proposed. A worktree that is merged does not count, be it said ready before
+  or not, unless an agent is at work there. A thread looks them up before a
+  proposal is taken in, here and on the paired computers, which are given two
+  seconds: one that does not answer does not count. With somebody there the
+  proposal is refused, and the answer says who and what the agent can do,
+  unless it gave `--beside`: the user is then told who is on it. What waits is
+  looked at again when an agent appears or a session is closed, here or there:
+  a proposal whose topic an agent came on is taken away, and `messages.rs` has
+  its agent told, with all that it had written. One that the window starts on
+  another computer is held first (`HoldProposal`), until the window says what
+  came of it or is gone: the agent that appears there is then not taken for
+  somebody else. The other computers are asked to tell of their sessions only
   once a proposal for a topic waits, since that crosses the network each time
   one of them changes.
 

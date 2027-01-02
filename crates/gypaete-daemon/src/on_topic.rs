@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use gypaete_git::Worktree;
-use gypaete_proto::{ErrorReply, Proposal, SessionId, SessionInfo, WorktreeInfo};
+use gypaete_proto::{ErrorReply, Proposal, SessionId, SessionInfo, Status, WorktreeInfo};
 use gypaete_topics::roadmap::{self, topic_of_worktree};
 
 use crate::handovers::can_be_handed_one;
@@ -118,28 +118,23 @@ impl Place {
         };
         let mut found = Vec::new();
         for worktree in &self.worktrees {
-            // Where worktrees are put together is the work of nobody, and what
-            // is merged is about to go: a new agent starts from main then.
-            let is_over = (worktree.readiness.as_ref()).is_some_and(|ready| ready.is_merged());
-            if worktree.name.is_empty()
-                || worktree.missing
-                || worktree.together.is_some()
-                || is_over
-            {
+            // Where worktrees are put together is the work of nobody.
+            if worktree.name.is_empty() || worktree.missing || worktree.together.is_some() {
                 continue;
             }
             let topic = topic_of_worktree(topics, &worktree.branch, &worktree.topic);
             if topic.is_none_or(|topic| topic.name != name) {
                 continue;
             }
-            let agents: Vec<There> = self
-                .sessions
-                .iter()
-                .filter(|session| {
-                    session.repository == self.repository
-                        && session.worktree == worktree.name
-                        && is_an_author(session)
-                })
+            let authors = self.sessions.iter().filter(|session| {
+                session.repository == self.repository
+                    && session.worktree == worktree.name
+                    && is_an_author(session)
+            });
+            if is_over(worktree, authors.clone()) {
+                continue;
+            }
+            let agents: Vec<There> = authors
                 .map(|session| there(What::Agent(Box::new(session.clone()))))
                 .collect();
             if agents.is_empty() {
@@ -161,6 +156,22 @@ impl Place {
         found.extend(left.map(|proposal| there(What::Proposal(None, Box::new(proposal)))));
         found
     }
+}
+
+/// Whether the work of a worktree is merged: it is about to go, and a new agent
+/// starts from main then. It was said to be ready and is in main since, or
+/// main has all of it without that, by git or by a forge. An agent that is at
+/// work there again begins something, which is not in main yet.
+fn is_over<'a>(
+    worktree: &WorktreeInfo,
+    mut authors: impl Iterator<Item = &'a SessionInfo>,
+) -> bool {
+    let is_at_work = |session: &SessionInfo| {
+        !session.stopped && matches!(session.status, Status::Working | Status::Waiting)
+    };
+    let was_said = (worktree.readiness.as_ref()).is_some_and(|ready| ready.is_merged());
+    let is_in_main = (worktree.remains.as_ref()).is_some_and(|remains| remains.is_finished());
+    was_said || (is_in_main && !authors.any(is_at_work))
 }
 
 /// Whether the work of a worktree is that of this session: it has an agent, be
@@ -297,7 +308,7 @@ impl Repositories {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_proto::Readiness;
+    use gypaete_proto::{Readiness, Remains};
     use gypaete_topics::Topic;
 
     use super::*;
@@ -381,6 +392,35 @@ mod tests {
         };
         let place = place(vec![session("1", "voice")], vec![merged, gone]);
         assert!(place.on(&topics(), "voice").is_empty());
+    }
+
+    #[test]
+    fn what_was_merged_without_being_said_ready_is_on_no_topic_any_more() {
+        let left = |files| WorktreeInfo {
+            remains: Some(Remains {
+                files,
+                ..Remains::default()
+            }),
+            ..worktree("voice", "")
+        };
+        let agent = |status, stopped| SessionInfo {
+            status,
+            stopped,
+            ..session("1", "voice")
+        };
+        let on = |sessions, worktree| place(sessions, vec![worktree]).on(&topics(), "voice").len();
+        // With an agent at rest, one that is stopped, or nobody.
+        assert_eq!(on(vec![agent(Status::Done, false)], left(0)), 0);
+        assert_eq!(on(vec![agent(Status::Working, true)], left(0)), 0);
+        assert_eq!(on(Vec::new(), left(0)), 0);
+        // Something is left there, or its agent is at it again.
+        assert_eq!(on(Vec::new(), left(1)), 1);
+        assert_eq!(on(vec![agent(Status::Working, false)], left(0)), 1);
+        // Nothing was done there yet, which is not to be merged.
+        assert_eq!(
+            on(vec![agent(Status::Idle, false)], worktree("voice", "")),
+            1
+        );
     }
 
     #[test]
