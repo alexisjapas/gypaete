@@ -325,17 +325,29 @@ that comes of it instead of a screen
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
   Linux): see
   [Other computers](#other-computers).
-- **Voice** (`gypaete-voice`, **exists today** as commands of a terminal, on
-  Linux; its place in the window is planned). It speaks to no daemon and to no
+- **Voice** (`gypaete-voice`, **exists today**, on Linux). It speaks to no daemon and to no
   other computer. `gypaete voice try` runs `pw-record`, or `arecord` where
   there is none, from the moment its user presses Enter until they press it
   again, five minutes at most; it asks that program to end, and ends it after
   a second if it did not. The samples stay in memory until each model wrote
-  them. The models run in the process, by transcribe.cpp, on a graphics card
+  them. `gypaete voice keep` is the exception, asked for by name: it writes what
+  was read aloud in `voice/sentences` of the data directory, in files of their
+  user only, and `gypaete voice measure` gives them to the models again to
+  count the wrong words. What a model wrote for the window is put right with
+  `voice/corrections` before it is told. When a dictated message was corrected
+  before it was sent, the window hands both texts to `gypaete-voice learn`, on
+  its input, which keeps the pairs of words of code that changed. The models run in the process, by transcribe.cpp, on a graphics card
   if there is one and on the processor otherwise. The network is used by
   `gypaete voice download` alone, over HTTPS, for the files of the list that
   is in the program: one that is not the file of the list, by its size or its
   SHA-256, is thrown away.
+  The window runs it for three things, and reads what it says, one JSON object on
+  each line: `list` for the models, `fetch` for a download, and `serve`, which keeps a
+  model in memory and is told on its input when to open the microphone, when to
+  close it and write, and when to forget. It closes the microphone and ends as soon as
+  that input does, which is when the window goes away, and after ten minutes without
+  a word. The text goes from there to the terminal as what is pasted does: a daemon
+  knows nothing of the voice.
 
 All of them use `gypaete-client`, a Rust library that implements the
 connection, the protocol and the synchronization of state (**exists
@@ -419,6 +431,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `voice/` | The models that write what is said, each under the name of its file once all of it was checked, and `.part` until then ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). |
+| `voice/sentences/` | What `gypaete voice keep` recorded, a WAV file and its text for each sentence. Made only by that command, readable by its user only. |
+| `voice/corrections` | What is put right once it is written: a line for each pair of words, what is heard and what is meant, with a tab in between, 500 at most. Learned from what the user corrects in a conversation, readable by its user only. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, whether it uses the local network, whether it is reached from anywhere, its relays, and those each computer said it is at. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
 
@@ -2751,7 +2765,7 @@ repository, and nothing under a `.git` is one.
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux |
-| `gypaete-voice` | Binary `gypaete-voice`: writes what is said, with the list of the models it can download. The only crate with an engine that recognizes speech. | Exists today, on Linux, in a terminal |
+| `gypaete-voice` | Binary `gypaete-voice`: writes what is said, with the list of the models it can download. The only crate with an engine that recognizes speech. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-topics` | The topics of a project: the format of their files, what each lacks, and where the graph has them. No dependency on the daemon, on git or on a UI. | Exists today |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today |

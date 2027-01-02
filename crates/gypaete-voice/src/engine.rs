@@ -44,9 +44,10 @@ impl Recognizer {
     /// prepares itself for several seconds the first time, which would
     /// otherwise be those of the first sentence.
     ///
-    /// It runs on a graphics card if there is one, unless `processor` says
-    /// not to. The graphics that are part of a processor are left alone:
-    /// they were twice as slow as the rest of it on the one that was tried.
+    /// It runs on a graphics card if there is one with room for it, unless
+    /// `processor` says not to. The graphics that are part of a processor
+    /// are left alone: they were twice as slow as the rest of it on the one
+    /// that was tried.
     pub(crate) fn load(path: &Path, processor: bool) -> Result<Recognizer, String> {
         // What it tells of its inner workings goes nowhere.
         transcribe_cpp::disable_logging();
@@ -62,13 +63,20 @@ impl Recognizer {
         let card = transcribe_cpp::devices()
             .into_iter()
             .any(|device| device.device_type == DeviceType::Gpu);
-        let options = ModelOptions {
+        if card && !processor {
             // The first of the cards, before any graphics of a processor.
-            backend: if card && !processor {
-                Backend::Auto
-            } else {
-                Backend::Cpu
-            },
+            // Another program can hold its memory, as a local model does:
+            // the voice is then written by the processor, more slowly.
+            if let Ok(recognizer) = Recognizer::load_on(path, Backend::Auto) {
+                return Ok(recognizer);
+            }
+        }
+        Recognizer::load_on(path, Backend::Cpu)
+    }
+
+    fn load_on(path: &Path, backend: Backend) -> Result<Recognizer, String> {
+        let options = ModelOptions {
+            backend,
             ..ModelOptions::default()
         };
         let failed = |error: transcribe_cpp::Error| format!("{}: {error}", path.display());

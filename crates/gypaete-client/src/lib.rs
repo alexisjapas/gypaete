@@ -17,6 +17,7 @@ mod settings;
 mod sizing;
 mod start;
 mod terminal;
+mod voice;
 mod windows;
 
 use std::collections::HashMap;
@@ -88,6 +89,11 @@ pub use crate::start::{
     start_tray, tray_program, voice_program, wait_for_starting_daemon, window_program,
 };
 pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
+pub use crate::voice::{
+    Dictation, DictationNews, DownloadNews, VoiceCorrection, VoiceDownload, VoiceModel,
+    forget_voice_corrections, language_of, learn_voice_corrections, remove_voice_model,
+    voice_corrections, voice_models,
+};
 pub use crate::windows::{
     WindowLink, WindowRequest, WindowSocket, WindowWord, is_window_socket, window_sockets,
 };

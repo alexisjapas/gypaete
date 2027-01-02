@@ -69,6 +69,7 @@ by side.
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+| Ctrl+Shift+Space | [Dictates](#your-voice) where you write |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the whole window |
 
 - **The zoom** makes the whole window larger or smaller: the terminals, the
@@ -858,6 +859,7 @@ in its terminal. This is new, and still being tried.
 - **The box below** takes what you write: Enter sends it, Shift+Enter begins a
   line. "Picture or file" adds some, and a picture can be pasted; to an agent on
   another computer, only pictures go. A "/" lists the commands of the agent.
+  "Dictate" writes [what you say](#your-voice).
 - **While it works**, what you send waits above the box until the agent reads
   it, after the step it is at, and "Take back" gives it back to you. Escape or
   "Stop" ends what it does.
@@ -978,9 +980,48 @@ history without moving the other.
 
 ## Your voice
 
-`gypaete voice` writes what you say, on the computer you are at. Your voice is
-not kept, and is sent nowhere. Today it only compares models, in a terminal;
-dictating in the window comes next.
+What you say is written by the computer you are at, where you write: in the
+terminal, whichever computer it is on, in the box of a conversation, in the
+answer to a question, in a comment. Your voice is sent nowhere,
+and is not kept unless you ask for it with `gypaete voice keep`, below.
+
+- **Choose a model first**, under "Dictation" in "Settings": nothing is
+  downloaded before, and nothing can be dictated. Each says what it is the best
+  at, the computer it needs, what there is to download and the memory it takes
+  while you dictate. A click downloads it, then chooses it. A click on the one
+  that is chosen gives dictation up, and a right click on one that is there
+  removes it.
+- **Ctrl+Shift+Space** opens the microphone, and the same key or Enter closes it
+  and writes what you said. Held while you speak, it writes when you let go.
+  Escape forgets what you said. "Dictate", under the box of a conversation, does
+  the same.
+- **While it listens**, a red dot, the voice that is heard and the time are where
+  the text will be. It stops by itself, and writes what you said where you said
+  it, when you go to something else or to another window, and after five minutes.
+- **You send it.** What you said is put where the cursor is, on one line, and
+  never sent by itself: read it first.
+- **The agent is told.** In a conversation, a message that you dictated and did
+  not correct ends with "(Dictated: some words may have been misheard.)", which
+  you see in it: the agent then wonders about a strange word rather than take it
+  as it is.
+- **Your corrections are learned.** When you put a word of code right in the box
+  of a conversation before you send it, such as "worktree" for "or tri", it is
+  written right the next time. Only words of code are learned: the usual ones,
+  what looks like code, and the names of the directories of the project. What
+  you put in its place has to look like what was heard: "push" for "commit"
+  is a change of mind, and is not learned. Put the word back once, and it is
+  forgotten. The pairs are kept on this computer, without the sentences they
+  were in, and are under "Corrections" in "Settings", where a right click
+  forgets one or all of them. What is heard in another way is learned apart.
+- **Language** is that of your desktop until you choose another one, or have the
+  model find it.
+
+The first time, the model takes a moment to be loaded, while you speak already. It
+stays in memory for ten minutes after the last thing you said. The names asked for
+in a dialog, such as that of a branch, are typed.
+
+`gypaete voice` has the same models in a terminal, and compares them on your
+voice:
 
 - `gypaete voice models` lists the models: what each is the best at, what it
   weighs, the memory and the computer it needs, how many words it gets wrong
@@ -990,8 +1031,17 @@ dictating in the window comes next.
   do to an agent, press Enter again: you read what each wrote and how long it
   took, and say which was the best. Type `q` for the count.
 - `--words crate,worktree` gives the words to expect, to the models that take
-  some; there are fourteen words of code by default. `--language` is the
+  some; there are some forty words of code by default. `--language` is the
   language of your desktop unless you say otherwise.
+- `gypaete voice keep` shows sentences for you to read aloud, one by one, and
+  keeps the recordings in `voice/sentences` of the data directory, on this
+  computer only: delete that directory and nothing is left of them. Some
+  sentences come with it in French; `--sentences` takes a file of yours, a
+  sentence a line. Ended in the middle, it goes on where it was.
+- `gypaete voice measure` gives these recordings to the models that are on this
+  computer, or to those you name, and counts the wrong words of each.
+- `gypaete voice corrections` lists what is put right by itself, and `gypaete
+  voice forget` takes what was heard wrong, or `--all`.
 - `gypaete voice download` and `gypaete voice remove` take the name of a
   model. The models are in `voice` of the data directory.
 
