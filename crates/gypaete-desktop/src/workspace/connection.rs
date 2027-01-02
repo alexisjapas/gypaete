@@ -39,6 +39,8 @@ pub(crate) struct Connector {
     /// started from here. The tests say where, so that they find no agent
     /// but their own.
     pub(crate) agents_path: Option<String>,
+    /// The program that writes what is said in this window.
+    pub(crate) voice_program: PathBuf,
 }
 
 /// Opens the window again, on a session, as the build that is now where

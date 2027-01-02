@@ -38,6 +38,8 @@ pub(crate) struct Ready {
 pub(crate) struct Planned {
     /// Where its agents are started from.
     pub(crate) root: PathBuf,
+    /// The commit of the main branch it was looked at from.
+    pub(crate) head: String,
     pub(crate) ready: Vec<Ready>,
     /// The ticked topics that cannot go now, and why. The others that are
     /// gone from the list are done, or are no topic any more.
@@ -96,6 +98,17 @@ impl Repositories {
         busy: &[String],
     ) -> Result<Planned, ErrorReply> {
         self.can_run_auto(repository)?;
+        self.topics_to_start(repository, wanted, busy)
+    }
+
+    /// The same where nothing is merged without the user: a repository needs
+    /// no check and no review for it.
+    pub(crate) fn topics_to_start(
+        &self,
+        repository: &str,
+        wanted: &[String],
+        busy: &[String],
+    ) -> Result<Planned, ErrorReply> {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
@@ -127,6 +140,7 @@ impl Repositories {
         let roadmap = Roadmap::new(&topics, &live);
         let mut planned = Planned {
             root: main.path.clone(),
+            head: main.head.clone(),
             taken,
             ..Planned::default()
         };

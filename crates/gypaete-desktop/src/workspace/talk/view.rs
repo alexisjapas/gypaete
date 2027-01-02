@@ -5,17 +5,19 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Hsla, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window, div, list, prelude::*, relative,
+    AnyElement, ClickEvent, Context, Div, Focusable as _, Hsla, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window, div, list,
+    prelude::*, relative,
 };
 use gypaete_client::{
     AgentChoice, AgentRequest, AskedQuestion, Block, ChangedLine, EntryKind, LineChange,
-    NoticeKind, OneStep, RequestAnswer, RequestKind, Step, StepChange, StepKind, StepState, Steps,
-    Talker, TurnEnd,
+    NoticeKind, OneStep, RequestAnswer, RequestKind, Step, StepChange, StepState, Steps, Talker,
+    TurnEnd,
 };
 
 use super::super::look::{Look, TEXT_SIZE, Tip, button, chip, main_button, small, tick_box};
 use super::super::questions::now_unix_ms;
+use super::super::voice::KEY;
 use super::rows::{self, Row, Shown};
 use super::{COMMANDS_SHOWN, Choosing, Output, TalkEvent, TalkView, Whole};
 use crate::drawn::Named as _;
@@ -337,16 +339,7 @@ impl TalkView {
         let words = steps.in_words();
         // Nothing was done yet: there is only what goes on to show.
         let unfolded = shown.unfolded || words.is_empty();
-        let mut besides = String::new();
-        match steps.failed() {
-            0 => {}
-            1 => besides.push_str(" · 1 failed"),
-            failed => besides.push_str(&format!(" · {failed} failed")),
-        }
-        let took = steps.took_ms().filter(|took| *took >= 1000);
-        if let Some(took) = took.filter(|_| !steps.is_under_way()) {
-            besides.push_str(&format!(" · {}", rows::time(took)));
-        }
+        let besides = rows::beside_steps(steps);
         let line = div()
             .id(("steps", id))
             .named(&self.drawn, || format!("steps:{id}"))
@@ -452,28 +445,7 @@ impl TalkView {
     /// What is said of a step at the end of its line.
     fn besides(&self, one: &OneStep, step: &Step, look: Look) -> Div {
         let colors = look.colors;
-        let mut words: Vec<String> = Vec::new();
-        let state = rows::state(step);
-        if !state.is_empty() {
-            words.push(state.to_owned());
-        }
-        let is_read = step.kind == StepKind::Read && step.state == StepState::Done;
-        if is_read && !step.output.is_empty() {
-            words.push(step.output.clone());
-        }
-        match one.inside {
-            0 => {}
-            1 => words.push("1 step".to_owned()),
-            inside => words.push(format!("{inside} steps")),
-        }
-        let ended = match step.state {
-            StepState::Running => now_unix_ms(),
-            _ => step.ended_unix_ms,
-        };
-        let took = ended.saturating_sub(one.entry.unix_ms);
-        if took >= 1000 && step.state != StepState::Left {
-            words.push(rows::time(took));
-        }
+        let words = rows::beside_step(one, now_unix_ms());
         let change = step.change.as_ref().map(|change| counts(change, look));
         div()
             .flex_shrink_0()
@@ -482,7 +454,7 @@ impl TalkView {
             .gap(px(8.))
             .children(change)
             .when(!words.is_empty(), |besides| {
-                besides.child(small(words.join(" · ")).ours().text_color(colors.dim))
+                besides.child(small(words).ours().text_color(colors.dim))
             })
     }
 
@@ -1425,6 +1397,20 @@ impl TalkView {
             chip("add-file", words.to_owned(), false)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_for_files(cx))),
         );
+        let dictates = self.text.read(cx).is_dictated();
+        let words = if dictates { "Dictating" } else { "Dictate" };
+        let tip = format!("Say it, and read it before you send it ({KEY})");
+        chips.push(
+            chip("dictate", words.to_owned(), dictates)
+                .when(dictates, |chip| {
+                    chip.named(&self.drawn, || "dictation".to_owned())
+                })
+                .tooltip(Tip::ours(tip, look))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    window.focus(&this.text.focus_handle(cx), cx);
+                    cx.emit(TalkEvent::Dictate(this.text.clone()));
+                })),
+        );
         chips
     }
 
@@ -1531,15 +1517,7 @@ fn counts(change: &StepChange, look: Look) -> Div {
 /// What happened to the conversation, across the page.
 fn notice(kind: NoticeKind, words: &str, look: Look) -> Div {
     let colors = look.colors;
-    let ours = match kind {
-        NoticeKind::SummedUp => "What was before is summed up for the agent",
-        NoticeKind::Cleared => "The agent has forgotten what was before",
-        NoticeKind::InTerminal => {
-            "It went on in its terminal: what was said there is not shown here"
-        }
-        NoticeKind::StartedAgain => "Started again",
-        NoticeKind::Other => "",
-    };
+    let ours = rows::notice(kind);
     if ours.is_empty() {
         return div()
             .text_color(colors.dim)

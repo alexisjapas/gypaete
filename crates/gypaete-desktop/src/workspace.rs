@@ -49,6 +49,7 @@ pub(crate) mod talk;
 mod together;
 mod updates;
 mod usage;
+mod voice;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -122,6 +123,8 @@ use self::tabs::InStrip;
 use self::together::Groups;
 #[cfg(test)]
 pub(crate) use self::together::Picks;
+
+use self::voice::Voice;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
@@ -234,6 +237,8 @@ pub(crate) struct Workspace {
     folds: Folds,
     /// What was found that should perhaps not leave this computer.
     looks: Looks,
+    /// What is dictated, and the models that write it.
+    voice: Voice,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The places whose main branch is being joined with another one.
@@ -428,6 +433,7 @@ impl Workspace {
             remaining: Remaining::default(),
             folds: Folds::default(),
             looks: Looks::default(),
+            voice: Voice::default(),
             remotes: Remotes::default(),
             joining: Vec::new(),
             others: Others::default(),
@@ -481,6 +487,7 @@ impl Workspace {
             events_task: None,
             _quit: quit,
             _activation: cx.observe_window_activation(window, |this, window, cx| {
+                this.watch_the_microphone(window, cx);
                 this.say_what_is_looked_at(window);
                 this.see_sheet(window, cx);
                 // The user comes back to this window.
@@ -1173,6 +1180,8 @@ impl Workspace {
                 let place = self.place.clone();
                 self.open_review(&place, window, cx);
             }
+            ViewEvent::Dictate(text) => self.dictate(Some(text.clone()), None, window, cx),
+            ViewEvent::Corrected { heard, sent } => self.learn_from(heard, sent, cx),
             ViewEvent::BenchDone => {
                 self.report_metrics();
                 // The session was only there to be typed into.

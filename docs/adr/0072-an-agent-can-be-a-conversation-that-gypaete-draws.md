@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2027-01-01
+- Note: since 2027-01-02 the conversation is the default of the window for Claude
+  Code, and the terminal the choice
 - Refines: [ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md),
   [ADR-0015](0015-clients-pull-grid-updates.md),
   [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md),

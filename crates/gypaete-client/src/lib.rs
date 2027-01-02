@@ -17,7 +17,9 @@ mod settings;
 mod sizing;
 mod start;
 mod terminal;
+mod voice;
 mod windows;
+pub mod words;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -54,18 +56,19 @@ pub use gypaete_proto::{
     CombinedMember, CommitChanges, Comparison, Conflict, ConversationAbilities, ConversationState,
     CreateSession, Decision, DecisionAnswer, DecisionChoice, DecisionList, Discussion,
     DiscussionWords, Document, Entry, EntryKind, ErrorCode, Exit, FileChange, FileExtent, FollowUp,
-    ForeseenTopic, Given, Handover, HandoverStep, InWorktree, Leak, LeakSettings, Leaks,
-    LineChange, LookForLeaks, Looked, MOST_OF_A_BATCH, MainBranch, MergeTogether, MergedTogether,
-    Mode, NamedTest, NoticeKind, OpenPullRequest, OtherMain, Outcome, Overview, Pictures,
-    PicturesStep, Point, PointAnswer, ProgramThere, Proposal, PullRequest, PullRequestDraft,
-    PullRequestState, Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep,
-    ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme, Remains, RemoteBranch,
-    RepositoryInfo, RequestAnswer, RequestKind, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SaidByUser, SaidPicture, Say, SessionId, SessionInfo, SessionReview, Setup, SetupAgent,
-    SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet, StartSession, Status, Step,
-    StepChange, StepKind, StepState, SwitchSession, Tell, Together, TogetherMember,
-    TogetherRequest, TogetherStep, TopicFile, TopicFiles, TurnEnd, Update, UpdateStep, Usage,
-    UsageLimit, Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
+    ForeseeTopics, ForeseenTopic, Foresight, Given, Handover, HandoverStep, InWorktree, Leak,
+    LeakSettings, Leaks, LineChange, LookForLeaks, Looked, MOST_OF_A_BATCH, MainBranch,
+    MergeTogether, MergedTogether, Mode, NamedTest, NoticeKind, OpenPullRequest, OtherMain,
+    Outcome, Overview, Pictures, PicturesStep, Point, PointAnswer, ProgramThere, Proposal,
+    PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
+    QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, Readiness, Readme,
+    Remains, RemoteBranch, RepositoryInfo, RequestAnswer, RequestKind, Review, ReviewNews,
+    ReviewStep, ReviewedTests, SaidByUser, SaidPicture, Say, SessionId, SessionInfo, SessionReview,
+    Setup, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupState, SetupWrite, Sheet,
+    StartSession, Status, Step, StepChange, StepKind, StepState, SwitchSession, Tell, Together,
+    TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, TopicForesight, TurnEnd,
+    Update, UpdateStep, Usage, UsageLimit, Verdict, VersionMade, VersionName, VersionPlan,
+    WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -73,7 +76,7 @@ pub use crate::computers::{
     Pairing, PairingNews, ask_link, fetch_through_link, link_is_running, link_program,
     reach_computer, replace_link, start_link, watch_link,
 };
-pub use crate::conversation::{Block, Conversation, OneStep, Steps, Talker};
+pub use crate::conversation::{Block, Conversation, OneStep, Steps, Talker, replaced};
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     waits_for_an_answer, worktree_label,
@@ -87,6 +90,11 @@ pub use crate::start::{
     start_tray, tray_program, voice_program, wait_for_starting_daemon, window_program,
 };
 pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
+pub use crate::voice::{
+    Dictation, DictationNews, DownloadNews, VoiceCorrection, VoiceDownload, VoiceModel,
+    forget_voice_corrections, language_of, learn_voice_corrections, remove_voice_model,
+    voice_corrections, voice_models,
+};
 pub use crate::windows::{
     WindowLink, WindowRequest, WindowSocket, WindowWord, is_window_socket, window_sockets,
 };

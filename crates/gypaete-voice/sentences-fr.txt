@@ -1,0 +1,24 @@
+Il faudrait créer un nouveau worktree pour ça, et lancer un agent dedans.
+Est-ce que tu peux merger la branche main dans la tienne avant de finir ?
+Regarde le diff et dis-moi si le commit est bon.
+Ajoute un test dans la crate gypaete-daemon, et lance cargo clippy.
+Du coup, je voudrais que le bouton soit un peu plus à droite.
+Ouvre une pull request et attends que la CI passe.
+Non, pas comme ça, reviens en arrière et fais plus simple.
+Le daemon ne redémarre pas après la mise à jour, regarde les logs.
+Écris un ADR pour cette décision, et laisse-le en proposé.
+Est-ce qu'on peut passer le modèle de Sonnet à Opus pour cet agent ?
+Il y a un bug dans le terminal quand je fais un resize de la fenêtre.
+Fais un refactor de ce module, mais ne change pas l'API publique.
+Je veux que Claude Code et Codex voient les mêmes topics.
+Lance nix flake check, et corrige ce qui ne passe pas.
+Oui, vas-y.
+La roadmap du projet doit montrer les topics qui sont en cours.
+Mets le prompt dans un fichier Markdown, et pas dans le code Rust.
+Le scroll de la conversation saute quand un nouveau message arrive.
+Qu'est-ce qu'il reste à faire sur ce topic ?
+Renomme la session, et ferme les onglets des agents qui ont fini.
+Le token est dans le fichier de config, il ne faut surtout pas le commiter.
+Fais un rebase sur main, puis un push, et préviens-moi quand c'est ready.
+Je suis sur mon laptop, l'agent tourne sur le desktop, et le lien est lent.
+Le plugin Bevy charge le shader au démarrage, et la frame met trop longtemps.

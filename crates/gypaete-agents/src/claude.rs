@@ -14,6 +14,7 @@
 
 pub(crate) mod stream;
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -292,6 +293,16 @@ pub(crate) fn prepare_conversation(start: Start<'_>) -> Result<Conversing, Prepa
     })
 }
 
+/// Whether arguments say how far Claude Code goes without asking.
+pub(crate) fn chooses_mode(args: &[OsString]) -> bool {
+    args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        arg == "--dangerously-skip-permissions"
+            || arg
+                .strip_prefix("--permission-mode")
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
+}
+
 /// The arguments that take `conversation` up again, from those the agent
 /// was first started with: the options of [`KEPT_OPTIONS`], then the one
 /// that names the conversation.
@@ -498,9 +509,10 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     // again where it was, not where one of its sub-agents was. Nor one
     // in which nothing may have been said, as it begins and as it ends:
     // until then Claude Code keeps nothing of it, and refuses to go on
-    // with it.
+    // with it. One that `/clear` began is kept at once, and is the one to go
+    // on with: what was before was to be forgotten.
     let may_be_empty = match text("hook_event_name") {
-        "SessionStart" => matches!(text("source"), "startup" | "clear"),
+        "SessionStart" => text("source") == "startup",
         "SessionEnd" => true,
         _ => false,
     };
@@ -1224,6 +1236,11 @@ mod tests {
         assert_eq!(
             said(r#"{"session_id":"bd1928a8","hook_event_name":"SessionStart","source":"resume"}"#),
             Some(named)
+        );
+        let cleared = AgentEvent::new(AgentEventKind::Started).conversation("5d2e");
+        assert_eq!(
+            said(r#"{"session_id":"5d2e","hook_event_name":"SessionStart","source":"clear"}"#),
+            Some(cleared)
         );
         assert_eq!(
             said(r#"{"hook_event_name":"SessionStart","source":"compact"}"#),

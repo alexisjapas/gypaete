@@ -56,15 +56,10 @@ pub(super) fn dragged_by(
     let beside = look.folded && place.is_attached();
     handle.on_drag(DraggedPlace(place), move |_, held, _, cx| {
         let label = label.clone();
-        let aside = if beside {
-            held + PAST_THE_SQUARES.map(Px::on_screen)
-        } else {
-            Point::default()
-        };
-        cx.new(|_| Dragged {
-            label,
-            colors,
-            aside,
+        let dragged = Dragged::new(label, colors, held);
+        cx.new(|_| match beside {
+            true => dragged.away(held, PAST_THE_SQUARES),
+            false => dragged,
         })
     })
 }

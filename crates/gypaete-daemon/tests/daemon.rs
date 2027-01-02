@@ -24,15 +24,15 @@ use gypaete_proto::{
     ChangedFile, Check, CheckOutcome, ClientMessage, ClientRequest, Combination, CombinedMember,
     CommitChanges, Comparison, Conflict, ConversationReply, ConversationRequest, CreateSession,
     Decision, DecisionChoice, DecisionList, Document, Entry, EntryKind, ErrorCode, ErrorReply,
-    Exit, FileExtent, ForeseenTopic, HandoverStep, InWorktree, Input, Leaks, LineChange,
-    LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether, OpenPullRequest, OtherMain,
-    Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft, PullRequestRequest,
-    PullRequestState, Query, QueryAnswer, Question, QuestionChange, QuestionRequest, QuestionStep,
-    ReadChange, ReadDecisionDocument, ReadLines, Readiness, Receiver, Remains, RemoteBranch,
-    RepositoryInfo, Resize, ReviewStep, Say, Sender, ServerEvent, ServerMessage, ServerReply,
-    SessionId, SessionInfo, SessionReview, StartSession, Status, SwitchSession, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeInfo,
+    Exit, FileExtent, ForeseeTopics, ForeseenTopic, Foresight, HandoverStep, InWorktree, Input,
+    Leaks, LineChange, LookForLeaks, Looked, MainBranch, MergeTogether, MergedTogether,
+    OpenPullRequest, OtherMain, Outcome, Overview, Point, Proposal, PullRequest, PullRequestDraft,
+    PullRequestRequest, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
+    QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument, ReadLines, Readiness,
+    Receiver, Remains, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Say, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status,
+    SwitchSession, Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage,
+    UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -11242,6 +11242,34 @@ impl Topics {
             .event(|event| *event == ServerEvent::SessionRemoved(foresees.id.clone()));
     }
 
+    /// Asks which of these should merge without a conflict.
+    fn ask_which_go_together(&self, topics: &[&str], mark: u64) -> ClientRequest {
+        let ClientRequest::Auto {
+            request: AutoRequest::Begin(begin),
+            ..
+        } = self.begin(topics, false)
+        else {
+            unreachable!()
+        };
+        Self::asked(AutoRequest::Foresee(ForeseeTopics {
+            topics: begin.topics,
+            start: begin.start,
+            mark,
+        }))
+    }
+
+    /// What is foreseen, once it is said.
+    fn foresight(&mut self, mark: u64) -> Foresight {
+        loop {
+            let told = self.told().foresight;
+            if let Some(told) = told.filter(|told| told.marks.contains(&mark) && !told.looking) {
+                return told;
+            }
+            self.client
+                .event(|event| *event == ServerEvent::WorktreesChanged);
+        }
+    }
+
     /// The session of the agent that was started on a topic, at work.
     fn agent_of(&mut self, topic: &str) -> SessionId {
         let agent = self.session(|session| session.worktree == topic && !session.is_reviewer());
@@ -11311,6 +11339,73 @@ impl Topics {
     fn is_in_main(&self, file: &str) -> bool {
         self.app.join(file).exists()
     }
+}
+
+/// The topics that are of the set that should merge without a conflict.
+fn together(foresight: &Foresight) -> Vec<&str> {
+    let all = foresight.topics.iter().filter(|topic| topic.together);
+    all.map(|topic| topic.name.as_str()).collect()
+}
+
+#[test]
+fn what_should_merge_without_a_conflict_is_said_of_topics_that_the_user_starts() {
+    let mut topics = Topics::new(&["one", "two", "three"], "exit 0", FAKE_AGENT);
+    // Nothing is merged by it: it needs no check.
+    std::fs::remove_file(topics.app.join(".gypaete/check")).expect("removed");
+    let none = topics.ask_which_go_together(&[], 1);
+    topics.client.expect_error(none);
+    assert_eq!(topics.told().foresight, None);
+    let all = ["one", "two", "three"];
+    let ask = topics.ask_which_go_together(&all, 1);
+    topics.client.expect_ok(ask);
+    topics.foresee(&[("one", &["a.rs"]), ("two", &["a.rs"]), ("three", &["b.rs"])]);
+    let told = topics.foresight(1);
+    assert_eq!(together(&told), ["one", "three"]);
+    assert_eq!(told.topics[1].shares_with, ["one"]);
+    assert_eq!(topics.told().run, None);
+
+    // It is asked of no agent again, and no more are in the set than the user
+    // wants at once.
+    topics
+        .client
+        .expect_ok(Topics::asked(AutoRequest::SetMost(1)));
+    let ask = topics.ask_which_go_together(&all, 2);
+    topics.client.expect_ok(ask);
+    assert_eq!(together(&topics.foresight(2)), ["one"]);
+    // Nothing was started on a topic.
+    assert_eq!(topics.client.worktrees("app").len(), 1);
+
+    // Once main moved, it is.
+    git(&topics.app, &["rm", "--quiet", ".gypaete/check"]);
+    git(&topics.app, &["commit", "--quiet", "--message", "moved"]);
+    let ask = topics.ask_which_go_together(&all, 3);
+    topics.client.expect_ok(ask);
+    topics.foresee(&[("one", &["a.rs"]), ("two", &["b.rs"]), ("three", &["a.rs"])]);
+    let told = topics.foresight(3);
+    assert_eq!(told.topics[0].shares_with, ["three"]);
+}
+
+#[test]
+fn an_agent_that_does_not_say_what_goes_together_is_not_waited_for() {
+    let mut topics = Topics::new(&["one", "two"], "exit 0", FAKE_AGENT);
+    let ask = topics.ask_which_go_together(&["one", "two"], 1);
+    topics.client.expect_ok(ask);
+    let foresees = topics.session(|session| session.name == "Foresees");
+    for kind in [AgentEventKind::TurnStarted, AgentEventKind::TurnEnded] {
+        topics.client.report(&foresees.id, AgentEvent::new(kind));
+    }
+    let told = topics.foresight(1);
+    assert!(told.failure.contains("without saying"), "{}", told.failure);
+    assert!(told.topics.is_empty());
+    // One whose session is closed by the user.
+    let ask = topics.ask_which_go_together(&["one", "two"], 2);
+    topics.client.expect_ok(ask);
+    let foresees = topics.session(|session| session.name == "Foresees");
+    topics
+        .client
+        .expect_ok(ClientRequest::CloseSession(foresees.id));
+    let told = topics.foresight(2);
+    assert!(told.failure.contains("was stopped"), "{}", told.failure);
 }
 
 #[test]

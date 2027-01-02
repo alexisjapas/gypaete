@@ -59,7 +59,7 @@ fun ReadyPage(
         Said("What could go wrong", ready.couldGoWrong)
         Said("What was not done", ready.notDone)
         ready.session?.let { session ->
-            Row { Press("Its terminal") { open(Shown.Session(session)) } }
+            Row { Press("Its agent") { open(Shown.Session(session)) } }
         }
     }
     if (isAsking) {

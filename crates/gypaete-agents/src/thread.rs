@@ -59,6 +59,8 @@ pub struct Thread {
     outputs: BTreeMap<u64, (String, bool)>,
     /// The entries to be written to the disk.
     to_keep: BTreeSet<u64>,
+    /// What is on the disk is of before it was emptied.
+    emptied: bool,
 }
 
 impl Thread {
@@ -210,6 +212,26 @@ impl Thread {
             self.outputs.remove(&id);
             self.to_keep.remove(&id);
         }
+    }
+
+    /// Takes everything out: what comes next is at the top. Who has some of
+    /// it is sent all there is, as of another run, and identifiers go on, so
+    /// that none stands for two entries.
+    pub fn empty(&mut self) {
+        self.run = now_ms().max(self.run + 1);
+        self.number += 1;
+        self.entries.clear();
+        self.removed.clear();
+        self.growth.clear();
+        self.outputs.clear();
+        self.to_keep.clear();
+        self.emptied = true;
+    }
+
+    /// Whether it was emptied since the last time this was asked: what is on
+    /// the disk is then to be replaced, and not added to.
+    pub fn take_emptied(&mut self) -> bool {
+        std::mem::take(&mut self.emptied)
     }
 
     /// Adds to the text the agent is writing.
@@ -541,6 +563,27 @@ mod tests {
         assert!(!before.older);
         assert_eq!(before.entries.len(), 5);
         assert_eq!(before.entries[4].id + 1, first.entries[0].id);
+    }
+
+    #[test]
+    fn who_has_some_of_what_was_emptied_is_told_that_nothing_is_left() {
+        let mut thread = Thread::new(Vec::new());
+        let words = |text: &str| EntryKind::Words {
+            text: text.to_owned(),
+            open: false,
+        };
+        let before = thread.add(0, words("before"));
+        let had = thread.since(0, 0).expect("everything");
+        assert!(!thread.take_emptied());
+        thread.empty();
+        let update = thread.since(had.run, had.number).expect("it changed");
+        assert!(update.whole && update.entries.is_empty() && !update.older);
+        assert!(thread.to_keep().is_empty());
+        assert!(thread.take_emptied() && !thread.take_emptied());
+        assert!(thread.add(0, words("after")) > before);
+        let update = thread.since(update.run, update.number).expect("more");
+        assert!(!update.whole);
+        assert_eq!(update.entries.len(), 1);
     }
 
     #[test]

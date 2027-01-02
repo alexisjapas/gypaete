@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 use gypaete_client::{
-    AgentChoice, AgentInfo, CreateSession, InWorktree, SessionInfo, WorktreeInfo,
+    AgentChoice, AgentInfo, AutoRequest, CreateSession, ForeseeTopics, Foresight, InWorktree,
+    SessionInfo, TopicForesight, WorktreeInfo,
 };
 use gypaete_topics::Stage;
 use gypaete_topics::first_request;
@@ -16,6 +17,7 @@ use crate::choice::{self, Entry, Part};
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::workspace::look::{Look, asked, button, chip, main_button, small, tick_box};
+use crate::workspace::together::start;
 use crate::workspace::{Said, Workspace, session_to_create};
 use crate::zoom::px;
 use crate::{describe, settings};
@@ -27,6 +29,20 @@ pub(super) struct Batches {
     pub(super) keep_going: bool,
     /// The most topics of a batch.
     pub(super) most: u32,
+}
+
+/// What is known of which topics should merge without a conflict (ADR 0070).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Together {
+    /// It was not asked: auto-mode looks at it by itself, and a daemon of
+    /// before does not know how.
+    NotAsked,
+    /// An agent looks at it. The daemon says so once it `is_heard`.
+    Looking {
+        is_heard: bool,
+    },
+    Known(Vec<TopicForesight>),
+    Failed(String),
 }
 
 /// Topics to start at once, while the user is asked which.
@@ -44,6 +60,12 @@ pub(crate) struct Several {
     limit: usize,
     /// It is auto-mode that goes through them.
     batches: Option<Batches>,
+    together: Together,
+    /// What tells the answer to this question from that to another.
+    mark: u64,
+    /// The user ticked a box or unticked it: the boxes are theirs from then
+    /// on.
+    is_changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +95,7 @@ impl Row {
     }
 
     fn is_idea(&self) -> bool {
-        self.stage == Some(Stage::Idea)
+        self.stage.is_none_or(|stage| stage == Stage::Idea)
     }
 
     /// What its agent is asked first. On an idea, what is to be decided comes
@@ -103,6 +125,76 @@ impl Several {
             at: None,
             limit,
             batches,
+            together: Together::NotAsked,
+            mark: 0,
+            is_changed: false,
+        }
+    }
+
+    /// Takes in what the daemon says of the topics that should merge without
+    /// a conflict, and ticks those unless the user chose by then. Returns
+    /// whether anything changed.
+    fn take_foresight(&mut self, foresight: Option<&Foresight>) -> bool {
+        let Together::Looking { is_heard } = self.together else {
+            return false;
+        };
+        let ours = foresight.filter(|foresight| foresight.marks.contains(&self.mark));
+        self.together = match ours {
+            Some(foresight) if foresight.looking => Together::Looking { is_heard: true },
+            Some(foresight) if !foresight.failure.is_empty() => {
+                Together::Failed(foresight.failure.clone())
+            }
+            Some(foresight) => Together::Known(foresight.topics.clone()),
+            // Another daemon is there, which knows nothing of it.
+            None if is_heard => Together::Failed("Gypaete was restarted".to_owned()),
+            None => return false,
+        };
+        if !self.is_changed {
+            self.tick_together();
+        }
+        true
+    }
+
+    fn foreseen(&self, name: &str) -> Option<&TopicForesight> {
+        match &self.together {
+            Together::Known(topics) => topics.iter().find(|topic| topic.name == name),
+            _ => None,
+        }
+    }
+
+    /// Whether those that should merge without a conflict are not those that
+    /// are ticked, and there are any.
+    fn can_tick_together(&self) -> bool {
+        let goes = |row: &Row| self.foreseen(&row.name).is_some_and(|one| one.together);
+        self.rows.iter().any(goes) && self.rows.iter().any(|row| goes(row) != row.wanted)
+    }
+
+    /// Ticks those that should merge without a conflict, and no other.
+    fn tick_together(&mut self) {
+        let Together::Known(topics) = &self.together else {
+            return;
+        };
+        for row in &mut self.rows {
+            let mut all = topics.iter();
+            row.wanted = all.any(|topic| topic.together && topic.name == row.name);
+        }
+    }
+
+    /// What could make a topic conflict with what is ticked, in a few words.
+    fn may_conflict(&self, row: &Row) -> Option<String> {
+        let known = self.foreseen(&row.name)?;
+        if known.taken {
+            return Some("changes the same files as work under way".to_owned());
+        }
+        let others = self.wanted().filter(|other| other.name != row.name);
+        let others: Vec<&str> = others
+            .filter(|other| known.shares_with.contains(&other.name))
+            .map(|other| other.title.as_str())
+            .collect();
+        match &others[..] {
+            [] if known.unknown => Some("nobody can tell which files it changes".to_owned()),
+            [] => None,
+            others => Some(format!("changes the same files as {}", others.join(", "))),
         }
     }
 
@@ -119,7 +211,7 @@ impl Several {
     }
 
     /// The names of those that are ticked, in the order they are shown in.
-    pub(super) fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         self.wanted().map(|row| row.name.clone()).collect()
     }
 
@@ -150,6 +242,7 @@ impl Several {
     /// Ticks the box of a row or unticks it, or past them that of all. One
     /// too many is not ticked.
     fn toggle(&mut self, at: usize) {
+        self.is_changed = true;
         let full = self.is_full();
         match self.rows.get_mut(at) {
             Some(row) if row.wanted => row.wanted = false,
@@ -272,8 +365,108 @@ impl Workspace {
             Some(_) => usize::MAX,
             None => self.most_at_once(&project) as usize,
         };
-        let several = Several::new(project, rows, usual, limit, batches);
+        let mut several = Several::new(project, rows, usual, limit, batches);
+        if batches.is_none() {
+            self.ask_which_go_together(&mut several, cx);
+        }
         self.say(Said::Several(Box::new(several)), window, cx);
+    }
+
+    /// Has the daemon of a project say which of the topics should merge
+    /// without a conflict. The answer comes with the worktrees, and the user
+    /// does not have to wait for it.
+    fn ask_which_go_together(&self, several: &mut Several, cx: &mut Context<Self>) {
+        // An older daemon says nothing of it.
+        if self.auto_of(&several.project).is_none() {
+            return;
+        }
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let mark = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX);
+        several.mark = mark;
+        several.together = Together::Looking { is_heard: false };
+        let asked = AutoRequest::Foresee(ForeseeTopics {
+            topics: several.rows.iter().map(|row| row.name.clone()).collect(),
+            start: start(),
+            mark,
+        });
+        let daemons = self.daemons();
+        let project = several.project.clone();
+        let asking = cx.background_spawn(async move { daemons.auto(&project, asked) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = asking.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Said::Several(several)) = &mut this.said
+                        && several.mark == mark
+                    {
+                        several.together = Together::Failed(describe(&error));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Takes in which topics should merge without a conflict, when that is
+    /// what the user is asked, now that the worktrees were listed again.
+    pub(in crate::workspace) fn take_foresight(&mut self, cx: &mut Context<Self>) {
+        let Some(Said::Several(several)) = &self.said else {
+            return;
+        };
+        let auto = self.auto_of(&several.project);
+        let foresight = auto.and_then(|auto| auto.foresight.clone());
+        if let Some(Said::Several(several)) = &mut self.said
+            && several.take_foresight(foresight.as_ref())
+        {
+            cx.notify();
+        }
+    }
+
+    /// What is known of which of them should merge without a conflict.
+    fn together_line(&self, several: &Several, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let words = match &several.together {
+            Together::NotAsked => return None,
+            Together::Looking { .. } => {
+                "An agent looks at which of them should merge without a conflict, to tick those. \
+                 You do not have to wait for it."
+                    .to_owned()
+            }
+            Together::Known(_) if several.can_tick_together() => String::new(),
+            Together::Known(topics) if topics.iter().any(|topic| topic.together) => {
+                "Those that are ticked should merge without a conflict.".to_owned()
+            }
+            // Whether to work on an idea is for the user to say.
+            Together::Known(_) if several.rows.iter().all(Row::is_idea) => return None,
+            Together::Known(_) => {
+                "Those that are not ideas change the same files as work under way.".to_owned()
+            }
+            Together::Failed(why) => {
+                format!("Which should merge without a conflict is not known: {why}.")
+            }
+        };
+        let tick = several.can_tick_together().then(|| {
+            button(
+                "tick-together",
+                "Tick those that should merge without a conflict",
+                false,
+                look,
+            )
+            .named(&self.drawn, || "tick-together".to_owned())
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(Said::Several(several)) = &mut this.said {
+                    several.tick_together();
+                    cx.notify();
+                }
+            }))
+        });
+        let words = (!words.is_empty()).then(|| {
+            let words = small(words).flex_1().min_w_0();
+            words.text_color(look.colors.dim)
+        });
+        let line = div()
+            .named(&self.drawn, || "together".to_owned())
+            .relative();
+        Some(line.flex().children(words).children(tick))
     }
 
     /// Ticks a box of the question, or unticks it.
@@ -406,6 +599,11 @@ impl Workspace {
                     [] => stage.to_owned(),
                     needs => format!("{stage}, after {}", needs.join(", ")),
                 };
+                let stage = match several.may_conflict(row) {
+                    Some(why) if stage.is_empty() => why,
+                    Some(why) => format!("{stage}, {why}"),
+                    None => stage,
+                };
                 line(at, format!("start:{}", row.name), row.wanted, cx).child(
                     div()
                         .flex_1()
@@ -476,6 +674,7 @@ impl Workspace {
                         .children(rows),
                 )
                 .child(all)
+                .children(self.together_line(several, look, cx))
                 .children(self.runs_with(several, look, cx))
                 .children(batches.unwrap_or_default())
                 .child(div().text_color(colors.dim).child(text)),
@@ -628,6 +827,84 @@ mod tests {
         };
         let asked = with_batches(&[Stage::Design; 12], usize::MAX, Some(batches));
         assert_eq!(ticked(&asked).len(), 12);
+    }
+
+    fn foresight(together: &[usize], shares: &[(usize, usize)], mark: u64) -> Foresight {
+        let name = |at: usize| format!("t{at}");
+        let topics = (0..4).map(|at| TopicForesight {
+            name: name(at),
+            together: together.contains(&at),
+            shares_with: (shares.iter())
+                .filter(|(one, _)| *one == at)
+                .map(|(_, other)| name(*other))
+                .collect(),
+            ..TopicForesight::default()
+        });
+        Foresight {
+            marks: vec![mark],
+            topics: topics.collect(),
+            ..Foresight::default()
+        }
+    }
+
+    fn looking(mark: u64) -> Several {
+        let mut asked = several(&[Stage::Design; 4]);
+        asked.together = Together::Looking { is_heard: false };
+        asked.mark = mark;
+        asked
+    }
+
+    #[test]
+    fn what_should_merge_without_a_conflict_is_ticked_once_it_is_known() {
+        let mut asked = looking(7);
+        assert_eq!(ticked(&asked), [0, 1, 2, 3]);
+        // The answer to another question, and one that is not there yet.
+        assert!(!asked.take_foresight(Some(&foresight(&[0], &[], 6))));
+        let still = Foresight {
+            looking: true,
+            ..foresight(&[], &[], 7)
+        };
+        asked.take_foresight(Some(&still));
+        assert_eq!(ticked(&asked), [0, 1, 2, 3]);
+        let known = foresight(&[0, 2], &[(1, 0), (0, 1)], 7);
+        assert!(asked.take_foresight(Some(&known)));
+        assert_eq!(ticked(&asked), [0, 2]);
+        assert!(!asked.can_tick_together());
+        let why = asked.may_conflict(&asked.rows[1]);
+        assert_eq!(why.as_deref(), Some("changes the same files as Topic 0"));
+        // It is said of what is ticked only.
+        assert_eq!(asked.may_conflict(&asked.rows[0]), None);
+        asked.toggle(1);
+        assert!(asked.may_conflict(&asked.rows[0]).is_some());
+        // It is taken once.
+        assert!(!asked.take_foresight(Some(&known)));
+        assert_eq!(ticked(&asked), [0, 1, 2]);
+        asked.tick_together();
+        assert_eq!(ticked(&asked), [0, 2]);
+    }
+
+    #[test]
+    fn the_boxes_that_the_user_ticked_stay_as_they_are() {
+        let mut asked = looking(7);
+        asked.toggle(3);
+        asked.take_foresight(Some(&foresight(&[0, 2], &[], 7)));
+        assert_eq!(ticked(&asked), [0, 1, 2]);
+        assert!(asked.can_tick_together());
+    }
+
+    #[test]
+    fn a_daemon_that_knows_nothing_of_it_any_more_is_not_waited_for() {
+        let mut asked = looking(7);
+        // It may not have said anything of it yet.
+        assert!(!asked.take_foresight(None));
+        let still = Foresight {
+            looking: true,
+            ..foresight(&[], &[], 7)
+        };
+        asked.take_foresight(Some(&still));
+        asked.take_foresight(None);
+        assert!(matches!(asked.together, Together::Failed(_)));
+        assert_eq!(ticked(&asked), [0, 1, 2, 3]);
     }
 
     #[test]

@@ -540,13 +540,8 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.select(to_select.clone(), window, cx);
                 }))
-                .on_drag(dragged, move |_, _, _, cx| {
-                    let label = label.clone();
-                    cx.new(|_| Dragged {
-                        label,
-                        colors,
-                        aside: Point::default(),
-                    })
+                .on_drag(dragged, move |_, held, _, cx| {
+                    cx.new(|_| Dragged::new(label.clone(), colors, held))
                 })
                 .on_mouse_down(
                     MouseButton::Right,

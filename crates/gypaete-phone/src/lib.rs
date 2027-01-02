@@ -4,7 +4,7 @@
 //!
 //! The interface is coarse on purpose, since crossing it costs: [`Phone::now`]
 //! is everything there is to show outside of a terminal, [`Screen::draw`] the
-//! rows of a terminal that changed. Each is asked for again once a watcher
+//! rows of a terminal that changed, [`Talk::draw`] those of a conversation. Each is asked for again once a watcher
 //! is told that there is something new.
 //!
 //! What asks a computer blocks until it answers: it is called away from the
@@ -13,10 +13,16 @@
 mod follow;
 mod phone;
 mod screen;
+mod talk;
 mod view;
 
 pub use phone::{Pairing, PairingStep, PairingWatcher, Phone, Trouble, Watcher};
 pub use screen::{Cursor, Drawing, Line, PhoneKey, Run, Screen, ScreenWatcher};
+pub use talk::{
+    AskedChoiceView, AskedQuestionView, AskedStepView, AskedView, AskedWhat, Background, Chosen,
+    Ending, LineKind, StepMark, StepOutput, StepView, Talk, TalkLine, TalkRow, Talked, Unread,
+    time_in_words,
+};
 pub use view::{
     Answer, ComputerState, ComputerView, Document, Mark, Now, Place, Project, QueryView,
     QuestionView, ReadyView, SessionView, Wait,

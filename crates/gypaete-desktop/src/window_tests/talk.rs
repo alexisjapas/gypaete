@@ -147,7 +147,7 @@ fn first_turn(migrate: &Value) -> Vec<Value> {
 impl Harness {
     /// The window on an agent that says what `files` have, asked for as a
     /// conversation, in a place whose files nobody said can be trusted.
-    fn on_a_conversation(files: &[(&str, Vec<Value>)]) -> Self {
+    pub(super) fn on_a_conversation(files: &[(&str, Vec<Value>)]) -> Self {
         let mut harness = Self::start("read -r _");
         let agents = harness.connector.runtime_dir.path().join("agents");
         let start = json!({"type": "control_response", "response": {"subtype": "success",
@@ -188,7 +188,7 @@ impl Harness {
         harness
     }
 
-    fn start_the_conversation(&mut self) {
+    pub(super) fn start_the_conversation(&mut self) {
         let program = self.connector.runtime_dir.path().join("agents/claude");
         let program = program.to_string_lossy().into_owned();
         self.act(move |window, w, cx| {
@@ -206,7 +206,7 @@ impl Harness {
     }
 
     /// Draws frames until a part of the window is there.
-    fn wait_for_part(&mut self, name: &str) {
+    pub(super) fn wait_for_part(&mut self, name: &str) {
         let deadline = Instant::now() + TIMEOUT;
         while self.act_for(|window| window.drawn.at(name)).is_none() {
             assert!(Instant::now() < deadline, "never drawn: {name}");
@@ -216,7 +216,7 @@ impl Harness {
     }
 
     /// Draws frames until a part of the window is not there any more.
-    fn wait_without(&mut self, name: &str) {
+    pub(super) fn wait_without(&mut self, name: &str) {
         let deadline = Instant::now() + TIMEOUT;
         while self.act_for(|window| window.drawn.at(name)).is_some() {
             assert!(Instant::now() < deadline, "still drawn: {name}");
@@ -225,13 +225,13 @@ impl Harness {
         }
     }
 
-    fn talk(&mut self) -> Entity<TalkView> {
+    pub(super) fn talk(&mut self) -> Entity<TalkView> {
         let view = self.view();
         let talk = self.cx.update(|cx| view.read(cx).talk().cloned());
         talk.expect("the session is a conversation")
     }
 
-    fn written(&mut self) -> String {
+    pub(super) fn written(&mut self) -> String {
         let talk = self.talk();
         self.cx.update(|cx| talk.read(cx).written(cx))
     }
@@ -252,7 +252,7 @@ impl Harness {
     }
 
     /// What the agent was told, in one of its files.
-    fn told(&mut self, file: &str) -> Vec<Value> {
+    pub(super) fn told(&mut self, file: &str) -> Vec<Value> {
         let agents = self.connector.runtime_dir.path().join("agents");
         let told = std::fs::read_to_string(agents.join("said").join(file)).unwrap_or_default();
         let lines = told.lines().map(serde_json::from_str);
@@ -325,6 +325,32 @@ fn an_agent_is_talked_to_without_its_terminal() {
     harness.press("ctrl-c");
     let copied = harness.clipboard().unwrap_or_default();
     assert!(copied.starts_with("The offset"), "{copied}");
+}
+
+#[test]
+#[ignore = "needs a GPU and fonts"]
+fn a_clear_empties_the_page() {
+    let mut said = Vec::from(says("The tides are repaired."));
+    said.push(ends());
+    let cleared = vec![
+        json!({"type": "conversation_reset", "trigger": "clear"}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0}),
+    ];
+    let mut harness = Harness::on_a_conversation(&[("turn-1", said), ("turn-2", cleared)]);
+    harness.start_the_conversation();
+    harness.wait_for_part("trust");
+    harness.click_on("trust");
+    harness.wait_for_part("write");
+    harness.press("G o enter");
+    harness.wait_at_rest(4);
+    harness.press("/ c l e a r enter");
+    harness.wait_at_rest(1);
+    assert!(
+        harness
+            .act_for(|window| window.drawn.at("words:2"))
+            .is_none()
+    );
+    show(&mut harness, "talk-cleared", WIDE);
 }
 
 #[test]

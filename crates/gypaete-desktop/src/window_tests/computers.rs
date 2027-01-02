@@ -105,6 +105,7 @@ impl Drop for Desktop {
 fn start_daemon(runtime_dir: &RuntimeDir, data_dir: &Path) -> Daemon {
     let connector = crate::workspace::Connector {
         runtime_dir: runtime_dir.clone(),
+        voice_program: "gypaete-voice".into(),
         agents_path: None,
         daemon_program: None,
         starts_daemon: false,
