@@ -47,6 +47,7 @@ use crate::replies::{self, About, Replies};
 use crate::status::Mark;
 use crate::task_prompt::WorktreePrompt;
 use crate::text_box::{TextBox, TextBoxEvent};
+use crate::tried;
 use crate::workspace::others::Other;
 use crate::zoom::{self, px};
 use gypaete_client::Listing;
@@ -1028,7 +1029,15 @@ impl Workspace {
             self.say(refusal, window, cx);
             return;
         };
-        let branch = self.branch_for(&repository, &decision);
+        // What was tried is what the branch that works on the topic says, be
+        // it without an agent: another one may not have that text.
+        let tried_on = tried::is_found_by_trying(&decision)
+            .then(|| self.branch_shown_of(&repository, &decision.topic))
+            .flatten();
+        let branch = match &tried_on {
+            Some(branch) => branch.clone(),
+            None => self.branch_for(&repository, &decision),
+        };
         let request = match &told {
             Some(told) => told.clone(),
             None => replies::request(&decision, choice, &words),
@@ -1038,6 +1047,7 @@ impl Workspace {
             .on_topic(decision.topic.clone());
         // What is only on a branch is on that computer alone.
         prompt.stays = !decision.worktree.is_empty();
+        prompt.goes_on_with = tried_on.map(|branch| (repository.clone(), branch));
         self.prompt = None;
         self.renaming = None;
         self.said = None;

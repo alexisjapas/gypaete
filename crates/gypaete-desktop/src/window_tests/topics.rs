@@ -1029,6 +1029,89 @@ fn what_was_tried_is_given_at_once_to_an_agent() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_was_written_stays_when_the_text_to_try_changes() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "lamp", LAMP);
+    commit_topics(&app);
+    harness.install_agent("claude");
+    open_the_page(&mut harness, "app");
+    wait_until_it_says(&mut harness, "lamp", "To try \u{b7} 0 of 2");
+    harness.click_on("topic:lamp");
+    harness.click_on("try-works:0");
+    harness.click_on("try-wrong:1");
+    type_words(&mut harness, "It stays lit");
+    harness.press("escape");
+
+    // Both are written again: what works is to be tried again, and what is
+    // wrong was told to nobody yet.
+    let text = LAMP.replace("- Do: Turn", "- Do: Slowly turn");
+    assert_ne!(text, LAMP);
+    write_topic(&app, "lamp", &text);
+    harness.press("escape");
+    open_the_page(&mut harness, "app");
+    let wrong = Found::Wrong("It stays lit".to_owned());
+    let kept = wrong.clone();
+    harness.wait_for_window("the text is read again", move |window| {
+        let found = window.what_was_found();
+        found.len() == 1 && found[0].1 == kept
+    });
+    wait_until_it_says(&mut harness, "lamp", "To try \u{b7} 0 of 2");
+    harness.click_on("topic:lamp");
+    assert!(is_drawn(&mut harness, "try-works:0") && is_drawn(&mut harness, "try-works:1"));
+    assert!(is_drawn(&mut harness, "try-left:0") && is_drawn(&mut harness, "tried-give"));
+    show(&mut harness, "tries-left", WIDE_AND_NARROW);
+    harness.resize(1160., 1200.);
+
+    // An agent is given it, with the text it is about.
+    harness.click_on("tried-give");
+    let request = harness.act_for(|window| {
+        let prompt = window.naming.as_ref().expect("a name is asked for");
+        prompt.request.clone()
+    });
+    assert!(request.contains("> Put it out") && request.contains("\n\nIt stays lit\n\n"));
+    harness.press("escape");
+
+    // Or the user takes it back.
+    harness.click_on("try-undo-left:0");
+    assert!(found(&mut harness).is_empty());
+    assert!(!is_drawn(&mut harness, "try-left:0") && !is_drawn(&mut harness, "tried-give"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_was_tried_goes_on_with_the_branch_that_says_it() {
+    let mut harness = Harness::start("printf one; cat");
+    let app = start(&mut harness);
+    write_topic(&app, "lamp", LAMP);
+    commit_topics(&app);
+    harness.install_agent("claude");
+    let there = app.with_file_name("quay-there");
+    let path = there.to_string_lossy().into_owned();
+    git(&app, &["worktree", "add", "--quiet", "-b", "quay", &path]);
+    let text = LAMP.replace("- Stage: trial\n", "- Stage: trial\n- Branch: quay\n");
+    write_topic(
+        &there,
+        "lamp",
+        &text.replace("- Do: Turn", "- Do: Slowly turn"),
+    );
+    commit_topics(&there);
+    open_the_page(&mut harness, "app");
+    wait_for_topics(&mut harness, "lamp");
+    harness.click_on("topic:lamp");
+    harness.wait_for_part("try-works:0");
+    harness.click_on("try-works:0");
+    harness.click_on("tried-give");
+    let (name, request) = harness.act_for(|window| {
+        let prompt = window.naming.as_ref().expect("a name is asked for");
+        (prompt.text().to_owned(), prompt.request.clone())
+    });
+    assert!(request.contains("Slowly turn"), "{request}");
+    assert_eq!(name, "quay");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_was_tried_waits_for_the_agent_that_is_there() {
     let mut harness = Harness::start("printf one; cat");
     let app = start(&mut harness);

@@ -232,7 +232,9 @@ by side.
   you close it, and nobody is told until you choose "Give this to an agent": all
   of that topic then goes to the agent that is on it, once it is at rest, or to
   one you agree to start, after reading what it is asked. It takes out what
-  works, corrects the rest and has you try that again. The steps and the rest of
+  works, corrects the rest and has you try that again. When what there is to try
+  is written again before you gave your answers, it is to be tried again, and what
+  you wrote is wrong stays under it, to be given with the rest. The steps and the rest of
   the text are folded under it. A topic that does not say what to try is shown
   as any other.
 - **What is set up in a project.** "Setup", at the top right of its page, has a

@@ -583,6 +583,25 @@ impl Workspace {
         known.takes_a_request.then_some(runs)
     }
 
+    /// The branch whose text of a topic is the one that is shown. `None` for
+    /// the one of main.
+    pub(in crate::workspace) fn branch_shown_of(
+        &self,
+        project: &str,
+        topic: &str,
+    ) -> Option<String> {
+        let mut known = self
+            .projects
+            .told
+            .get(project)?
+            .topics
+            .known
+            .iter()
+            .flatten();
+        let known = known.find(|known| known.name == topic)?;
+        known.branches.first().map(|(branch, _)| branch.clone())
+    }
+
     /// Whether the computer of a project is known not to have a topic. One that
     /// was not asked, or that does not tell of topics, is not.
     pub(crate) fn lacks_topic(&self, repository: &str, name: &str) -> bool {

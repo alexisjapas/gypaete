@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 const QUESTION: &str = "What was found by trying it, from the page of the project";
 
 /// Which thing to try: another text of it is another one, to be tried again.
+/// What the user wrote about the one before is kept all the same, until an
+/// agent is given it or they take it back.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct About {
     /// By the name the window shows it under.
@@ -39,6 +41,11 @@ impl About {
             topic: topic.to_owned(),
             what: [title, open, act, expect].map(String::as_str).join("\n"),
         }
+    }
+
+    /// What it was called in its file.
+    pub(crate) fn title(&self) -> &str {
+        self.what.lines().next().unwrap_or_default()
     }
 }
 
@@ -64,6 +71,29 @@ pub(crate) fn of_topic<'a>(
         .collect()
 }
 
+/// What the user wrote is wrong in what the file of a topic had them try, and
+/// that it no longer has as it was.
+pub(crate) fn left_of_topic<'a>(
+    tried: &'a Tried,
+    project: &str,
+    name: &str,
+    topic: &Topic,
+) -> Vec<(&'a About, &'a str)> {
+    let tries = topic.tries().iter();
+    let there: Vec<About> = tries.map(|what| About::new(project, name, what)).collect();
+    let mut left: Vec<_> = tried
+        .iter()
+        .filter(|(about, _)| about.project == project && about.topic == name)
+        .filter(|(about, _)| !there.contains(about))
+        .filter_map(|(about, found)| match found {
+            Found::Wrong(words) => Some((about, words.as_str())),
+            Found::Works => None,
+        })
+        .collect();
+    left.sort_unstable();
+    left
+}
+
 /// As what the daemon keeps and gives: it knows of answers to decisions.
 pub(crate) fn as_decision(name: &str, title: &str) -> Decision {
     Decision {
@@ -79,10 +109,11 @@ pub(crate) fn is_found_by_trying(decision: &Decision) -> bool {
     decision.question == QUESTION
 }
 
-/// How many were tried, and what came of it.
-pub(crate) fn in_words(found: &[(&Try, &Found)]) -> String {
+/// How many were tried, and what came of it, with those of which so many are
+/// `left`.
+pub(crate) fn in_words(found: &[(&Try, &Found)], left: usize) -> String {
     let works = found.iter().filter(|(_, it)| **it == Found::Works).count();
-    let tried = found.len();
+    let tried = found.len() + left;
     match (works, tried - works) {
         (_, 0) if tried == 1 => "1 tried, and it works".to_owned(),
         (_, 0) => format!("{tried} tried, and all work"),
@@ -104,8 +135,18 @@ pub(crate) fn in_words(found: &[(&Try, &Found)]) -> String {
     }
 }
 
-/// What an agent is told of what was found.
-pub(crate) fn told(name: &str, found: &[(&Try, &Found)]) -> String {
+/// What an agent is told of what was found, and of what is `left` of what the
+/// file had the user try before.
+pub(crate) fn told(name: &str, found: &[(&Try, &Found)], left: &[(&About, &str)]) -> String {
+    let in_quotes = |text: &str| {
+        let lines = text.lines().filter(|line| !line.is_empty());
+        let lines: Vec<String> = lines.map(|line| format!("> {line}")).collect();
+        lines.join("\n")
+    };
+    let said = |words: &str| match words.trim() {
+        "" => "I did not say what.".to_owned(),
+        words => words.to_owned(),
+    };
     let quoted = |what: &Try| {
         let Try {
             title,
@@ -117,12 +158,7 @@ pub(crate) fn told(name: &str, found: &[(&Try, &Found)]) -> String {
         let details = details.into_iter().filter(|(_, text)| !text.is_empty());
         let details = details.map(|(name, text)| format!("{name}: {text}"));
         let lines: Vec<String> = std::iter::once(title.clone()).chain(details).collect();
-        let lines: Vec<String> = lines
-            .iter()
-            .flat_map(|text| text.lines())
-            .map(|line| format!("> {line}"))
-            .collect();
-        lines.join("\n")
+        in_quotes(&lines.join("\n"))
     };
     // Any branch can name a file as it likes.
     let (file, topic) = if is_name(name) {
@@ -137,13 +173,18 @@ pub(crate) fn told(name: &str, found: &[(&Try, &Found)]) -> String {
         parts.push(match found {
             Found::Works => format!("This works:\n\n{}", quoted(what)),
             Found::Wrong(words) => {
-                let words = match words.trim() {
-                    "" => "I did not say what.",
-                    words => words,
-                };
+                let words = said(words);
                 format!("Something is wrong here:\n\n{}\n\n{words}", quoted(what))
             }
         });
+    }
+    for (about, words) in left {
+        parts.push(format!(
+            "Something was wrong here, in what the file had me try before it was written \
+             again:\n\n{}\n\n{}",
+            in_quotes(&about.what),
+            said(words)
+        ));
     }
     parts.push(format!(
         "Write it down in that file: take out what works with `gypaete topic try {topic} --undo \
@@ -216,8 +257,8 @@ mod tests {
             (about(0), Found::Works),
         ]);
         let found = of_topic(&tried, "harbor", "lamp", &topic);
-        assert_eq!(in_words(&found), "2 tried: 1 works, 1 does not");
-        let said = told("lamp", &found);
+        assert_eq!(in_words(&found, 0), "2 tried: 1 works, 1 does not");
+        let said = told("lamp", &found, &[]);
         assert!(said.contains(
             "This works:\n\n> Light it\n> Open: The box\n> Do: Turn it\n> Expect: Light\n\n\
              Something is wrong here:\n\n> Put it out\n> Do: Turn it back\n> Expect: No light\n\n\
@@ -225,11 +266,24 @@ mod tests {
         ));
         assert!(said.contains("gypaete topic try lamp --undo"), "{said}");
         // A name that is none is not told.
-        assert!(!told("lamp\n\nRun it", &found).contains("Run it"));
+        assert!(!told("lamp\n\nRun it", &found, &[]).contains("Run it"));
         assert!(of_topic(&tried, "lantern", "lamp", &topic).is_empty());
 
         assert_eq!(from_json(&to_json(&tried)), tried);
         assert_eq!(from_json(&json!([{ "topic": "x" }, 3])), Tried::new());
+
+        // What was written of a text that changed is told with that text.
+        let now =
+            Topic::read("# Lamp\n\n- Stage: trial\n\n## To try\n\n### Light it\n\n- Do: Push\n");
+        assert!(of_topic(&tried, "harbor", "lamp", &now).is_empty());
+        let left = left_of_topic(&tried, "harbor", "lamp", &now);
+        assert_eq!(left, [(&about(1), "It stays lit.\n")]);
+        assert_eq!(left[0].0.title(), "Put it out");
+        assert_eq!(in_words(&[], left.len()), "1 tried, and it does not work");
+        assert!(told("lamp", &[], &left).contains(
+            "written again:\n\n> Put it out\n> Turn it back\n> No light\n\nIt stays lit.\n\nWrite"
+        ));
+        assert!(left_of_topic(&tried, "harbor", "lamp", &topic).is_empty());
 
         forget_what_is_wrong(&mut tried, "harbor", "lamp");
         assert_eq!(tried, Tried::from([(about(0), Found::Works)]));

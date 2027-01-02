@@ -128,7 +128,9 @@ impl Workspace {
         }
     }
 
-    /// Lets go of what was found of what no file has any more.
+    /// Lets go of what was found of what no file has any more. What the user
+    /// wrote is kept as long as its topic is there: a text that changed is
+    /// tried again, and nobody was told yet what was wrong with the one before.
     pub(super) fn settle_tries(&mut self, project: &str) {
         let Some(known) = self.projects.told.get(project) else {
             return;
@@ -136,16 +138,19 @@ impl Workspace {
         let Some(there) = known.topics.all_to_try() else {
             return;
         };
+        let topics = known.topics.names().unwrap_or_default();
         let tries = there.into_iter();
         let there: Vec<About> = tries
             .map(|(name, what)| About::new(project, name, what))
             .collect();
         let tries = &mut self.projects.tries;
-        tries
-            .tried
-            .retain(|about, _| about.project != project || there.contains(about));
         let is_there = |about: &About| about.project != project || there.contains(about);
-        if tries.writing.as_ref().is_some_and(|(it, ..)| !is_there(it)) {
+        tries.tried.retain(|about, found| {
+            let is_written = matches!(found, Found::Wrong(_)) && topics.contains(&about.topic);
+            is_there(about) || is_written
+        });
+        let is_kept = |about: &About| is_there(about) || tries.tried.contains_key(about);
+        if tries.writing.as_ref().is_some_and(|(it, ..)| !is_kept(it)) {
             tries.writing = None;
         }
     }
@@ -228,12 +233,15 @@ impl Workspace {
             return;
         };
         let found = tried::of_topic(&self.projects.tries.tried, &project, name, topic);
-        if found.is_empty() || self.who_has_what_was_found(&project, name).is_some() {
+        let left = tried::left_of_topic(&self.projects.tries.tried, &project, name, topic);
+        if (found.is_empty() && left.is_empty())
+            || self.who_has_what_was_found(&project, name).is_some()
+        {
             return;
         }
         let decision = tried::as_decision(name, topic.title());
-        let words = tried::in_words(&found);
-        let told = tried::told(name, &found);
+        let words = tried::in_words(&found, left.len());
+        let told = tried::told(name, &found, &left);
         self.projects.tries.writing = None;
         self.give_or_start(
             project,
@@ -257,7 +265,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let tries = topic.topic.tries();
-        if tries.is_empty() {
+        let left = tried::left_of_topic(
+            &self.projects.tries.tried,
+            project,
+            &topic.name,
+            &topic.topic,
+        );
+        if tries.is_empty() && left.is_empty() {
             return None;
         }
         let colors = look.colors;
@@ -269,7 +283,7 @@ impl Workspace {
             &topic.name,
             &topic.topic,
         );
-        let title = (!can_say).then(|| {
+        let title = (!can_say && !tries.is_empty()).then(|| {
             div()
                 .pt(px(4.))
                 .font_family(TITLE_FONT)
@@ -283,6 +297,11 @@ impl Workspace {
                 self.one_to_try(nth, what, about, can_say, look, window, cx)
             })
             .collect();
+        let lines = left.iter().enumerate().map(|(nth, (about, _))| {
+            let about = About::clone(about);
+            self.one_left(nth, about, has_it.is_none(), look, window, cx)
+        });
+        let lines: Vec<Div> = lines.collect();
         let end = match has_it {
             Some(answer) => {
                 let words = match answer.step {
@@ -296,7 +315,7 @@ impl Workspace {
                         .text_color(colors.dim),
                 )
             }
-            None if can_say && !found.is_empty() => {
+            None if (can_say && !found.is_empty()) || !left.is_empty() => {
                 let name = topic.name.clone();
                 let give = button("tried-give", "Give this to an agent", true, look)
                     .named(&self.drawn, || "tried-give".to_owned())
@@ -311,7 +330,7 @@ impl Workspace {
                         .items_center()
                         .justify_between()
                         .gap(px(10.))
-                        .child(tried::in_words(&found))
+                        .child(tried::in_words(&found, left.len()))
                         .child(give),
                 )
             }
@@ -325,7 +344,106 @@ impl Workspace {
                 .gap(px(10.))
                 .children(title)
                 .children(list)
+                .children(lines)
                 .children(end),
+        )
+    }
+
+    /// What the user wrote of something to try that is no longer there as it
+    /// was.
+    fn one_left(
+        &self,
+        nth: usize,
+        about: About,
+        can_say: bool,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = look.colors;
+        let title = SharedString::from(about.title().to_owned());
+        let said = self.words_on(&about, format!("try-left:{nth}"), look, window, cx);
+        let undo = can_say.then(|| {
+            let id = format!("try-undo-left:{nth}");
+            small("Undo")
+                .ours()
+                .id(ElementId::Name(id.clone().into()))
+                .named(&self.drawn, || id)
+                .relative()
+                .text_color(colors.dim)
+                .cursor_pointer()
+                .hover(move |style| style.text_color(colors.text))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.note_found(about.clone(), None, cx);
+                }))
+        });
+        div()
+            .pt(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .border_t_1()
+            .border_color(colors.line)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(title),
+                    )
+                    .child(small("Something is wrong").ours().text_color(colors.failed))
+                    .children(undo),
+            )
+            .child(
+                small("What there is to try was written again since. What you wrote is kept:")
+                    .text_color(colors.dim),
+            )
+            .children(said)
+    }
+
+    /// What the user wrote is wrong, or where they are writing it, under this
+    /// name.
+    fn words_on(
+        &self,
+        about: &About,
+        name: String,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let colors = look.colors;
+        let tries = &self.projects.tries;
+        let writing = tries.writing.as_ref().filter(|(it, ..)| it == about);
+        let said = match (writing, tries.tried.get(about)) {
+            (Some((_, words, _)), _) => {
+                words.update(cx as &mut App, |words, _| words.fit(box_inks(look)));
+                let is_focused = words.focus_handle(cx).is_focused(window);
+                let border = if is_focused {
+                    colors.accent
+                } else {
+                    colors.line
+                };
+                div().border_color(border).child(words.clone())
+            }
+            (None, Some(Found::Wrong(words))) => div()
+                .border_color(colors.line)
+                .child(SharedString::from(words.trim().to_owned())),
+            _ => return None,
+        };
+        Some(
+            said.named(&self.drawn, || name)
+                .relative()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .border_1()
+                .bg(colors.background),
         )
     }
 
@@ -405,37 +523,13 @@ impl Workspace {
                             .child(SharedString::from(text.clone())),
                     )
             });
-        let said = match (writing, found) {
-            (Some((_, words, _)), _) => {
-                words.update(cx as &mut App, |words, _| words.fit(box_inks(look)));
-                let is_focused = words.focus_handle(cx).is_focused(window);
-                let border = if is_focused {
-                    colors.accent
-                } else {
-                    colors.line
-                };
-                Some(
-                    div()
-                        .named(&self.drawn, || id("words"))
-                        .relative()
-                        .border_color(border)
-                        .child(words.clone()),
-                )
-            }
-            (None, Some(Found::Wrong(words))) => Some(
-                div()
-                    .border_color(colors.line)
-                    .child(SharedString::from(words.trim().to_owned())),
-            ),
-            _ => None,
-        };
-        let said = said.map(|said| {
-            said.px(px(12.))
-                .py(px(8.))
-                .rounded(px(6.))
-                .border_1()
-                .bg(colors.background)
-        });
+        let said = self.words_on(
+            &about,
+            id(if writing.is_some() { "words" } else { "said" }),
+            look,
+            window,
+            cx,
+        );
         let buttons = (can_say && found.is_none()).then(|| {
             let (works, wrong) = (about.clone(), about);
             div()
